@@ -39,7 +39,7 @@ import (
 // buildFlags are how the editor is compiled, for the browser and for the
 // desktop alike: the same from any folder (-trimpath) and any commit
 // (-buildvcs=false), without symbols, and with MyGo's inspector and
-// development aids left out. The Makefile compiles with the same.
+// development aids left out. magefiles/magefile.go compiles with the same.
 var buildFlags = []string{"-trimpath", "-buildvcs=false", "-tags", "mygo_noinspector", "-ldflags=-s -w -X github.com/egoist/mygo.production=1"}
 
 // editor is the package of the editor, from the root of the module.
@@ -65,8 +65,9 @@ func main() {
 		log.Fatalf("unexpected argument %q", flag.Arg(0))
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer stop()
-	if err := run(ctx, o, os.Stdout); err != nil {
+	err := run(ctx, o, os.Stdout)
+	stop()
+	if err != nil {
 		log.Fatal(err)
 	}
 }
@@ -210,7 +211,8 @@ func serve(ctx context.Context, addr, dir string, w io.Writer) error {
 	if err != nil {
 		return err
 	}
-	ln, err := net.Listen("tcp", addr)
+	var lc net.ListenConfig
+	ln, err := lc.Listen(ctx, "tcp", addr)
 	if err != nil {
 		return err
 	}

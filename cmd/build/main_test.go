@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -347,29 +348,23 @@ func TestBuiltEditor(t *testing.T) {
 	}
 }
 
-// The Makefile compiles the editor by itself for a quick check. It must do
-// so as this command does.
-func TestMakefileCompilesTheSameWay(t *testing.T) {
+// Mage compiles the editor by itself for a quick check (mage native, mage
+// wasm). It must do so as this command does.
+func TestMagefileCompilesTheSameWay(t *testing.T) {
 	root, err := moduleRoot(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := os.ReadFile(filepath.Join(root, "Makefile"))
+	b, err := os.ReadFile(filepath.Join(root, "magefiles", "magefile.go"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `-trimpath -buildvcs=false -tags mygo_noinspector -ldflags="-s -w -X github.com/egoist/mygo.production=1"`
+	quoted := make([]string, len(buildFlags))
+	for i, f := range buildFlags {
+		quoted[i] = strconv.Quote(f)
+	}
+	want := "var buildFlags = []string{" + strings.Join(quoted, ", ") + "}"
 	if !strings.Contains(string(b), want) {
-		t.Errorf("the Makefile does not compile with %s", want)
-	}
-	var mine []string
-	for _, f := range buildFlags {
-		if flag, value, ok := strings.Cut(f, "="); ok && strings.Contains(value, " ") {
-			f = flag + `="` + value + `"`
-		}
-		mine = append(mine, f)
-	}
-	if got := strings.Join(mine, " "); got != want {
-		t.Errorf("this command compiles with %s", got)
+		t.Errorf("magefiles/magefile.go does not compile with %s", want)
 	}
 }

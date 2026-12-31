@@ -451,7 +451,7 @@ func (m *Muxer) plan() (header []byte, chunks []chunk, total uint64, err error) 
 		chunks[i].offset = off
 		off += chunks[i].size
 	}
-	header = append(ftyp, m.moov(chunks, use64)...)
+	header = slices.Concat(ftyp, m.moov(chunks, use64))
 	if use64 { // size 1 announces a 64-bit largesize after the type
 		header = append(header, u32(1)...)
 		header = append(header, "mdat"...)

@@ -24,16 +24,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
 
       # The tests of the WebAssembly build run under Node.
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
 
@@ -50,16 +50,24 @@ jobs:
         run: |
           go fix -diff ./...
           GOOS=js GOARCH=wasm go fix -diff ./cmd/editor
+          go -C magefiles fix -diff -tags mage ./...
 
       - name: go vet
         run: |
           go vet ./...
           GOOS=js GOARCH=wasm go vet -tags mygo_noinspector ./...
+          go -C magefiles vet -tags mage ./...
 
+      # magefiles/ is a module of its own, with Mage as its one tool.
       - name: Modules
         run: |
           go mod verify
           go mod tidy -diff
+          go -C magefiles mod verify
+          go -C magefiles mod tidy -diff
+
+      - name: Mage
+        run: go tool -modfile=magefiles/go.mod mage -l
 
       - name: Tests
         run: go test -race -count=1 ./...
@@ -89,12 +97,48 @@ jobs:
           test "$raw" -le $((20 * 1024 * 1024))
           test "$gz" -le $((5 * 1024 * 1024))
 
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@v7
         with:
           name: dist
           path: dist
           if-no-files-found: error
           retention-days: 7
+
+  # golangci-lint with .golangci.yml, three times as "mage lint" runs it:
+  # natively, for WebAssembly, and on the magefiles, a module of their own.
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: golangci-lint
+        uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.16.0
+
+      - name: golangci-lint (WebAssembly)
+        uses: golangci/golangci-lint-action@v9
+        env:
+          GOOS: js
+          GOARCH: wasm
+        with:
+          version: v2.16.0
+          args: --build-tags=mygo_noinspector
+
+      - name: golangci-lint (magefiles)
+        uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.16.0
+          working-directory: magefiles
+          args: --build-tags=mage
 
   smoke:
     name: Browser
@@ -102,15 +146,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
 
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           name: dist
           path: dist

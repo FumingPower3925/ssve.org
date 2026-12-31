@@ -167,7 +167,7 @@ func place(p timeline.Project, m Media) (q timeline.Project, asset, clip string,
 	}
 	r, clip, err := q.AddClip(tr.ID, asset, tr.End())
 	if err != nil {
-		return q, asset, "", nil
+		return q, asset, "", nil //nolint:nilerr // no room for a clip: the asset is added all the same, as documented
 	}
 	return r, asset, clip, nil
 }
