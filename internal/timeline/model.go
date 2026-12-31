@@ -1,31 +1,54 @@
 // Package timeline is the pure-Go multi-track editing model: assets, tracks,
-// clips, text overlays, undoable commands, JSON persistence and the frame
-// composition plan for a timestamp.
+// clips, text overlays, undoable commands, validation and the frame
+// composition plan for a timestamp. It imports nothing outside the standard
+// library and does no I/O; internal/project reads and writes it as JSON.
+//
+// Every time and length is a whole number of microseconds (Us), and the frame
+// rate is a rational (FPSNum/FPSDen), so frame times are exact for 30000/1001
+// as much as for 30.
 package timeline
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"math"
-	"sort"
+	"slices"
 )
 
-// Ms is a time in milliseconds.
-type Ms int64
+// Us is a time or a length in microseconds.
+type Us int64
 
-// TrackKind identifies one of the fixed tracks of a project.
+// Common lengths.
+const (
+	Millisecond Us = 1000
+	Second      Us = 1_000_000
+)
+
+// SchemaVersion is the version of the project format this package describes.
+const SchemaVersion = 1
+
+// TrackKind says what a track holds. A project may have several tracks of
+// one kind; the editor starts with one of each.
 type TrackKind string
 
-// The four tracks, in drawing order (top to bottom).
+// The track kinds.
 const (
-	TrackVideo TrackKind = "video" // video and image clips; original audio follows the track volume
+	TrackVideo TrackKind = "video" // video and image clips; a video's own sound follows the track volume
 	TrackAudio TrackKind = "audio" // extra audio clips (voice-over, effects)
 	TrackMusic TrackKind = "music" // background music
-	TrackText  TrackKind = "text"  // text overlays
+	TrackText  TrackKind = "text"  // text overlays, which may overlap
 )
 
-// TrackKinds lists the tracks in project order.
-var TrackKinds = []TrackKind{TrackVideo, TrackAudio, TrackMusic, TrackText}
+// TrackKinds lists the kinds in the order a new project lays its tracks out.
+func TrackKinds() []TrackKind {
+	return []TrackKind{TrackVideo, TrackAudio, TrackMusic, TrackText}
+}
+
+// Valid reports whether k is one of the track kinds.
+func (k TrackKind) Valid() bool {
+	return k == TrackVideo || k == TrackAudio || k == TrackMusic || k == TrackText
+}
 
 // AssetKind is the media type of an asset.
 type AssetKind string
@@ -37,51 +60,73 @@ const (
 	AssetAudio AssetKind = "audio"
 )
 
+// Valid reports whether k is one of the asset kinds.
+func (k AssetKind) Valid() bool { return k == AssetVideo || k == AssetImage || k == AssetAudio }
+
 // DefaultImageDuration is the length of a clip made from an image.
-const DefaultImageDuration Ms = 5000
+const DefaultImageDuration = 5 * Second
+
+// MinClip is the shortest a clip may be, however it came to be: placed,
+// trimmed, split or loaded. Media shorter than this cannot be added.
+const MinClip = 100 * Millisecond
 
 // Limits keep all arithmetic far from int64 overflow and bound what a loaded
-// file can ask the editor to render.
+// file can ask the editor to hold or render.
 const (
-	MaxTime   Ms = 1 << 40 // about 34 years
-	MaxFrame     = 16384
-	MaxFPS       = 240
+	MaxTime   Us = 1 << 40 // about 12.7 days
+	MaxFrame     = 16384   // frame width and height, in pixels
+	MaxFPS       = 240     // frames per second
+	MaxFPSDen    = 1001    // largest frame rate denominator (30000/1001)
+	MaxAssets    = 10_000
+	MaxClips     = 10_000 // over all tracks
+	MaxTracks    = 64
+	MaxName      = 1024 // bytes of a project, asset or track name
+	MaxText      = 4096 // bytes of an overlay's text
+	MaxID        = 64   // bytes of an ID
 	maxVolume    = 2.0
+	maxNextID    = 1 << 53
 )
 
-// MinClip is the shortest a clip can be trimmed or split to.
-const MinClip Ms = 100
-
-// Errors returned by commands.
+// Errors returned by commands and by Validate. They are wrapped with what
+// they are about: test with errors.Is.
 var (
-	ErrNotFound     = errors.New("timeline: not found")
-	ErrOverlap      = errors.New("timeline: clip overlaps another clip on its track")
-	ErrWrongTrack   = errors.New("timeline: asset kind does not fit the track")
-	ErrOutOfRange   = errors.New("timeline: time or length out of range")
-	ErrDuplicate    = errors.New("timeline: duplicate id")
-	ErrInvalidValue = errors.New("timeline: invalid value")
+	ErrNotFound     = errors.New("not found")
+	ErrOverlap      = errors.New("clip overlaps another clip on its track")
+	ErrWrongTrack   = errors.New("media does not fit the track")
+	ErrOutOfRange   = errors.New("time or length out of range")
+	ErrDuplicate    = errors.New("duplicate id")
+	ErrInvalidValue = errors.New("invalid value")
+	ErrTooMany      = errors.New("too many items")
 )
 
 // Asset is an imported media file known to the project. Duration is the
-// source length (0 for images).
+// source length (0 for images). Size and Hash identify the file so that it
+// can be found again after the project is saved and loaded: the project file
+// holds no media.
 type Asset struct {
 	ID       string    `json:"id"`
 	Name     string    `json:"name"`
 	Kind     AssetKind `json:"kind"`
-	Duration Ms        `json:"duration"`
-	Width    int       `json:"width,omitempty"`
-	Height   int       `json:"height,omitempty"`
+	Duration Us        `json:"duration"`
+	Width    int       `json:"width,omitzero"`
+	Height   int       `json:"height,omitzero"`
+	// Size is the file's length in bytes, 0 when unknown.
+	Size int64 `json:"size,omitzero"`
+	// Hash is a fingerprint of the file's contents, "" when unknown: a
+	// scheme, a colon and lower-case hex, as "s1:9f86d0…" (s1 is SHA-256 of
+	// the whole file up to 2 MiB, else of its first and last MiB).
+	Hash string `json:"hash,omitempty"`
 }
 
 // Overlay is the text of a text-track clip.
 type Overlay struct {
 	Text    string  `json:"text"`
-	FadeIn  Ms      `json:"fadeIn"`
-	FadeOut Ms      `json:"fadeOut"`
-	X       float64 `json:"x"`    // 0..1 of the frame width (centre)
-	Y       float64 `json:"y"`    // 0..1 of the frame height (centre)
-	Size    float64 `json:"size"` // fraction of the frame height
-	Color   string  `json:"color"`
+	FadeIn  Us      `json:"fadeIn"`
+	FadeOut Us      `json:"fadeOut"`
+	X       float64 `json:"x"`     // centre, 0..1 of the frame width
+	Y       float64 `json:"y"`     // centre, 0..1 of the frame height
+	Size    float64 `json:"size"`  // text height as a fraction of the frame height
+	Color   string  `json:"color"` // #rgb, #rrggbb or #rrggbbaa
 }
 
 // Clip places a part of an asset on a track. Start is on the timeline, In is
@@ -89,17 +134,19 @@ type Overlay struct {
 type Clip struct {
 	ID       string   `json:"id"`
 	AssetID  string   `json:"assetId,omitempty"`
-	Start    Ms       `json:"start"`
-	In       Ms       `json:"in"`
-	Duration Ms       `json:"duration"`
+	Start    Us       `json:"start"`
+	In       Us       `json:"in"`
+	Duration Us       `json:"duration"`
 	Overlay  *Overlay `json:"overlay,omitempty"`
 }
 
 // End is where the clip stops on the timeline.
-func (c Clip) End() Ms { return c.Start + c.Duration }
+func (c Clip) End() Us { return c.Start + c.Duration }
 
-// Track is an ordered lane of clips.
+// Track is a lane of clips, ordered by start.
 type Track struct {
+	ID     string    `json:"id"`
+	Name   string    `json:"name"`
 	Kind   TrackKind `json:"kind"`
 	Volume float64   `json:"volume"` // 0..2, 1 is unchanged
 	Muted  bool      `json:"muted"`
@@ -108,30 +155,52 @@ type Track struct {
 
 // Project is the whole editable document. It is a plain value: commands
 // return changed copies and never modify their receiver.
+//
+// Tracks are in lane order, top to bottom. Where video tracks overlap in
+// time, a track higher in the list draws over those below it; text draws
+// over all video.
 type Project struct {
-	Version int     `json:"version"`
-	Name    string  `json:"name"`
-	Width   int     `json:"width"`
-	Height  int     `json:"height"`
-	FPS     int     `json:"fps"`
-	NextID  int     `json:"nextId"`
-	Assets  []Asset `json:"assets"`
-	Tracks  []Track `json:"tracks"`
+	Version int    `json:"version"`
+	Name    string `json:"name"`
+	Width   int    `json:"width"`
+	Height  int    `json:"height"`
+	// FPSNum/FPSDen is the frame rate: 30/1, 60/1, 30000/1001.
+	FPSNum int     `json:"fpsNum"`
+	FPSDen int     `json:"fpsDen"`
+	NextID int     `json:"nextId"`
+	Assets []Asset `json:"assets"`
+	Tracks []Track `json:"tracks"`
 }
 
-// New returns an empty 1280x720, 30 fps project with the four tracks.
+// New returns an empty 1280x720, 30 fps project with one track of each kind.
 func New(name string) Project {
-	p := Project{Version: 1, Name: name, Width: 1280, Height: 720, FPS: 30, NextID: 1}
-	for _, k := range TrackKinds {
-		p.Tracks = append(p.Tracks, Track{Kind: k, Volume: 1, Clips: []Clip{}})
+	p := Project{Version: SchemaVersion, Name: name, Width: 1280, Height: 720, FPSNum: 30, FPSDen: 1, NextID: 1,
+		Assets: []Asset{}, Tracks: []Track{}}
+	for _, k := range TrackKinds() {
+		p.Tracks = append(p.Tracks, Track{ID: string(k) + "-1", Name: kindName(k), Kind: k, Volume: 1, Clips: []Clip{}})
 	}
 	return p
 }
 
-// Clone deep-copies the project.
+func kindName(k TrackKind) string {
+	switch k {
+	case TrackVideo:
+		return "Video"
+	case TrackAudio:
+		return "Audio"
+	case TrackMusic:
+		return "Music"
+	case TrackText:
+		return "Text"
+	}
+	return string(k)
+}
+
+// Clone deep-copies the project. Its slices are never nil.
 func (p Project) Clone() Project {
 	q := p
-	q.Assets = append([]Asset(nil), p.Assets...)
+	q.Assets = make([]Asset, len(p.Assets))
+	copy(q.Assets, p.Assets)
 	q.Tracks = make([]Track, len(p.Tracks))
 	for i, t := range p.Tracks {
 		t.Clips = make([]Clip, len(p.Tracks[i].Clips))
@@ -147,16 +216,131 @@ func (p Project) Clone() Project {
 	return q
 }
 
-// Duration is the end of the last clip of any track.
-func (p Project) Duration() Ms {
-	var d Ms
-	for _, t := range p.Tracks {
-		for _, c := range t.Clips {
-			d = max(d, c.End())
+// Normalize makes a decoded project regular without changing what it means:
+// nil slices become empty ones and every track's clips are put in start
+// order, which a hand-edited file may not have.
+func (p *Project) Normalize() {
+	if p.Assets == nil {
+		p.Assets = []Asset{}
+	}
+	if p.Tracks == nil {
+		p.Tracks = []Track{}
+	}
+	for i := range p.Tracks {
+		if p.Tracks[i].Clips == nil {
+			p.Tracks[i].Clips = []Clip{}
 		}
+		sortClips(&p.Tracks[i])
+	}
+}
+
+// Duration is the end of the last clip of any track.
+func (p Project) Duration() Us {
+	var d Us
+	for _, t := range p.Tracks {
+		d = max(d, t.End())
 	}
 	return d
 }
+
+// UsedAssets lists the assets that at least one clip plays, in the order of
+// Assets: the media a preview or an export of the project needs.
+func (p Project) UsedAssets() []Asset {
+	used := make(map[string]bool, len(p.Assets))
+	for _, t := range p.Tracks {
+		for _, c := range t.Clips {
+			if c.AssetID != "" {
+				used[c.AssetID] = true
+			}
+		}
+	}
+	out := []Asset{}
+	for _, a := range p.Assets {
+		if used[a.ID] {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// End is where the last clip of the track stops.
+func (t Track) End() Us {
+	var d Us
+	for _, c := range t.Clips {
+		d = max(d, c.End())
+	}
+	return d
+}
+
+// ClipCount is the number of clips over all tracks.
+func (p Project) ClipCount() int {
+	n := 0
+	for _, t := range p.Tracks {
+		n += len(t.Clips)
+	}
+	return n
+}
+
+// ---- frame rate ----
+
+// FPS is the frame rate as a float, for display and encoder hints.
+func (p Project) FPS() float64 {
+	if p.FPSNum <= 0 || p.FPSDen <= 0 {
+		return 0
+	}
+	return float64(p.FPSNum) / float64(p.FPSDen)
+}
+
+func (p Project) validRate() bool {
+	return p.FPSNum >= 1 && p.FPSDen >= 1 && p.FPSDen <= MaxFPSDen && p.FPSNum >= p.FPSDen && p.FPSNum <= MaxFPS*p.FPSDen
+}
+
+// maxFrameIndex bounds frame indices so that the products below stay under
+// 2^63: MaxTime at MaxFPS is under 2^29 frames.
+const maxFrameIndex = 1 << 30
+
+func clampFrame(i int64) int64 { return max(0, min(i, maxFrameIndex)) }
+
+// FrameTimeUs is when frame i starts, rounded to the nearest microsecond.
+// It is computed from the index, not accumulated, so it never drifts: the
+// length of frame i is FrameTimeUs(i+1) - FrameTimeUs(i).
+func (p Project) FrameTimeUs(i int64) Us {
+	if !p.validRate() {
+		return 0
+	}
+	num, den := int64(p.FPSNum), int64(p.FPSDen)
+	return Us((2*clampFrame(i)*int64(Second)*den + num) / (2 * num))
+}
+
+// FrameMidpointUs is the middle of frame i, where an export samples the
+// timeline: a clip boundary that falls on a frame boundary then never
+// depends on rounding.
+func (p Project) FrameMidpointUs(i int64) Us {
+	if !p.validRate() {
+		return 0
+	}
+	num, den := int64(p.FPSNum), int64(p.FPSDen)
+	return Us((2*clampFrame(i) + 1) * int64(Second) * den / (2 * num))
+}
+
+// FrameCount is the number of frames an export of the project has: the
+// frames whose midpoint lies before Duration, and at least one when the
+// project is not empty.
+func (p Project) FrameCount() int64 {
+	d := int64(min(p.Duration(), MaxTime))
+	if d <= 0 || !p.validRate() {
+		return 0
+	}
+	num, den := int64(p.FPSNum), int64(p.FPSDen)
+	// midpoint(i) < d  <=>  (2i+1)·den·1e6 < 2·num·d
+	a, b := 2*num*d-int64(Second)*den, 2*int64(Second)*den
+	if a <= 0 {
+		return 1
+	}
+	return (a + b - 1) / b
+}
+
+// ---- lookups ----
 
 // Asset finds an asset by ID.
 func (p Project) Asset(id string) (Asset, bool) {
@@ -168,37 +352,47 @@ func (p Project) Asset(id string) (Asset, bool) {
 	return Asset{}, false
 }
 
-// Track returns the track of a kind.
-func (p Project) Track(k TrackKind) (Track, bool) {
-	i := p.trackIndex(k)
+// Track finds a track by ID.
+func (p Project) Track(id string) (Track, bool) {
+	i := p.trackIndex(id)
 	if i < 0 {
 		return Track{}, false
 	}
 	return p.Tracks[i], true
 }
 
-func (p Project) trackIndex(k TrackKind) int {
-	for i, t := range p.Tracks {
+// TrackByKind returns the first (topmost) track of a kind.
+func (p Project) TrackByKind(k TrackKind) (Track, bool) {
+	for _, t := range p.Tracks {
 		if t.Kind == k {
+			return t, true
+		}
+	}
+	return Track{}, false
+}
+
+func (p Project) trackIndex(id string) int {
+	for i, t := range p.Tracks {
+		if t.ID == id {
 			return i
 		}
 	}
 	return -1
 }
 
-// FindClip locates a clip by ID.
-func (p Project) FindClip(id string) (TrackKind, Clip, bool) {
-	for _, t := range p.Tracks {
-		for _, c := range t.Clips {
-			if c.ID == id {
-				return t.Kind, c, true
-			}
-		}
+// FindClip locates a clip by ID, with the track it is on.
+func (p Project) FindClip(id string) (Track, Clip, bool) {
+	ti, ci := p.locate(id)
+	if ti < 0 {
+		return Track{}, Clip{}, false
 	}
-	return "", Clip{}, false
+	return p.Tracks[ti], p.Tracks[ti].Clips[ci], true
 }
 
 func (p Project) locate(id string) (ti, ci int) {
+	if id == "" {
+		return -1, -1
+	}
 	for i, t := range p.Tracks {
 		for j, c := range t.Clips {
 			if c.ID == id {
@@ -209,10 +403,19 @@ func (p Project) locate(id string) (ti, ci int) {
 	return -1, -1
 }
 
-// newID mints an ID no asset or clip has, advancing the shared counter.
+// assetIndex maps asset IDs to assets, for work that looks many of them up.
+func (p Project) assetIndex() map[string]Asset {
+	m := make(map[string]Asset, len(p.Assets))
+	for _, a := range p.Assets {
+		m[a.ID] = a
+	}
+	return m
+}
+
+// newID mints an ID no asset, track or clip has, advancing the shared counter.
 func (p *Project) newID(prefix string) string {
 	for {
-		if p.NextID < 1 {
+		if p.NextID < 1 || p.NextID >= maxNextID {
 			p.NextID = 1
 		}
 		id := fmt.Sprintf("%s%d", prefix, p.NextID)
@@ -230,6 +433,9 @@ func (p Project) hasID(id string) bool {
 		}
 	}
 	for _, t := range p.Tracks {
+		if t.ID == id {
+			return true
+		}
 		for _, c := range t.Clips {
 			if c.ID == id {
 				return true
@@ -239,27 +445,16 @@ func (p Project) hasID(id string) bool {
 	return false
 }
 
+// ---- shared rules ----
+
 func finite(f float64) bool { return !math.IsNaN(f) && !math.IsInf(f, 0) }
 
-// validOverlay checks an overlay against its clip length.
-func validOverlay(o Overlay, d Ms) error {
-	if !finite(o.X) || !finite(o.Y) || !finite(o.Size) || o.Size <= 0 || o.Size > 1 {
-		return fmt.Errorf("%w: overlay geometry", ErrInvalidValue)
-	}
-	if o.FadeIn < 0 || o.FadeOut < 0 || o.FadeIn > d || o.FadeOut > d || o.FadeIn+o.FadeOut > d {
-		return fmt.Errorf("%w: overlay fades", ErrInvalidValue)
-	}
-	if len(o.Text) > 4096 || len(o.Color) > 32 {
-		return fmt.Errorf("%w: overlay text", ErrInvalidValue)
-	}
-	return nil
-}
-
-// sourceBound reports whether a clip's In/Duration are limited by an asset's length.
+// sourceBound reports whether a clip's In and Duration are limited by its
+// asset's length: text and images have no source to run out of.
 func sourceBound(k TrackKind, a Asset) bool { return k != TrackText && a.Kind != AssetImage }
 
 // overlaps reports whether [start,end) collides with a clip of the track other than skip.
-func overlaps(t Track, skip string, start, end Ms) bool {
+func overlaps(t Track, skip string, start, end Us) bool {
 	if t.Kind == TrackText {
 		return false // overlays may stack
 	}
@@ -271,11 +466,14 @@ func overlaps(t Track, skip string, start, end Ms) bool {
 	return false
 }
 
+// sortClips puts a track's clips in start order, keeping the order of clips
+// that start together.
 func sortClips(t *Track) {
-	sort.SliceStable(t.Clips, func(i, j int) bool { return t.Clips[i].Start < t.Clips[j].Start })
+	slices.SortStableFunc(t.Clips, func(a, b Clip) int { return cmp.Compare(a.Start, b.Start) })
 }
 
-func fits(k TrackKind, a AssetKind) bool {
+// Fits reports whether an asset of kind a may be placed on a track of kind k.
+func Fits(k TrackKind, a AssetKind) bool {
 	switch k {
 	case TrackVideo:
 		return a == AssetVideo || a == AssetImage
@@ -283,82 +481,4 @@ func fits(k TrackKind, a AssetKind) bool {
 		return a == AssetAudio
 	}
 	return false
-}
-
-// Validate checks structural invariants; Load runs it.
-func (p Project) Validate() error {
-	if p.Width <= 0 || p.Height <= 0 || p.FPS <= 0 || p.Width > MaxFrame || p.Height > MaxFrame || p.FPS > MaxFPS {
-		return fmt.Errorf("%w: frame size/fps", ErrInvalidValue)
-	}
-	if p.NextID < 1 {
-		return fmt.Errorf("%w: nextId", ErrInvalidValue)
-	}
-	seen := map[string]bool{}
-	for _, a := range p.Assets {
-		if a.ID == "" || seen[a.ID] {
-			return fmt.Errorf("%w: asset %q", ErrDuplicate, a.ID)
-		}
-		seen[a.ID] = true
-		if a.Name == "" || (a.Kind != AssetVideo && a.Kind != AssetImage && a.Kind != AssetAudio) {
-			return fmt.Errorf("%w: asset %q", ErrInvalidValue, a.ID)
-		}
-		if a.Duration < 0 || a.Duration > MaxTime || (a.Kind != AssetImage && a.Duration == 0) || (a.Kind == AssetImage && a.Duration != 0) ||
-			a.Width < 0 || a.Height < 0 || a.Width > MaxFrame*4 || a.Height > MaxFrame*4 {
-			return fmt.Errorf("%w: asset %q size", ErrOutOfRange, a.ID)
-		}
-	}
-	kinds := map[TrackKind]bool{}
-	for _, t := range p.Tracks {
-		if kinds[t.Kind] || (t.Kind != TrackVideo && t.Kind != TrackAudio && t.Kind != TrackMusic && t.Kind != TrackText) {
-			return fmt.Errorf("%w: track %q", ErrInvalidValue, t.Kind)
-		}
-		kinds[t.Kind] = true
-		if !finite(t.Volume) || t.Volume < 0 || t.Volume > maxVolume {
-			return fmt.Errorf("%w: volume %v", ErrInvalidValue, t.Volume)
-		}
-		for i, c := range t.Clips {
-			if c.ID == "" || seen[c.ID] {
-				return fmt.Errorf("%w: clip %q", ErrDuplicate, c.ID)
-			}
-			seen[c.ID] = true
-			if c.Start < 0 || c.In < 0 || c.Duration <= 0 || c.Start > MaxTime || c.In > MaxTime || c.Duration > MaxTime {
-				return fmt.Errorf("%w: clip %q", ErrOutOfRange, c.ID)
-			}
-			if t.Kind == TrackText {
-				if c.Overlay == nil || c.AssetID != "" || c.In != 0 {
-					return fmt.Errorf("%w: text clip %q", ErrInvalidValue, c.ID)
-				}
-				if err := validOverlay(*c.Overlay, c.Duration); err != nil {
-					return fmt.Errorf("clip %q: %w", c.ID, err)
-				}
-			} else {
-				a, ok := p.Asset(c.AssetID)
-				if !ok {
-					return fmt.Errorf("%w: asset %q of clip %q", ErrNotFound, c.AssetID, c.ID)
-				}
-				if !fits(t.Kind, a.Kind) || c.Overlay != nil {
-					return fmt.Errorf("%w: clip %q", ErrWrongTrack, c.ID)
-				}
-				if sourceBound(t.Kind, a) {
-					if c.In+c.Duration > a.Duration {
-						return fmt.Errorf("%w: clip %q runs past its source", ErrOutOfRange, c.ID)
-					}
-				} else if c.In != 0 {
-					return fmt.Errorf("%w: clip %q", ErrOutOfRange, c.ID)
-				}
-			}
-			if i > 0 && t.Kind != TrackText && t.Clips[i-1].End() > c.Start {
-				return fmt.Errorf("%w: clip %q", ErrOverlap, c.ID)
-			}
-			if i > 0 && t.Clips[i-1].Start > c.Start {
-				return fmt.Errorf("%w: clip %q out of order", ErrInvalidValue, c.ID)
-			}
-		}
-	}
-	for _, k := range TrackKinds {
-		if !kinds[k] {
-			return fmt.Errorf("%w: missing track %q", ErrInvalidValue, k)
-		}
-	}
-	return nil
 }

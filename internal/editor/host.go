@@ -1,0 +1,113 @@
+package editor
+
+import (
+	"time"
+
+	"github.com/FumingPower3925/ssve.org/internal/timeline"
+)
+
+// Host is what the editor needs from the platform around it: the browser
+// page, or a desktop window. The editor calls it on its own goroutine, and a
+// host must not call the Controller back before the call returns: what it
+// has to report comes later, as its own event.
+type Host interface {
+	// Present shows a picture in the preview and, while it plays, makes its
+	// sound heard.
+	Present(Picture)
+	// PlacePreview says where in the window the preview is, in window units.
+	PlacePreview(x, y, w, h float32)
+	// Bind says that the media the host holds under key is that of an asset.
+	Bind(assetID, key string)
+	// Reset drops every binding and the media behind it: another project
+	// was opened, whose assets know nothing of these files.
+	Reset()
+	// PickMedia asks the user for media files, which come back through
+	// Controller.ImportAssets.
+	PickMedia() error
+	// PickProject asks the user for a project file, which comes back through
+	// Controller.LoadProject.
+	PickProject() error
+	// SaveFile hands the user a file to keep.
+	SaveFile(name, mime string, data []byte) error
+	// Export starts making the film. The host drives it from there, through
+	// Controller.ExportBegin, the session it returns, and ExportEnd.
+	Export() error
+	// Status shows a message where the host has a place for one.
+	Status(msg string)
+}
+
+// Picture is what the preview shows: one frame of a project of a size.
+type Picture struct {
+	Width   int            `json:"width"`
+	Height  int            `json:"height"`
+	Frame   timeline.Frame `json:"frame"`
+	Playing bool           `json:"playing"`
+}
+
+// Media is a file the host holds and offers to the project.
+type Media struct {
+	// Key is the host's name for the file, given back in Host.Bind.
+	Key      string             `json:"key"`
+	Name     string             `json:"name"`
+	Kind     timeline.AssetKind `json:"kind"`
+	Duration timeline.Us        `json:"duration"`
+	Width    int                `json:"width"`
+	Height   int                `json:"height"`
+	Size     int64              `json:"size"`
+	Hash     string             `json:"hash"`
+}
+
+// Imported is what became of one offered file: the asset it is now, or why
+// it was not taken.
+type Imported struct {
+	Key   string `json:"key"`
+	ID    string `json:"id"`
+	Error string `json:"error"`
+}
+
+// Clock drives playback.
+type Clock interface {
+	// Start has tick called about thirty times a second, on the editor's
+	// goroutine, with the time that passed since the call before (or since
+	// Start), until the function it returns is called.
+	Start(tick func(elapsed timeline.Us)) (stop func())
+}
+
+// ticker is the real Clock.
+type ticker struct {
+	every time.Duration
+	run   func(func())
+}
+
+// NewTicker returns a Clock that ticks every interval of real time. The
+// ticks are made on a goroutine of its own and handed to run, which must
+// call them on the goroutine the editor runs on, one at a time.
+func NewTicker(every time.Duration, run func(func())) Clock {
+	return ticker{every: every, run: run}
+}
+
+func (t ticker) Start(tick func(timeline.Us)) (stop func()) {
+	done := make(chan struct{})
+	go func() {
+		tk := time.NewTicker(t.every)
+		defer tk.Stop()
+		last := time.Now()
+		for {
+			select {
+			case <-done:
+				return
+			case now := <-tk.C:
+				elapsed := timeline.Us(now.Sub(last).Microseconds())
+				last = now
+				t.run(func() {
+					select {
+					case <-done: // stopped while this tick waited its turn
+					default:
+						tick(elapsed)
+					}
+				})
+			}
+		}
+	}()
+	return func() { close(done) }
+}

@@ -2,7 +2,10 @@
 /dist/
 /bin/
 /editor
+/build
 *.test
 *.out
+*.wasm
+
 .DS_Store
 .env*

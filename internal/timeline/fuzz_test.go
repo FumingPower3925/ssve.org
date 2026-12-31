@@ -1,0 +1,209 @@
+package timeline_test
+
+import (
+	"reflect"
+	"testing"
+
+	"github.com/FumingPower3925/ssve.org/internal/project"
+	"github.com/FumingPower3925/ssve.org/internal/timeline"
+)
+
+// Opcodes of the fuzzed command language: a program is a list of four-byte
+// instructions, an opcode and three arguments.
+const (
+	opAddAsset = iota
+	opAddClip
+	opAddText
+	opSetOverlay
+	opMoveClip
+	opMoveClipToTrack
+	opTrimClip
+	opSplitClip
+	opDeleteClip
+	opSetVolume
+	opSetMute
+	opUndo
+	opRedo
+	opCount
+)
+
+const (
+	quarter = 250 * timeline.Millisecond
+	tenth   = 100 * timeline.Millisecond
+	// maxSteps bounds a program: long enough to build any state worth
+	// testing, short enough that the fuzzer runs thousands a second.
+	maxSteps = 64
+)
+
+// pick chooses the n-th item of ids, or an ID nothing has when there is none.
+func pick(ids []string, n byte) string {
+	if len(ids) == 0 {
+		return "missing"
+	}
+	return ids[int(n)%len(ids)]
+}
+
+func ids(p timeline.Project) (assets, tracks, clips []string) {
+	for _, a := range p.Assets {
+		assets = append(assets, a.ID)
+	}
+	for _, t := range p.Tracks {
+		tracks = append(tracks, t.ID)
+		for _, c := range t.Clips {
+			clips = append(clips, c.ID)
+		}
+	}
+	return assets, tracks, clips
+}
+
+// run applies one instruction to p as a command.
+func run(p timeline.Project, op, a, b, c byte) (timeline.Project, error) {
+	assets, tracks, clips := ids(p)
+	switch op % opCount {
+	case opAddAsset:
+		kind := []timeline.AssetKind{timeline.AssetVideo, timeline.AssetImage, timeline.AssetAudio, "bogus"}[a%4]
+		q, _, err := p.AddAsset(timeline.Asset{Name: "f", Kind: kind, Duration: timeline.Us(b) * tenth, Size: int64(c)})
+		return q, err
+	case opAddClip:
+		q, _, err := p.AddClip(pick(tracks, a), pick(assets, b), timeline.Us(c)*quarter)
+		return q, err
+	case opAddText:
+		track := byte(3) // the text track of a new project; now and then another one
+		if a >= 250 {
+			track = a
+		}
+		q, _, err := p.AddText(pick(tracks, track), timeline.Us(a)*quarter, timeline.Us(b%41)*tenth,
+			timeline.Overlay{Text: "t", FadeIn: timeline.Us(c&15) * tenth, FadeOut: timeline.Us(c>>4) * tenth})
+		return q, err
+	case opSetOverlay:
+		return p.SetOverlay(pick(clips, a), timeline.Overlay{Text: "o", X: float64(b) / 200, Y: float64(c) / 200, Size: 0.1, Color: "#fff",
+			FadeIn: timeline.Us(b&7) * tenth, FadeOut: timeline.Us(c&7) * tenth})
+	case opMoveClip:
+		return p.MoveClip(pick(clips, a), timeline.Us(b)*quarter+timeline.Us(c)*timeline.Millisecond)
+	case opMoveClipToTrack:
+		return p.MoveClipToTrack(pick(clips, a), pick(tracks, b), timeline.Us(c)*quarter)
+	case opTrimClip:
+		return p.TrimClip(pick(clips, a), timeline.Edge(b%3), timeline.Us(int8(c))*tenth)
+	case opSplitClip:
+		q, _, err := p.SplitClip(pick(clips, a), timeline.Us(b)*quarter+timeline.Us(c)*10*timeline.Millisecond)
+		return q, err
+	case opDeleteClip:
+		return p.DeleteClip(pick(clips, a))
+	case opSetVolume:
+		return p.SetVolume(pick(tracks, a), float64(b)/100)
+	case opSetMute:
+		return p.SetMute(pick(tracks, a), b&1 == 1)
+	}
+	return p, nil
+}
+
+// overlays collects the overlay pointers of a project.
+func overlays(p timeline.Project) map[*timeline.Overlay]bool {
+	m := map[*timeline.Overlay]bool{}
+	for _, t := range p.Tracks {
+		for _, c := range t.Clips {
+			if c.Overlay != nil {
+				m[c.Overlay] = true
+			}
+		}
+	}
+	return m
+}
+
+// FuzzCommandsKeepInvariants runs random programs of commands, undo and redo
+// against an editor. After every step the project must be valid, the command
+// must have left its receiver untouched and share no overlay with it, and at
+// the end the project must survive saving and loading unchanged.
+func FuzzCommandsKeepInvariants(f *testing.F) {
+	// Two text clips that overlap, then a head trim that carries the first
+	// past the second: once this left the track unsorted and the saved
+	// project unloadable.
+	f.Add([]byte{
+		opAddText, 0, 40, 0x11, // t1: 0 s, 4 s long, fades
+		opAddText, 4, 20, 0, // t2: 1 s, 2 s long
+		opTrimClip, 0, 0, 20, // head of t1 +2 s
+		opSplitClip, 1, 10, 0,
+		opTrimClip, 1, 1, 0xf6, // tail -1 s
+	})
+	// Text clips starting together, moved, split and deleted.
+	f.Add([]byte{
+		opAddText, 0, 30, 0, opAddText, 0, 30, 0x22, opAddText, 0, 10, 0,
+		opMoveClip, 0, 8, 0, opSplitClip, 1, 4, 0, opDeleteClip, 2, 0, 0, opUndo, 0, 0, 0, opRedo, 0, 0, 0,
+	})
+	// Media on every track: place, move between the sound tracks, trim, split.
+	f.Add([]byte{
+		opAddAsset, 0, 100, 1, opAddAsset, 1, 0, 2, opAddAsset, 2, 40, 3, opAddAsset, 2, 200, 4,
+		opAddClip, 0, 0, 0, opAddClip, 0, 1, 40, opAddClip, 1, 2, 0, opAddClip, 2, 3, 0,
+		opMoveClipToTrack, 2, 2, 100, opMoveClipToTrack, 2, 1, 50, opTrimClip, 0, 0, 10, opTrimClip, 0, 1, 0xfb,
+		opSplitClip, 0, 12, 0, opSetVolume, 1, 50, 0, opSetMute, 2, 1, 0, opUndo, 0, 0, 0, opUndo, 0, 0, 0, opRedo, 0, 0, 0,
+	})
+	f.Add([]byte{opSetVolume, 0, 250, 0, opAddAsset, 3, 9, 9, opAddClip, 9, 9, 9, opTrimClip, 0, 2, 1})
+
+	f.Fuzz(func(t *testing.T, program []byte) {
+		ed := timeline.NewEditor(timeline.New("fuzz"))
+		for i := 0; i+4 <= len(program) && i < 4*maxSteps; i += 4 {
+			op, a, b, c := program[i], program[i+1], program[i+2], program[i+3]
+			switch op % opCount {
+			case opUndo:
+				ed.Undo()
+			case opRedo:
+				ed.Redo()
+			default:
+				p := ed.Project()
+				before := p.Clone()
+				var out timeline.Project
+				err := ed.Apply(func(p timeline.Project) (timeline.Project, error) {
+					q, err := run(p, op, a, b, c)
+					out = q
+					return q, err
+				})
+				if !reflect.DeepEqual(p, before) {
+					t.Fatalf("step %d (op %d %d %d %d) changed its receiver", i/4, op%opCount, a, b, c)
+				}
+				if err != nil {
+					if !reflect.DeepEqual(out, before) {
+						t.Fatalf("step %d (op %d): a failed command returned a changed project: %v", i/4, op%opCount, err)
+					}
+					continue
+				}
+				mine := overlays(p)
+				for o := range overlays(out) {
+					if mine[o] {
+						t.Fatalf("step %d (op %d %d %d %d): the result shares an overlay with its receiver", i/4, op%opCount, a, b, c)
+					}
+				}
+			}
+			if err := ed.Project().Validate(); err != nil {
+				t.Fatalf("step %d (op %d %d %d %d) left an invalid project: %v", i/4, op%opCount, a, b, c, err)
+			}
+		}
+
+		p := ed.Project()
+		saved, err := project.Save(p)
+		if err != nil {
+			t.Fatalf("save: %v", err)
+		}
+		q, err := project.Load(saved)
+		if err != nil {
+			t.Fatalf("a project made by commands does not load: %v\n%s", err, saved)
+		}
+		if !reflect.DeepEqual(p, q) {
+			t.Fatalf("save and load changed the project:\n%+v\n%+v", p, q)
+		}
+		// Every moment composes, and frame times are monotonic.
+		c := timeline.NewComposer(p)
+		n := min(p.FrameCount(), 64)
+		for i := range n {
+			if p.FrameMidpointUs(i) < p.FrameTimeUs(i) || p.FrameTimeUs(i+1) <= p.FrameTimeUs(i) {
+				t.Fatalf("frame %d: start %d, midpoint %d, next %d", i, p.FrameTimeUs(i), p.FrameMidpointUs(i), p.FrameTimeUs(i+1))
+			}
+			c.Frame(p.FrameMidpointUs(i))
+		}
+		// Every snapshot still in the history is valid too.
+		for ed.Undo() {
+			if err := ed.Project().Validate(); err != nil {
+				t.Fatalf("an undo snapshot went bad: %v", err)
+			}
+		}
+	})
+}

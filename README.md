@@ -1,99 +1,167 @@
 # Super Simple Video Editor (SSVE)
 
-A private, in-browser video editor written in Go. Nothing is uploaded: editing,
-preview and MP4 export all run on your device, and the site makes no
-third-party requests.
+A private video editor that runs in the browser, written in Go. Nothing is
+uploaded: editing, preview and MP4 export all happen on your device, and the
+site makes no third-party requests. It is served at <https://ssve.org>.
 
-This branch is a prototype rewrite of the earlier Next.js/React/ffmpeg.wasm
-version. It keeps the same idea (three-track timeline, text overlays, local
-export) with a Figma-style split:
-
-| Part | Technology |
+| Part | Made with |
 | --- | --- |
-| Landing page and editor chrome (static HTML, accessible, SEO-friendly) | Go + [gomponents](https://maragu.dev/gomponents) |
-| GPU editor: assets, preview, timeline, text panel, mixer | Go + [MyGo](https://github.com/egoist/mygo) `ui`, drawn with WebGL 2 from WebAssembly |
-| Timeline model (clips, tracks, undo/redo, JSON projects, frame composition) | pure Go, `internal/timeline` |
-| MP4 muxer (H.264 + AAC into ISO-BMFF) | pure Go, `internal/mp4mux` |
-| Preview sync, file picking, WebCodecs encode | `web/bridge.js`, plain JavaScript, no build step |
+| Landing page, editor page and 404 page (static, accessible HTML) | Go + [gomponents](https://maragu.dev/gomponents), `internal/site` |
+| The editor: assets, preview frame, timeline, text panel, mixer | Go + [MyGo](https://github.com/egoist/mygo), drawn with WebGL 2 from WebAssembly, `internal/editor` |
+| Timeline model: clips, tracks, undo and redo, frame composition | pure Go, `internal/timeline` |
+| Project files (JSON, read strictly with `encoding/json/v2`) | pure Go, `internal/project` |
+| MP4 muxer: H.264 with AAC or Opus, into ISO-BMFF | pure Go, `internal/mp4mux` and `internal/export` |
+| Media in the page: file picking, preview, WebCodecs encoding | plain JavaScript without a build step, `internal/site/assets/js` |
 
-The landing page starts compiling `editor/ssve.wasm` in the background, so the
-editor opens with its engine already cached. The same `cmd/editor` code also
-builds as a native desktop app.
+The landing page compiles the editor in the background when the connection
+and the device allow it, so the editor opens with its engine already cached.
 
-Go dependencies (direct): `maragu.dev/gomponents` and `github.com/egoist/mygo`.
-There are no npm packages and no CDN fetches.
+Direct Go dependencies: `maragu.dev/gomponents` and `github.com/egoist/mygo`.
+There are no npm packages, no bundler and no CDN.
 
 ## Build
 
-Requires Go 1.27.
+Go 1.27.5 or later is all that is needed.
 
 ```sh
-go run ./cmd/build      # dist/ (site + wasm + wasm_exec.js) and bin/ssve-editor (desktop)
-make test               # go test -race -count=1 ./...
-make vet                # go vet for native and js/wasm
-make serve              # build, then serve dist/ on http://localhost:8080
+go run ./cmd/build                        # the whole site, in dist/
+go run ./cmd/build -serve 127.0.0.1:8080  # build it, then serve it as its host would
+go run ./cmd/build -site-only             # the pages and scripts again, around the editor already in dist/
+go run ./cmd/build -native                # also the desktop editor, as bin/ssve-editor
 ```
 
-Individual steps:
+`cmd/build` is the one place where the site is put together. It compiles
+`cmd/editor` for `js/wasm`, takes `wasm_exec.js` from the Go installation that
+compiled it, names every script and the WebAssembly file by a hash of its
+content (`ssve.<hash>.wasm`, `bridge.<hash>.js`, …) and writes those names
+into the pages, draws the icons and the social card, collects the licences of
+everything linked into the editor into `licenses.txt`, and replaces the output
+folder in one step. It refuses an output folder that is not a previous build
+(`/`, `.`, a folder with a `go.mod`, …).
+
+The `Makefile` holds the same commands under short names: `make site`,
+`make wasm`, `make native`, `make serve`, `make test`, `make vet`,
+`make smoke CHROME=/path/to/chrome`.
+
+## Checks
 
 ```sh
-go run ./cmd/sitegen -out dist
-GOOS=js GOARCH=wasm go build -tags mygo_noinspector -ldflags="-s -w" -o dist/editor/ssve.wasm ./cmd/editor
-go build ./cmd/editor    # native desktop editor
+gofmt -l . && go vet ./... && GOOS=js GOARCH=wasm go vet -tags mygo_noinspector ./...
+go test -race -count=1 ./...
+PATH="$PATH:$(go env GOROOT)/lib/wasm" GOOS=js GOARCH=wasm go test -count=1 ./internal/...   # needs Node
+go test -run='^$' -fuzz=FuzzLoad -fuzztime=15s ./internal/project
+go test -run='^$' -fuzz=FuzzCommandsKeepInvariants -fuzztime=15s ./internal/timeline
+go test -run='^$' -fuzz=FuzzMux -fuzztime=15s ./internal/mp4mux
 ```
 
-Serve `dist/` with `application/wasm` for `.wasm` (`public/_headers` carries a
-strict CSP and cache headers for Netlify / Cloudflare Pages).
-
-Browser smoke check (no dependencies; needs a Chromium headless shell):
+The built site is also checked in a real browser, with no dependencies beyond
+Node and a Chromium (Chrome, Chromium or `chrome-headless-shell`):
 
 ```sh
-node --experimental-websocket scripts/smoke.mjs dist /path/to/chrome-headless-shell
+node scripts/smoke.mjs dist /path/to/chrome   # Node 22 or later; Node 20: node --experimental-websocket scripts/smoke.mjs …
 ```
 
-It loads `/` and `/editor/`, imports an image, runs the WebCodecs export, plays
-the resulting MP4 back and fails on any page error, console error or failed
-request.
+It serves `dist/` with the headers of `dist/_headers`, so the real
+Content-Security-Policy is in force, and then: checks the headers and the 404
+page; starts the editor; hands a file over from the landing page; exports a
+film of pictures, and that film with a sound file; plays the results and looks
+at their pictures and sound; saves the project, opens it in a new page and
+links its media again; and sends the editor calls it must refuse. Any error on
+a page fails it. CI (`.github/workflows/ci.yml`) runs all of the above.
+
+## Deploying on Cloudflare Pages
+
+The site is a folder of static files. On Cloudflare Pages:
+
+| Setting | Value |
+| --- | --- |
+| Build command | `go run ./cmd/build -native=false` |
+| Build output directory | `dist` |
+| Environment variable | `GO_VERSION=1.27.5` |
+
+Nothing else is configured there. `dist/_headers` carries the
+Content-Security-Policy and the other security headers, `no-cache` for the
+pages, a year of `immutable` caching for the files named by their content, and
+`X-Robots-Tag: noindex` for the `*.pages.dev` preview addresses.
+`dist/404.html` is what Pages answers, with status 404, for a path that does
+not exist. Any other static host works the same way if it is given the same
+headers; `go run ./cmd/build -serve 127.0.0.1:8080` is such a host for local
+use.
 
 ## Layout
 
-```
-cmd/editor     MyGo editor (js/wasm and native); bridge_js.go / bridge_native.go
-cmd/sitegen    writes the static pages to dist/
-cmd/build      sitegen + wasm + wasm_exec.js + native binary
-internal/site  gomponents pages
-internal/timeline, internal/mp4mux   the tested core
-web/           bridge.js, landing.js
-public/        _headers
-scripts/       smoke.mjs
+```text
+cmd/
+  editor/            the program: wires the editor, its interface and its host together
+  build/             builds the site (and, with -native, the desktop editor); serves it
+internal/
+  timeline/          the model: tracks, clips, commands, undo and redo, composing a frame
+  project/           project files: JSON, read strictly, with limits
+  mp4mux/            the MP4 muxer: lays the file out, never holds the media
+  export/            an export session: what to encode, and the muxer fed with chunk sizes
+  editor/            the editor behind the interface: controller, geometry, pointer, media
+  editor/ui/         the MyGo interface
+  platform/web/      the host in a browser: the calls between Go and the page
+  platform/desktop/  the host in a desktop window
+  site/              the pages (gomponents), the icons, the dev server and assets/
+    assets/          _headers, robots.txt, sitemap.xml, icon.svg, manifest, js/bridge.js, js/landing.js
+scripts/
+  smoke.mjs          the browser check
 ```
 
 ## Using the editor
 
-Open clips (button, drag and drop, or from the landing page), click a file to
-add it at the playhead, then:
+Add files with the Open media button, by dropping or pasting them on the page,
+or from the landing page. A new file gets a clip at the end of its track:
+Video for videos and pictures, Audio for sound. The media list has a button
+for each track a file can go on (`+ Video`, `+ Audio`, `+ Music`), which adds
+it at the playhead; Add text puts a text on the Text track.
 
-- Space plays and pauses, S splits at the playhead, Delete removes the
-  selected clip, arrow keys nudge the playhead, Ctrl/Cmd+Z and Ctrl/Cmd+Shift+Z
-  undo and redo.
-- Drag a clip to move it and its edges to trim; clips snap to the playhead and
-  to each other. Click the ruler to move the playhead; Ctrl/Cmd + wheel zooms.
-- Text overlays have fade-in and fade-out; the mixer sets volume and mute per
-  track.
-- Save and load projects as JSON (media files are re-added after loading).
-- Export MP4 renders every frame, encodes it with the browser's H.264
-  encoder (WebCodecs), mixes audio to AAC, and muxes the chunks with
-  `internal/mp4mux`. Browsers without WebCodecs get a notice and can still
-  edit and save.
+- Space plays and pauses, S splits the clip at the playhead, Delete removes
+  the selected clip, the arrow keys move the playhead, Ctrl/Cmd+Z undoes and
+  Ctrl/Cmd+Shift+Z (or Ctrl+Y) redoes. The bar above the editor has a button
+  for each of these.
+- Drag a clip to move it, and its edges to trim it; clips snap to the playhead
+  and to each other. Click the ruler to move the playhead; Ctrl/Cmd + wheel
+  zooms the timeline.
+- Text overlays fade in and out. The mixer sets the volume of each track, or
+  mutes it.
+- Save writes the project as a small JSON file, without the media. After Load,
+  add the same files again and they are linked to their clips.
+- Export renders every frame, encodes it with the browser's H.264 encoder
+  (WebCodecs), mixes the sound and encodes it as AAC or, where the browser has
+  no AAC encoder, Opus, and writes an MP4. It can be cancelled. A browser
+  without WebCodecs says so, and still edits and saves.
 
-## Status
+Projects saved by the earlier version of SSVE (`.ssve` files) cannot be
+opened; the editor says so.
 
-Working: the whole flow above, verified in headless Chromium. Known limits of
-the prototype: export seeks `<video>` elements frame by frame instead of
-decoding with `VideoDecoder`, so it is slower than real time; there is one
-video layer (no picture-in-picture); no transitions; the editor layout targets
-desktop widths; loaded projects need their media re-added.
+## Known limits
 
-## License
+- Export steps through each `<video>` frame by frame instead of decoding with
+  `VideoDecoder`, so a film of long videos takes about as long as it plays,
+  and it slows down in a background tab.
+- The film is put together in memory before it is saved, and the sound of the
+  whole timeline is decoded to be mixed. The editor asks before making a film
+  above 2 GiB and leaves the sound out, saying so, when its sources would need
+  more than 1 GiB decoded.
+- One video shows at a time (no picture-in-picture) and there are no
+  transitions.
+- The editor is laid out for screens at least 760 pixels wide.
 
-See `LICENSE`.
+## The desktop build
+
+`go run ./cmd/build -native` (or `go build ./cmd/editor`) makes the same
+editor as a desktop program. It is a development tool, not a product: it has
+the timeline, the interface and project files, but no media engine. Importing
+media, the preview and the MP4 export use the browser's decoders and encoders
+and exist only in the web build.
+
+## Licence
+
+SSVE is free software under the GNU Affero General Public License, version 3
+(AGPL-3.0); see `LICENSE`. If you run a changed version for others to use over
+a network, that licence asks you to offer them its source.
+
+The licences of the Go standard library and of the libraries built into the
+editor are served with the site at `/licenses.txt`.

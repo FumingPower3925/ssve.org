@@ -1,0 +1,51 @@
+# Response headers of ssve.org, as Cloudflare Pages reads them (and as
+# "go run ./cmd/build -serve" applies them).
+#
+# Every rule that matches a request adds its headers. A header that two
+# matching rules set is sent with both values, so no two rules below set the
+# same header for the same file.
+
+/*
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'
+  Cross-Origin-Opener-Policy: same-origin
+  Cross-Origin-Resource-Policy: same-origin
+  Referrer-Policy: no-referrer
+  X-Content-Type-Options: nosniff
+  X-Frame-Options: DENY
+  Permissions-Policy: camera=(), microphone=(), geolocation=()
+  Strict-Transport-Security: max-age=31536000
+
+# The pages name the files they load by content hash: they are checked for
+# a newer version every time.
+/
+  Cache-Control: no-cache
+/index.html
+  Cache-Control: no-cache
+/editor/
+  Cache-Control: no-cache
+/editor/index.html
+  Cache-Control: no-cache
+/404.html
+  Cache-Control: no-cache
+
+# Files named by their content hash, or asked for with it (?v=…), never
+# change. "*" matches "/" too: /*.wasm is /editor/*.wasm, and /*.js is
+# /editor/*.js as well as the landing page's script.
+/*.wasm
+  Cache-Control: public, max-age=31536000, immutable
+  Content-Type: application/wasm
+/*.js
+  Cache-Control: public, max-age=31536000, immutable
+/*.css
+  Cache-Control: public, max-age=31536000, immutable
+/*.png
+  Cache-Control: public, max-age=31536000, immutable
+/*.svg
+  Cache-Control: public, max-age=31536000, immutable
+/*.ico
+  Cache-Control: public, max-age=31536000, immutable
+
+# The project's pages.dev address serves a copy of the site: keep the copy
+# out of search engines.
+https://:project.pages.dev/*
+  X-Robots-Tag: noindex

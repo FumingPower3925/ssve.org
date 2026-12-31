@@ -1,0 +1,120 @@
+//go:build !(js && wasm)
+
+// Package desktop is the editor's host in a desktop window. It has no
+// media engine: the preview and the MP4 export are made with the browser's
+// decoders and encoders (internal/platform/web). What it does is keep
+// project files, so that the timeline can be worked on and tested natively.
+package desktop
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+
+	"github.com/FumingPower3925/ssve.org/internal/editor"
+	"github.com/FumingPower3925/ssve.org/internal/project"
+	"github.com/egoist/mygo"
+)
+
+// What this host cannot do.
+var (
+	ErrNoMedia  = errors.New("media files can only be opened in the browser build of SSVE")
+	ErrNoExport = errors.New("MP4 export needs the browser build (WebCodecs): this desktop build edits and saves projects only")
+)
+
+// Host is a desktop window with no page around it.
+type Host struct {
+	c *editor.Controller
+	// dir is where project files are read and written.
+	dir string
+	// post runs a function later, on the goroutine the editor runs on.
+	post func(func())
+}
+
+var _ editor.Host = (*Host)(nil)
+
+// NewHost returns the host. Project files live in the working directory.
+func NewHost() *Host {
+	return &Host{dir: ".", post: func(fn func()) { go mygo.RunOnMain(fn) }}
+}
+
+// Attach gives the host its editor.
+func (h *Host) Attach(c *editor.Controller) { h.c = c }
+
+// Ready is called once the window exists. A desktop window has nothing
+// waiting for it.
+func (h *Host) Ready() {}
+
+// Present implements editor.Host: there is no preview to draw.
+func (h *Host) Present(editor.Picture) {}
+
+// PlacePreview implements editor.Host.
+func (h *Host) PlacePreview(x, y, w, ht float32) {}
+
+// Bind implements editor.Host.
+func (h *Host) Bind(assetID, key string) {}
+
+// Reset implements editor.Host.
+func (h *Host) Reset() {}
+
+// Status implements editor.Host: the window shows the status itself.
+func (h *Host) Status(string) {}
+
+// PickMedia implements editor.Host.
+func (h *Host) PickMedia() error { return ErrNoMedia }
+
+// Export implements editor.Host.
+func (h *Host) Export() error { return ErrNoExport }
+
+func (h *Host) path() string { return filepath.Join(h.dir, project.FileName) }
+
+// PickProject implements editor.Host: it opens the project file of the
+// working directory.
+func (h *Host) PickProject() error {
+	f, err := os.Open(h.path())
+	if err != nil {
+		return fmt.Errorf("there is no %s in the working directory to open", project.FileName)
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, project.MaxSize+1))
+	if err != nil {
+		return fmt.Errorf("%s could not be read: %w", project.FileName, err)
+	}
+	// The editor takes the file as an event of its own, after this call.
+	h.post(func() {
+		if len(data) > project.MaxSize {
+			size := int64(len(data))
+			if st, err := os.Stat(h.path()); err == nil {
+				size = st.Size()
+			}
+			_ = h.c.RefuseProject(data[:project.SniffLen], size)
+			return
+		}
+		_ = h.c.LoadProject(data)
+	})
+	return nil
+}
+
+// SaveFile implements editor.Host: it writes the file into the working
+// directory, whole or not at all.
+func (h *Host) SaveFile(name, _ string, data []byte) error {
+	dst := filepath.Join(h.dir, filepath.Base(name))
+	tmp, err := os.CreateTemp(h.dir, ".ssve-*")
+	if err != nil {
+		return fmt.Errorf("%s could not be saved: %w", name, err)
+	}
+	_, err = tmp.Write(data)
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp.Name(), dst)
+	}
+	if err != nil {
+		os.Remove(tmp.Name())
+		return fmt.Errorf("%s could not be saved: %w", name, err)
+	}
+	return nil
+}
