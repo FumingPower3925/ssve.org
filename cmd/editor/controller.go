@@ -287,6 +287,10 @@ func (c *controller) LoadProject(data []byte) error {
 		c.notify("Could not open the project: %v", err)
 		return err
 	}
+	if c.playing {
+		c.pause()
+	}
+	c.drag, c.scrub = nil, false
 	c.ed.Replace(p)
 	c.selected, c.playhead = "", 0
 	c.notify("Project %q loaded. Re-add its media files to preview them.", p.Name)

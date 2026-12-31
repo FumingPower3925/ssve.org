@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -484,5 +485,200 @@ func TestTweakAndFrameJSON(t *testing.T) {
 		if !strings.Contains(string(b), want) {
 			t.Errorf("frame json lacks %s: %s", want, b)
 		}
+	}
+}
+
+func TestOverflowAndLimits(t *testing.T) {
+	p, vid, img, _, _ := fixture(t)
+	if _, _, err := p.AddClip(TrackVideo, vid, MaxTime+1); !errors.Is(err, ErrOutOfRange) {
+		t.Fatal(err)
+	}
+	if _, _, err := p.AddText(MaxTime+1, 1000, Overlay{Text: "x"}); !errors.Is(err, ErrOutOfRange) {
+		t.Fatal(err)
+	}
+	if _, _, err := p.AddText(0, MaxTime+1, Overlay{Text: "x"}); !errors.Is(err, ErrOutOfRange) {
+		t.Fatal(err)
+	}
+	if _, _, err := p.AddAsset(Asset{Name: "n", Kind: AssetVideo, Duration: MaxTime + 1}); err == nil {
+		t.Fatal("huge asset accepted")
+	}
+	if _, _, err := p.AddAsset(Asset{Name: "n", Kind: AssetVideo, Duration: 1, Width: -1}); err == nil {
+		t.Fatal("negative width accepted")
+	}
+	p, c, _ := p.AddClip(TrackVideo, img, 0)
+	if _, err := p.MoveClip(c, MaxTime+1); !errors.Is(err, ErrOutOfRange) {
+		t.Fatal(err)
+	}
+	if _, err := p.TrimClip(c, Tail, MaxTime+1); !errors.Is(err, ErrOutOfRange) {
+		t.Fatal(err)
+	}
+	if _, err := p.TrimClip(c, Tail, -MaxTime-1); !errors.Is(err, ErrOutOfRange) {
+		t.Fatal(err)
+	}
+	// A crafted file whose end would wrap int64 is refused instead of bypassing the overlap check.
+	data := clipJSON(`{"id":"c1","assetId":"a1","start":9223372036854775800,"in":0,"duration":1000}`)
+	if _, err := Load([]byte(data)); err == nil {
+		t.Fatal("overflowing clip accepted")
+	}
+	_ = vid
+}
+
+func TestNaNAndInf(t *testing.T) {
+	p := New("n")
+	for _, f := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
+		if _, err := p.SetVolume(TrackVideo, f); err == nil {
+			t.Errorf("volume %v accepted", f)
+		}
+		if _, _, err := p.AddText(0, 1000, Overlay{Text: "x", Size: f}); err == nil {
+			t.Errorf("size %v accepted", f)
+		}
+		if _, _, err := p.AddText(0, 1000, Overlay{Text: "x", X: f, Y: 0.5}); err == nil {
+			t.Errorf("x %v accepted", f)
+		}
+		if _, _, err := p.AddText(0, 1000, Overlay{Text: "x", X: 0.5, Y: f}); err == nil {
+			t.Errorf("y %v accepted", f)
+		}
+	}
+	p, id, _ := p.AddText(0, 1000, Overlay{Text: "x"})
+	if _, err := p.SetOverlay(id, Overlay{Size: math.NaN()}); err == nil {
+		t.Fatal("NaN overlay accepted")
+	}
+	bad := p.Clone()
+	bad.Tracks[0].Volume = math.NaN()
+	if bad.Validate() == nil {
+		t.Fatal("NaN volume validated")
+	}
+	if _, _, err := p.AddText(0, 1000, Overlay{Text: "x", Size: 2}); err == nil {
+		t.Fatal("size > 1 accepted")
+	}
+	if _, _, err := p.AddText(0, 1000, Overlay{Text: strings.Repeat("x", 5000)}); err == nil {
+		t.Fatal("huge text accepted")
+	}
+}
+
+func TestLoadInvariants(t *testing.T) {
+	asset := func(a string) string {
+		return `{"version":1,"width":1280,"height":720,"fps":30,"nextId":1,"assets":[` + a + `],"tracks":[` +
+			`{"kind":"video","volume":1,"clips":[{"id":"c9","assetId":"a1","start":0,"in":0,"duration":10}]},{"kind":"audio","volume":1},{"kind":"music","volume":1},{"kind":"text","volume":1}]}`
+	}
+	good := asset(`{"id":"a1","name":"n","kind":"video","duration":100}`)
+	if _, err := Load([]byte(good)); err != nil {
+		t.Fatal(err)
+	}
+	bad := map[string]string{
+		"asset kind":      asset(`{"id":"a1","name":"n","kind":"zip","duration":100}`),
+		"asset no name":   asset(`{"id":"a1","name":"","kind":"video","duration":100}`),
+		"video no length": asset(`{"id":"a1","name":"n","kind":"video","duration":0}`),
+		"image length":    asset(`{"id":"a1","name":"n","kind":"image","duration":5}`),
+		"neg width":       asset(`{"id":"a1","name":"n","kind":"video","duration":100,"width":-3}`),
+		"wrong track":     asset(`{"id":"a1","name":"n","kind":"audio","duration":100}`),
+		"past source":     strings.Replace(good, `"duration":10}`, `"duration":101}`, 1),
+		"huge frame":      strings.Replace(good, `"width":1280`, `"width":99999`, 1),
+		"huge fps":        strings.Replace(good, `"fps":30`, `"fps":9999`, 1),
+		"nextId 0":        strings.Replace(good, `"nextId":1`, `"nextId":-4`, 1),
+		"huge start":      strings.Replace(good, `"start":0`, `"start":1099511627777`, 1),
+	}
+	for name, in := range bad {
+		if _, err := Load([]byte(in)); err == nil {
+			t.Errorf("%s accepted", name)
+		}
+	}
+	for name, in := range map[string]string{
+		"text with asset": textJSON(`"assetId":"a1","overlay":{"text":"x","fadeIn":0,"fadeOut":0,"x":0.5,"y":0.5,"size":0.1,"color":"#fff"}`),
+		"text with in":    textJSON(`"in":4,"overlay":{"text":"x","fadeIn":0,"fadeOut":0,"x":0.5,"y":0.5,"size":0.1,"color":"#fff"}`),
+		"text bad fades":  textJSON(`"overlay":{"text":"x","fadeIn":60,"fadeOut":60,"x":0.5,"y":0.5,"size":0.1,"color":"#fff"}`),
+		"text size 0":     textJSON(`"overlay":{"text":"x","fadeIn":0,"fadeOut":0,"x":0.5,"y":0.5,"size":0,"color":"#fff"}`),
+		"unsorted text":   `{"version":1,"width":1,"height":1,"fps":1,"nextId":1,"assets":[],"tracks":[{"kind":"video","volume":1},{"kind":"audio","volume":1},{"kind":"music","volume":1},{"kind":"text","volume":1,"clips":[` + tc("t1", 50) + `,` + tc("t2", 10) + `]}]}`,
+	} {
+		if _, err := Load([]byte(in)); err == nil {
+			t.Errorf("%s accepted", name)
+		}
+	}
+	// nextId missing in an old file: normalised, and new IDs never collide with loaded ones.
+	p, err := Load([]byte(strings.Replace(good, `"nextId":1,`, ``, 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, id, err := p.AddAsset(Asset{Name: "z", Kind: AssetAudio, Duration: 10})
+	if err != nil || id == "a1" || id == "c9" {
+		t.Fatalf("id %q err %v", id, err)
+	}
+	q := p.Clone()
+	q.NextID = 9 // force the counter onto an existing clip ID
+	q, id2, _ := q.AddClip(TrackAudio, id, 0)
+	_ = q
+	if id2 == "c9" {
+		t.Fatal("collision")
+	}
+}
+
+func tc(id string, start int) string {
+	return `{"id":"` + id + `","start":` + itoa(start) + `,"in":0,"duration":10,"overlay":{"text":"x","fadeIn":0,"fadeOut":0,"x":0.5,"y":0.5,"size":0.1,"color":"#fff"}}`
+}
+
+func itoa(n int) string { return strconv.Itoa(n) }
+
+func textJSON(fields string) string {
+	return `{"version":1,"width":1,"height":1,"fps":1,"nextId":1,"assets":[{"id":"a1","name":"n","kind":"video","duration":100}],"tracks":[{"kind":"video","volume":1},{"kind":"audio","volume":1},{"kind":"music","volume":1},{"kind":"text","volume":1,"clips":[{"id":"t1","start":0,"duration":100,` + fields + `}]}]}`
+}
+
+func TestTrimHeadExtendsImageAndText(t *testing.T) {
+	p, _, img, _, _ := fixture(t)
+	p, c, _ := p.AddClip(TrackVideo, img, 3000)
+	q, err := p.TrimClip(c, Head, -1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, cl, _ := q.FindClip(c); cl.Start != 2000 || cl.In != 0 || cl.Duration != 6000 {
+		t.Fatalf("image head %+v", cl)
+	}
+	q, err = q.TrimClip(c, Head, 500)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, cl, _ := q.FindClip(c); cl.In != 0 {
+		t.Fatalf("image In moved %+v", cl)
+	}
+	p, tx, _ := p.AddText(2000, 1000, Overlay{Text: "x"})
+	q, err = p.TrimClip(tx, Head, -500)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, cl, _ := q.FindClip(tx); cl.Start != 1500 || cl.In != 0 {
+		t.Fatalf("text head %+v", cl)
+	}
+	// split keeps In at zero for images and text
+	s, r, err := p.SplitClip(c, 5000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, cl, _ := s.FindClip(r); cl.In != 0 {
+		t.Fatalf("split image In %+v", cl)
+	}
+	if err := s.Validate(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSplitTextClampsAndSorts(t *testing.T) {
+	p := New("s")
+	p, a, _ := p.AddText(0, 4000, Overlay{Text: "a", FadeIn: 3000, FadeOut: 1000})
+	p, _, _ = p.AddText(1000, 500, Overlay{Text: "b"})
+	s, right, err := p.SplitClip(a, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, l, _ := s.FindClip(a)
+	_, r, _ := s.FindClip(right)
+	if l.Overlay.FadeIn != 1000 || r.Overlay.FadeOut != 1000 {
+		t.Fatalf("fades %+v %+v", l.Overlay, r.Overlay)
+	}
+	for i := 1; i < len(s.Tracks[3].Clips); i++ {
+		if s.Tracks[3].Clips[i-1].Start > s.Tracks[3].Clips[i].Start {
+			t.Fatal("not sorted")
+		}
+	}
+	if err := s.Validate(); err != nil {
+		t.Fatal(err)
 	}
 }

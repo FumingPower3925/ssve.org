@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/binary"
+	"encoding/json"
 	"testing"
 
 	"github.com/FumingPower3925/ssve.org/internal/timeline"
@@ -460,5 +461,46 @@ func TestViewRendersAndReacts(t *testing.T) {
 	}
 	if k, _, _ := c.ed.Project().FindClip(c.selected); k != timeline.TrackText {
 		t.Fatal("add text button")
+	}
+}
+
+func TestLoadProjectStopsPlaybackAndDrag(t *testing.T) {
+	c, _ := loaded(t)
+	data, _ := c.SaveJSON()
+	c.TogglePlay()
+	c.PointerDown(headerW+500, laneY(0)+laneH/2)
+	if !c.playing || c.drag == nil {
+		t.Fatal("setup")
+	}
+	if err := c.LoadProject(data); err != nil {
+		t.Fatal(err)
+	}
+	if c.playing || c.drag != nil || c.scrub || c.playhead != 0 {
+		t.Fatalf("state after load: playing=%v drag=%v", c.playing, c.drag)
+	}
+}
+
+func TestPaintTimelineFollowsLaneOrderNotFileOrder(t *testing.T) {
+	c, _ := loaded(t)
+	data, _ := c.SaveJSON()
+	var raw map[string]any
+	_ = json.Unmarshal(data, &raw)
+	tr := raw["tracks"].([]any)
+	for i, j := 0, len(tr)-1; i < j; i, j = i+1, j-1 {
+		tr[i], tr[j] = tr[j], tr[i]
+	}
+	rev, _ := json.Marshal(raw)
+	if err := c.LoadProject(rev); err != nil {
+		t.Fatal(err)
+	}
+	img := ui.RenderDraw(900, int(timelineHeight()), 1, func(p *ui.Painter, r ui.Rect) { c.paintTimeline(p, r) })
+	if img == nil || img.Bounds().Dx() != 900 {
+		t.Fatal("no image")
+	}
+	// The video clip must paint in the first lane (blue), whatever the file's order.
+	x, y := int(headerW+100), int(laneY(0)+laneH/2)
+	px := img.RGBAAt(x, y)
+	if px.B < px.R || px.B < 150 {
+		t.Fatalf("first lane pixel %v is not the video colour", px)
 	}
 }

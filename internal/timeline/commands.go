@@ -12,8 +12,11 @@ func (p Project) AddAsset(a Asset) (Project, string, error) {
 	if a.Name == "" || (a.Kind != AssetVideo && a.Kind != AssetImage && a.Kind != AssetAudio) {
 		return p, "", fmt.Errorf("%w: asset", ErrInvalidValue)
 	}
-	if a.Kind != AssetImage && a.Duration <= 0 {
+	if a.Kind != AssetImage && (a.Duration <= 0 || a.Duration > MaxTime) {
 		return p, "", fmt.Errorf("%w: asset duration", ErrOutOfRange)
+	}
+	if a.Width < 0 || a.Height < 0 || a.Width > MaxFrame*4 || a.Height > MaxFrame*4 {
+		return p, "", fmt.Errorf("%w: asset size", ErrOutOfRange)
 	}
 	if a.Kind == AssetImage {
 		a.Duration = 0
@@ -36,7 +39,7 @@ func (p Project) AddClip(kind TrackKind, assetID string, start Ms) (Project, str
 	if !fits(kind, a.Kind) {
 		return p, "", ErrWrongTrack
 	}
-	if start < 0 {
+	if start < 0 || start > MaxTime {
 		return p, "", ErrOutOfRange
 	}
 	d := a.Duration
@@ -59,10 +62,10 @@ func (p Project) AddText(start, duration Ms, o Overlay) (Project, string, error)
 	if ti < 0 {
 		return p, "", ErrNotFound
 	}
-	if start < 0 || duration < MinClip {
+	if start < 0 || start > MaxTime || duration < MinClip || duration > MaxTime {
 		return p, "", ErrOutOfRange
 	}
-	if o.Size <= 0 {
+	if o.Size == 0 {
 		o.Size = 0.08
 	}
 	if o.Color == "" {
@@ -71,8 +74,8 @@ func (p Project) AddText(start, duration Ms, o Overlay) (Project, string, error)
 	if o.X == 0 && o.Y == 0 {
 		o.X, o.Y = 0.5, 0.85
 	}
-	if o.FadeIn < 0 || o.FadeOut < 0 || o.FadeIn+o.FadeOut > duration {
-		return p, "", fmt.Errorf("%w: fades", ErrOutOfRange)
+	if err := validOverlay(o, duration); err != nil {
+		return p, "", err
 	}
 	q := p.Clone()
 	c := Clip{ID: q.newID("t"), Start: start, Duration: duration, Overlay: &o}
@@ -87,9 +90,8 @@ func (p Project) SetOverlay(id string, o Overlay) (Project, error) {
 	if ti < 0 || p.Tracks[ti].Kind != TrackText {
 		return p, ErrNotFound
 	}
-	d := p.Tracks[ti].Clips[ci].Duration
-	if o.FadeIn < 0 || o.FadeOut < 0 || o.FadeIn+o.FadeOut > d || o.Size <= 0 {
-		return p, fmt.Errorf("%w: overlay", ErrInvalidValue)
+	if err := validOverlay(o, p.Tracks[ti].Clips[ci].Duration); err != nil {
+		return p, err
 	}
 	q := p.Clone()
 	q.Tracks[ti].Clips[ci].Overlay = &o
@@ -102,7 +104,7 @@ func (p Project) MoveClip(id string, start Ms) (Project, error) {
 	if ti < 0 {
 		return p, ErrNotFound
 	}
-	if start < 0 {
+	if start < 0 || start > MaxTime {
 		return p, ErrOutOfRange
 	}
 	c := p.Tracks[ti].Clips[ci]
@@ -136,21 +138,26 @@ func (p Project) TrimClip(id string, e Edge, delta Ms) (Project, error) {
 	c := t.Clips[ci]
 	var limit Ms = -1 // source length, when bounded
 	if t.Kind != TrackText {
-		if a, _ := p.Asset(c.AssetID); a.Kind != AssetImage {
+		if a, _ := p.Asset(c.AssetID); sourceBound(t.Kind, a) {
 			limit = a.Duration
 		}
+	}
+	if delta > MaxTime || delta < -MaxTime {
+		return p, ErrOutOfRange
 	}
 	switch e {
 	case Head:
 		c.Start += delta
-		c.In += delta
+		if limit >= 0 { // images and text have no source offset to move
+			c.In += delta
+		}
 		c.Duration -= delta
 	case Tail:
 		c.Duration += delta
 	default:
 		return p, ErrInvalidValue
 	}
-	if c.Start < 0 || c.In < 0 || c.Duration < MinClip || (limit >= 0 && c.In+c.Duration > limit) {
+	if c.Start < 0 || c.Start > MaxTime || c.In < 0 || c.Duration < MinClip || c.Duration > MaxTime || (limit >= 0 && c.In+c.Duration > limit) {
 		return p, ErrOutOfRange
 	}
 	if c.Overlay != nil && c.Overlay.FadeIn+c.Overlay.FadeOut > c.Duration {
@@ -183,16 +190,21 @@ func (p Project) SplitClip(id string, at Ms) (Project, string, error) {
 	right.ID = q.newID("c")
 	if c.Overlay != nil {
 		lo, ro := *c.Overlay, *c.Overlay
+		lo.FadeIn = min(lo.FadeIn, left.Duration)
 		lo.FadeOut = 0
 		ro.FadeIn = 0
+		ro.FadeOut = min(ro.FadeOut, c.End()-at)
 		left.Overlay, right.Overlay = &lo, &ro
 	}
 	right.Start = at
-	right.In = c.In + left.Duration
+	if a, _ := p.Asset(c.AssetID); c.Overlay == nil && sourceBound(p.Tracks[ti].Kind, a) {
+		right.In = c.In + left.Duration
+	}
 	right.Duration = c.End() - at
 	clips := q.Tracks[ti].Clips
 	clips[ci] = left
 	q.Tracks[ti].Clips = append(clips[:ci+1], append([]Clip{right}, clips[ci+1:]...)...)
+	sortClips(&q.Tracks[ti])
 	return q, right.ID, nil
 }
 
@@ -214,7 +226,7 @@ func (p Project) SetVolume(kind TrackKind, v float64) (Project, error) {
 	if ti < 0 {
 		return p, ErrNotFound
 	}
-	if v < 0 || v > 2 || v != v {
+	if !finite(v) || v < 0 || v > maxVolume {
 		return p, ErrInvalidValue
 	}
 	q := p.Clone()

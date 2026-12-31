@@ -224,6 +224,13 @@ func (c *controller) mixerPanel(rev *ui.Signal[int]) {
 					c.SetMute(k, m)
 				}
 			})
+			// Undo, redo and loading change the project underneath: follow it.
+			ui.Effect(func() {
+				rev.Get()
+				tr, _ := c.ed.Project().Track(k)
+				vol.Set(tr.Volume)
+				mute.Set(tr.Muted)
+			})
 			name := trackTitle(k)
 			if k == timeline.TrackVideo {
 				name = "Clip audio"
@@ -293,7 +300,8 @@ func (c *controller) paintTimeline(p *ui.Painter, r ui.Rect) {
 		// Clips.
 		lanes := ui.Rect{X: r.X + headerW, Y: r.Y + rulerH, W: r.W - headerW, H: r.H - rulerH}
 		p.Clip(lanes, 0, func() {
-			for i, tr := range proj.Tracks {
+			for i, k := range laneOrder {
+				tr, _ := proj.Track(k) // lanes are fixed; the file's track order does not matter
 				y := r.Y + laneY(i)
 				for _, cl := range tr.Clips {
 					cr := ui.Rect{X: r.X + g.x(cl.Start), Y: y + 2, W: float32(cl.Duration) * g.PxPerSec / 1000, H: laneH - 4}

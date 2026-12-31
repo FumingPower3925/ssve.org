@@ -29,6 +29,10 @@ func parse(t *testing.T, b []byte, from, to int) []*node {
 		}
 		size := int(binary.BigEndian.Uint32(b[p:]))
 		n := &node{typ: string(b[p+4 : p+8]), off: p, end: p + size, body: p + 8}
+		if size == 1 { // 64-bit largesize
+			size = int(binary.BigEndian.Uint64(b[p+8:]))
+			n.end, n.body = p+size, p+16
+		}
 		if size < 8 || n.end > to {
 			t.Fatalf("box %q at %d has bad size %d", n.typ, p, size)
 		}
@@ -147,7 +151,12 @@ func readTrack(t *testing.T, file []byte, trak *node, want []Sample) {
 		t.Fatalf("stts covers %d samples of %d", samples, count)
 	}
 	// stsc + stco -> sample offsets
-	stscn, stcon := get("stsc"), get("stco")
+	stscn := get("stsc")
+	stcon := find(stbl.kids, "stco")
+	wide := false
+	if stcon == nil {
+		stcon, wide = get("co64"), true
+	}
 	nsc := int(u32at(file, stscn.body+4))
 	nco := int(u32at(file, stcon.body+4))
 	type ent struct{ first, spc int }
@@ -170,7 +179,12 @@ func readTrack(t *testing.T, file []byte, trak *node, want []Sample) {
 				spc = e.spc
 			}
 		}
-		off := int(u32at(file, stcon.body+8+4*(ci-1)))
+		var off int
+		if wide {
+			off = int(binary.BigEndian.Uint64(file[stcon.body+8+8*(ci-1):]))
+		} else {
+			off = int(u32at(file, stcon.body+8+4*(ci-1)))
+		}
 		for k := 0; k < spc; k++ {
 			if off < mdat.body || off+sizes[s] > mdat.end {
 				t.Fatalf("sample %d [%d,%d) outside mdat [%d,%d)", s, off, off+sizes[s], mdat.body, mdat.end)
@@ -485,5 +499,161 @@ func TestEsDescriptor(t *testing.T) {
 	}
 	if !bytes.Contains(d, []byte{0x05, 0x02, 0x12, 0x10}) {
 		t.Fatal("decoder specific info")
+	}
+}
+
+func TestEsDescriptorLongASC(t *testing.T) {
+	asc := bytes.Repeat([]byte{0xAB}, 300)
+	d := esDescriptor(asc)
+	// parse the nested expandable sizes back
+	read := func(b []byte) (tag byte, body []byte) {
+		tag = b[0]
+		n, i := 0, 1
+		for {
+			n = n<<7 | int(b[i]&0x7f)
+			i++
+			if b[i-1]&0x80 == 0 {
+				break
+			}
+		}
+		if i+n != len(b) {
+			t.Fatalf("tag %x: size %d does not match remaining %d", tag, n, len(b)-i)
+		}
+		return tag, b[i:]
+	}
+	tag, es := read(d)
+	if tag != 3 || d[1]&0x80 == 0 {
+		t.Fatalf("ES tag=%x first size byte %x", tag, d[1])
+	}
+	// ES: id(2) flags(1) then DecoderConfig then SLConfig
+	dcTag, _ := es[3], 0
+	if dcTag != 4 {
+		t.Fatalf("expected DecoderConfigDescriptor, got %x", dcTag)
+	}
+	if !bytes.Contains(d, asc) {
+		t.Fatal("ASC missing")
+	}
+	for _, n := range []int{0, 1, 127, 128, 16383, 16384, 2097152} {
+		e := expandable(n)
+		v := 0
+		for _, c := range e {
+			v = v<<7 | int(c&0x7f)
+		}
+		if v != n || e[len(e)-1]&0x80 != 0 {
+			t.Errorf("expandable(%d)=%x", n, e)
+		}
+	}
+}
+
+func TestLongDurationsUseVersion1(t *testing.T) {
+	m, _ := New(vcfg, nil)
+	for i := 0; i < 100; i++ { // 4e11 ticks: over 2^32 in the media timescale and in milliseconds
+		if err := m.AddVideo(Sample{Data: []byte{1}, Duration: 4_000_000_000, Key: i == 0}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	file, err := m.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	top := parse(t, file, 0, len(file))
+	for _, path := range [][]string{{"moov", "mvhd"}, {"moov", "trak", "tkhd"}, {"moov", "trak", "mdia", "mdhd"}} {
+		if v := file[find(top, path...).off+8]; v != 1 {
+			t.Errorf("%v version %d, want 1", path, v)
+		}
+	}
+	md := find(top, "moov", "trak", "mdia", "mdhd")
+	if got := binary.BigEndian.Uint64(file[md.body+4+16+4:]); got != 400_000_000_000 {
+		t.Fatalf("mdhd duration %d", got)
+	}
+	mv := find(top, "moov", "mvhd")
+	if got := binary.BigEndian.Uint64(file[mv.body+4+16+4:]); got != 400_000_000_000*1000/90000 {
+		t.Fatalf("mvhd duration %d", got)
+	}
+	if err := m.AddVideo(Sample{Data: []byte{1}, Duration: 1}); err != nil {
+		t.Fatal(err)
+	}
+	m.vTotal = maxTotal
+	if err := m.AddVideo(Sample{Data: []byte{1}, Duration: 1}); !errors.Is(err, ErrSample) {
+		t.Fatalf("total overflow accepted: %v", err)
+	}
+	ma, _ := New(vcfg, &AudioConfig{SampleRate: 48000, Channels: 2, ASC: asc})
+	ma.aTotal = maxTotal
+	if err := ma.AddAudio(Sample{Data: []byte{1}, Duration: 1}); !errors.Is(err, ErrSample) {
+		t.Fatalf("audio total overflow accepted: %v", err)
+	}
+}
+
+func TestCo64WhenLarge(t *testing.T) {
+	old := co64Limit
+	co64Limit = 100 // pretend the file is over 4 GiB
+	defer func() { co64Limit = old }()
+	v, a := vsamples(40), asamples(60)
+	file, top := build(t, v, a)
+	if top[2].typ != "mdat" || binary.BigEndian.Uint32(file[top[2].off:]) != 1 {
+		t.Fatal("mdat should use a 64-bit size")
+	}
+	if find(top, "moov", "trak", "mdia", "minf", "stbl", "co64") == nil || find(top, "moov", "trak", "mdia", "minf", "stbl", "stco") != nil {
+		t.Fatal("expected co64 instead of stco")
+	}
+}
+
+func TestEmptyAudioTrackOmitted(t *testing.T) {
+	m, _ := New(vcfg, &AudioConfig{SampleRate: 48000, Channels: 2, ASC: asc})
+	_ = m.AddVideo(vsamples(1)[0])
+	file, _ := m.Bytes()
+	top := parse(t, file, 0, len(file))
+	n := 0
+	for _, k := range find(top, "moov").kids {
+		if k.typ == "trak" {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("%d traks", n)
+	}
+}
+
+func TestConfigValidationAndCopies(t *testing.T) {
+	if _, err := New(vcfg, &AudioConfig{SampleRate: 96000, Channels: 2, ASC: asc}); !errors.Is(err, ErrConfig) {
+		t.Fatal("96 kHz accepted")
+	}
+	good := vcfg.AVCC
+	mut := func(f func(b []byte) []byte) []byte { return f(bytes.Clone(good)) }
+	bad := map[string][]byte{
+		"2-byte lengths": mut(func(b []byte) []byte { b[4] = 0xfd; return b }),
+		"no SPS":         mut(func(b []byte) []byte { b[5] = 0xe0; return b }),
+		"SPS too long":   mut(func(b []byte) []byte { b[7] = 0xff; return b }),
+		"SPS empty":      mut(func(b []byte) []byte { b[6], b[7] = 0, 0; return b }),
+		"truncated":      good[:len(good)-2],
+		"no PPS bytes":   good[:6+2+len(sps)],
+		"zero PPS":       mut(func(b []byte) []byte { b[6+2+len(sps)] = 0; return b }),
+		"PPS truncated":  good[:len(good)-1],
+		"count only":     {1, 0, 0, 0, 0xff, 0xe1, 0, 0},
+		"sps list cut":   {1, 0x42, 0xc0, 0x1f, 0xff, 0xe2, 0, 1, 0x67},
+	}
+	for name, r := range bad {
+		if _, err := New(VideoConfig{Width: 1, Height: 1, AVCC: r}, nil); !errors.Is(err, ErrConfig) {
+			t.Errorf("%s accepted: %v", name, err)
+		}
+	}
+	// copies: mutating inputs after New/Add must not change the output
+	avcc := bytes.Clone(good)
+	ascIn := bytes.Clone(asc)
+	m, _ := New(VideoConfig{Width: 2, Height: 2, AVCC: avcc}, &AudioConfig{SampleRate: 8000, Channels: 1, ASC: ascIn})
+	data := []byte{9, 9, 9}
+	_ = m.AddVideo(Sample{Data: data, Duration: 1, Key: true})
+	_ = m.AddAudio(Sample{Data: []byte{7}, Duration: 1})
+	before, _ := m.Bytes()
+	avcc[0], ascIn[0], data[0] = 0, 0, 0
+	after, _ := m.Bytes()
+	if !bytes.Equal(before, after) {
+		t.Fatal("output changed after the caller modified its slices")
+	}
+	if _, err := AVCCFromSPSPPS(make([]byte, 70000), pps); !errors.Is(err, ErrConfig) {
+		t.Fatal("oversized SPS accepted")
+	}
+	if _, err := AVCCFromSPSPPS(sps, make([]byte, 70000)); !errors.Is(err, ErrConfig) {
+		t.Fatal("oversized PPS accepted")
 	}
 }

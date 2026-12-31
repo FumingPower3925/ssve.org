@@ -20,6 +20,25 @@
   const kindOf = (f) => (f.type.startsWith('video/') ? 'video' : f.type.startsWith('audio/') ? 'audio' : f.type.startsWith('image/') ? 'image' : '');
 
   /* ---------- import ---------- */
+  function forget(key) {
+    const m = media.get(key);
+    if (m) URL.revokeObjectURL(m.url);
+    media.delete(key);
+  }
+
+  // Drop everything tied to the current project's media: blob URLs, the
+  // asset-to-file bindings (project asset IDs repeat across projects) and
+  // the preview's media elements.
+  function resetMedia() {
+    for (const el of pool.values()) { if (el.pause) el.pause(); el.removeAttribute('src'); if (el.load) el.load(); }
+    pool.clear();
+    for (const key of Array.from(media.keys())) forget(key);
+    assetKey.clear();
+    queued = [];
+    last = null;
+    const c = cv(); if (c) c.style.display = 'none';
+  }
+
   function probe(file) {
     const kind = kindOf(file);
     const key = 'f' + nextKey++;
@@ -46,7 +65,15 @@
     const out = [];
     const bad = [];
     for (const f of Array.from(list)) {
-      try { const a = await probe(f); if (a.kind !== 'image' && !(a.duration > 0)) throw new Error(f.name); out.push(a); } catch (e) { bad.push(f.name); }
+      let a = null;
+      try {
+        a = await probe(f);
+        if (a.kind !== 'image' && !(a.duration > 0 && Number.isFinite(a.duration))) throw new Error(f.name);
+        out.push(a);
+      } catch (e) {
+        if (a) forget(a.key); // probed but unusable: do not keep its blob URL
+        bad.push(f.name);
+      }
     }
     if (bad.length) say('Could not read: ' + bad.join(', '));
     if (!out.length) return;
@@ -199,19 +226,35 @@
       ? 'MP4 export needs WebCodecs (recent Chrome, Edge or Safari). You can still edit and save the project.'
       : '';
 
+  // Wait for one of `events` on el, failing on error or after ms: a seek that
+  // changes nothing never fires "seeked", and a broken file never loads.
+  const waitFor = (el, events, ms, what) => new Promise((resolve, reject) => {
+    let timer;
+    const done = (fn, v) => { clearTimeout(timer); for (const e of events) el.removeEventListener(e, ok); el.removeEventListener('error', bad); fn(v); };
+    const ok = () => done(resolve);
+    const bad = () => done(reject, new Error(what + ' failed'));
+    timer = setTimeout(() => done(reject, new Error(what + ' timed out')), ms);
+    for (const e of events) el.addEventListener(e, ok, { once: true });
+    el.addEventListener('error', bad, { once: true });
+  });
   const seek = async (el, t) => {
-    if (el.tagName === 'IMG') { await el.decode().catch(() => {}); return; }
-    if (el.readyState < 1) await new Promise((r) => el.addEventListener('loadedmetadata', r, { once: true }));
+    if (el.tagName === 'IMG') { await el.decode(); return; }
+    if (el.readyState < 1) await waitFor(el, ['loadedmetadata'], 15000, 'loading media');
     if (Math.abs(el.currentTime - t) < 0.001 && el.readyState >= 2) return;
-    await new Promise((res) => { el.addEventListener('seeked', () => res(), { once: true }); el.currentTime = t; });
+    const p = waitFor(el, ['seeked'], 10000, 'seeking');
+    el.currentTime = t;
+    await p;
   };
   const bytes = (chunk) => { const u = new Uint8Array(chunk.byteLength); chunk.copyTo(u); return u; };
   const bufOf = (d) => (d instanceof ArrayBuffer ? new Uint8Array(d) : new Uint8Array(d.buffer, d.byteOffset, d.byteLength));
 
+  // Constrained Baseline (profile 42, constraint flags e0) has no B-frames, so
+  // chunks come out in presentation order and the muxer needs no composition
+  // offsets. exportMP4 still verifies that ordering.
   async function pickConfig(W, H, fps) {
-    const level = W * H > 1920 * 1088 ? 'avc1.640033' : 'avc1.640028';
-    for (const codec of [level, 'avc1.4d0028', 'avc1.42001f']) {
-      const cfg = { codec, width: W, height: H, bitrate: Math.round(W * H * fps * 0.1), framerate: fps, avc: { format: 'avc' } };
+    const levels = W * H > 1920 * 1088 ? ['33'] : ['28', '1f'];
+    for (const lv of levels) {
+      const cfg = { codec: 'avc1.42e0' + lv, width: W, height: H, bitrate: Math.round(W * H * fps * 0.12), framerate: fps, avc: { format: 'avc' }, latencyMode: 'quality' };
       try { if ((await VideoEncoder.isConfigSupported(cfg)).supported) return cfg; } catch (e) { /* try next */ }
     }
     return null;
@@ -244,40 +287,53 @@
 
   async function encodeAudio(buf) {
     const chunks = [];
-    let asc = null;
+    let asc = null, failure = null;
     const enc = new AudioEncoder({
       output: (c, meta) => { if (meta && meta.decoderConfig && meta.decoderConfig.description) asc = bufOf(meta.decoderConfig.description).slice(); chunks.push(bytes(c)); },
-      error: (e) => { throw e; },
+      error: (e) => { failure = e; },
     });
-    const cfg = { codec: 'mp4a.40.2', sampleRate: 48000, numberOfChannels: 2, bitrate: 128000 };
-    if (!(await AudioEncoder.isConfigSupported(cfg)).supported) return null;
-    enc.configure(cfg);
-    const L = buf.getChannelData(0), R = buf.numberOfChannels > 1 ? buf.getChannelData(1) : L, step = 4096;
-    for (let i = 0; i < L.length; i += step) {
-      const n = Math.min(step, L.length - i), data = new Float32Array(n * 2);
-      data.set(L.subarray(i, i + n), 0); data.set(R.subarray(i, i + n), n);
-      const ad = new AudioData({ format: 'f32-planar', sampleRate: 48000, numberOfFrames: n, numberOfChannels: 2, timestamp: (i * 1e6) / 48000, data });
-      enc.encode(ad); ad.close();
+    try {
+      const cfg = { codec: 'mp4a.40.2', sampleRate: 48000, numberOfChannels: 2, bitrate: 128000 };
+      if (!(await AudioEncoder.isConfigSupported(cfg)).supported) return null;
+      enc.configure(cfg);
+      const L = buf.getChannelData(0), R = buf.numberOfChannels > 1 ? buf.getChannelData(1) : L, step = 4096;
+      for (let i = 0; i < L.length; i += step) {
+        if (failure) throw failure;
+        const n = Math.min(step, L.length - i), data = new Float32Array(n * 2);
+        data.set(L.subarray(i, i + n), 0); data.set(R.subarray(i, i + n), n);
+        const ad = new AudioData({ format: 'f32-planar', sampleRate: 48000, numberOfFrames: n, numberOfChannels: 2, timestamp: (i * 1e6) / 48000, data });
+        enc.encode(ad); ad.close();
+        while (enc.encodeQueueSize > 8) await new Promise((r) => setTimeout(r, 2));
+      }
+      await enc.flush();
+      if (failure) throw failure;
+      return asc && chunks.length ? { chunks, asc } : null;
+    } finally {
+      if (enc.state !== 'closed') enc.close();
     }
-    await enc.flush(); enc.close();
-    return asc && chunks.length ? { chunks, asc } : null;
   }
 
   let exporting = false;
+  const MAX_EXPORT_MS = 4 * 3600 * 1000;
+
   SSVE.exportMP4 = async (projectJSON) => {
     if (exporting) return;
     exporting = true;
+    let venc = null;
+    const exportEls = new Map();
     try {
       const p = JSON.parse(projectJSON);
-      const W = p.width & ~1, H = p.height & ~1, fps = p.fps;
+      const W = Math.max(2, p.width & ~1), H = Math.max(2, p.height & ~1), fps = p.fps;
       let dur = 0;
       for (const t of p.tracks) for (const c of t.clips) dur = Math.max(dur, c.start + c.duration);
+      if (!(dur > 0)) { say('Nothing to export yet.'); return; }
+      if (dur > MAX_EXPORT_MS) { say('Export is limited to four hours.'); return; }
       const cfg = await pickConfig(W, H, fps);
       if (!cfg) { say('This browser has no H.264 encoder available for ' + W + 'x' + H + '.'); return; }
 
       const vchunks = [];
       let avcc = null, failure = null;
-      const venc = new VideoEncoder({
+      venc = new VideoEncoder({
         output: (c, meta) => {
           if (meta && meta.decoderConfig && meta.decoderConfig.description && !avcc) avcc = bufOf(meta.decoderConfig.description).slice();
           vchunks.push({ data: bytes(c), ts: c.timestamp, key: c.type === 'key' });
@@ -288,7 +344,6 @@
 
       const canvas = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(W, H) : Object.assign(document.createElement('canvas'), { width: W, height: H });
       const ctx = canvas.getContext('2d');
-      const exportEls = new Map();
       const elFor = (key) => {
         if (!exportEls.has(key)) {
           const m = media.get(key);
@@ -315,13 +370,16 @@
         while (venc.encodeQueueSize > 6) await new Promise((r) => setTimeout(r, 2));
         if (i % 10 === 0) { say('Exporting video… ' + Math.round((i / total) * 100) + '%'); await new Promise((r) => setTimeout(r, 0)); }
       }
-      await venc.flush(); venc.close();
+      await venc.flush();
       if (failure) throw failure;
       if (!avcc || !vchunks.length) throw new Error('the encoder produced no data');
+      for (let i = 1; i < vchunks.length; i++) {
+        if (vchunks[i].ts <= vchunks[i - 1].ts) throw new Error('the encoder reordered frames (B-frames); cannot mux without composition offsets');
+      }
 
       say('Mixing audio…');
-      let audio = null;
-      try { const mix = await mixAudio(p, dur); if (mix) audio = await encodeAudio(mix); } catch (e) { audio = null; }
+      let audio = null, note = '';
+      try { const mix = await mixAudio(p, dur); if (mix) audio = await encodeAudio(mix); } catch (e) { audio = null; note = ' (audio skipped: ' + (e && e.message ? e.message : e) + ')'; }
 
       say('Writing MP4…');
       const err = SSVEGo.muxBegin(W, H, 90000, avcc, 48000, 2, audio ? audio.asc : undefined);
@@ -332,14 +390,17 @@
         const e = SSVEGo.muxVideo(vchunks[i].data, d, vchunks[i].key, 0);
         if (e) throw new Error(e);
       }
-      if (audio) for (const c of audio.chunks) SSVEGo.muxAudio(c, 1024);
+      if (audio) for (const c of audio.chunks) { const e = SSVEGo.muxAudio(c, 1024); if (e) throw new Error(e); }
       const mp4 = SSVEGo.muxFinish();
       if (!mp4) throw new Error('muxing failed');
       SSVE.download('ssve-export.mp4', 'video/mp4', mp4);
-      say('Export complete: ssve-export.mp4 (' + (mp4.length / 1048576).toFixed(1) + ' MB).');
+      say('Export complete: ssve-export.mp4 (' + (mp4.length / 1048576).toFixed(1) + ' MB).' + note);
     } catch (e) {
       say('Export failed: ' + (e && e.message ? e.message : e));
     } finally {
+      if (venc && venc.state !== 'closed') venc.close();
+      for (const el of exportEls.values()) { el.removeAttribute('src'); if (el.load) el.load(); }
+      exportEls.clear();
       exporting = false;
     }
   };
@@ -349,23 +410,37 @@
     $('file-input').addEventListener('change', (e) => { importFiles(e.target.files); e.target.value = ''; });
     $('project-input').addEventListener('change', async (e) => {
       const f = e.target.files[0]; e.target.value = '';
-      if (f && goReady) { const err = SSVEGo.loadProject(await f.text()); if (err) say(err); }
+      if (f && goReady) {
+        const err = SSVEGo.loadProject(await f.text());
+        if (err) say(err); else resetMedia(); // the new project's asset IDs must not meet the old files
+      }
     });
     const bind = (id, fn) => $(id).addEventListener('click', fn);
     bind('btn-open', SSVE.openFiles);
     bind('btn-save', () => { if (goReady) SSVE.download('project.ssve.json', 'application/json', new TextEncoder().encode(SSVEGo.projectJSON())); });
     bind('btn-load', SSVE.loadProjectFile);
-    bind('btn-export', () => { if (!goReady) return; const m = SSVE.capabilities(); if (m) return say(m); SSVEGo.notify('Exporting…'); SSVE.exportMP4(SSVEGo.projectJSON()); });
+    bind('btn-export', () => {
+      if (!goReady) return;
+      const m = SSVE.capabilities(); if (m) return say(m);
+      const json = SSVEGo.projectJSON();
+      if (!json || !JSON.parse(json).tracks.some((t) => t.clips.length)) return say('Nothing to export yet.');
+      SSVEGo.notify('Exporting…');
+      SSVE.exportMP4(json);
+    });
     bind('btn-shortcuts', () => $('shortcuts').showModal());
     bind('btn-shortcuts-close', () => $('shortcuts').close());
     const themes = ['', 'light', 'dark'];
-    let ti = Math.max(0, themes.indexOf(localStorage.getItem('ssve-theme') || ''));
+    const store = {
+      get: () => { try { return localStorage.getItem('ssve-theme') || ''; } catch (e) { return ''; } },
+      set: (v) => { try { localStorage.setItem('ssve-theme', v); } catch (e) { /* storage blocked */ } },
+    };
+    let ti = Math.max(0, themes.indexOf(store.get()));
     const applyTheme = () => {
       const t = themes[ti];
       if (t) document.documentElement.dataset.mygoTheme = t; else delete document.documentElement.dataset.mygoTheme;
       document.documentElement.dataset.theme = t;
       $('btn-theme').textContent = 'Theme: ' + (t || 'auto');
-      localStorage.setItem('ssve-theme', t);
+      store.set(t);
     };
     bind('btn-theme', () => { ti = (ti + 1) % themes.length; applyTheme(); });
     applyTheme();

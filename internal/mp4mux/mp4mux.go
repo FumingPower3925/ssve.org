@@ -21,10 +21,9 @@ import (
 
 // Errors reported by the muxer.
 var (
-	ErrConfig   = errors.New("mp4mux: invalid configuration")
-	ErrSample   = errors.New("mp4mux: invalid sample")
-	ErrNoVideo  = errors.New("mp4mux: no video samples")
-	ErrTooLarge = errors.New("mp4mux: output exceeds 4 GiB")
+	ErrConfig  = errors.New("mp4mux: invalid configuration")
+	ErrSample  = errors.New("mp4mux: invalid sample")
+	ErrNoVideo = errors.New("mp4mux: no video samples")
 )
 
 // VideoConfig describes the H.264 track.
@@ -56,10 +55,12 @@ type Sample struct {
 
 // Muxer collects samples and writes the file.
 type Muxer struct {
-	v     VideoConfig
-	a     *AudioConfig
-	video []Sample
-	audio []Sample
+	v      VideoConfig
+	a      *AudioConfig
+	video  []Sample
+	audio  []Sample
+	vTotal uint64
+	aTotal uint64
 }
 
 // New checks the configuration and returns a muxer. audio may be nil.
@@ -70,18 +71,69 @@ func New(v VideoConfig, audio *AudioConfig) (*Muxer, error) {
 	if v.Timescale == 0 {
 		v.Timescale = 90000
 	}
-	if len(v.AVCC) < 7 || v.AVCC[0] != 1 {
-		return nil, fmt.Errorf("%w: avcC record", ErrConfig)
+	if err := checkAVCC(v.AVCC); err != nil {
+		return nil, err
 	}
+	v.AVCC = bytes.Clone(v.AVCC)
 	if audio != nil {
-		if audio.SampleRate == 0 || audio.Channels == 0 || len(audio.ASC) < 2 {
+		// The mp4a sample entry stores the rate as 16.16 fixed point, so it
+		// holds at most 65535 Hz; higher rates are carried by the ASC alone.
+		if audio.SampleRate == 0 || audio.SampleRate > 65535 || audio.Channels == 0 || len(audio.ASC) < 2 || len(audio.ASC) > 1<<20 {
 			return nil, fmt.Errorf("%w: audio", ErrConfig)
 		}
 		c := *audio
+		c.ASC = bytes.Clone(c.ASC)
 		audio = &c
 	}
 	return &Muxer{v: v, a: audio}, nil
 }
+
+// checkAVCC validates an AVCDecoderConfigurationRecord: version 1, 4-byte NAL
+// lengths (the muxer and WebCodecs both use them), and SPS/PPS lists that fit.
+func checkAVCC(r []byte) error {
+	bad := func(why string) error { return fmt.Errorf("%w: avcC %s", ErrConfig, why) }
+	if len(r) < 7 || r[0] != 1 {
+		return bad("record")
+	}
+	if r[4]&3 != 3 {
+		return bad("must use 4-byte NAL lengths")
+	}
+	p := 5
+	sets := func(n int) error {
+		for i := 0; i < n; i++ {
+			if p+2 > len(r) {
+				return bad("truncated")
+			}
+			l := int(binary.BigEndian.Uint16(r[p:]))
+			p += 2 + l
+			if l == 0 || p > len(r) {
+				return bad("parameter set length")
+			}
+		}
+		return nil
+	}
+	nSPS := int(r[p] & 0x1f)
+	p++
+	if nSPS == 0 {
+		return bad("has no SPS")
+	}
+	if err := sets(nSPS); err != nil {
+		return err
+	}
+	if p >= len(r) {
+		return bad("truncated")
+	}
+	nPPS := int(r[p])
+	p++
+	if nPPS == 0 {
+		return bad("has no PPS")
+	}
+	return sets(nPPS)
+}
+
+// maxTotal bounds the summed duration of a track (in its timescale) so every
+// derived 64-bit product stays far from overflow.
+const maxTotal = 1 << 50
 
 // AddVideo appends a video sample in decode order.
 func (m *Muxer) AddVideo(s Sample) error {
@@ -91,6 +143,11 @@ func (m *Muxer) AddVideo(s Sample) error {
 	if len(m.video) == 0 && !s.Key {
 		return fmt.Errorf("%w: first video sample must be a key frame", ErrSample)
 	}
+	if m.vTotal+uint64(s.Duration) > maxTotal {
+		return fmt.Errorf("%w: video longer than supported", ErrSample)
+	}
+	m.vTotal += uint64(s.Duration)
+	s.Data = bytes.Clone(s.Data)
 	m.video = append(m.video, s)
 	return nil
 }
@@ -103,7 +160,12 @@ func (m *Muxer) AddAudio(s Sample) error {
 	if len(s.Data) == 0 || s.Duration == 0 {
 		return fmt.Errorf("%w: audio", ErrSample)
 	}
+	if m.aTotal+uint64(s.Duration) > maxTotal {
+		return fmt.Errorf("%w: audio longer than supported", ErrSample)
+	}
+	m.aTotal += uint64(s.Duration)
 	s.Key = true
+	s.Data = bytes.Clone(s.Data)
 	m.audio = append(m.audio, s)
 	return nil
 }
@@ -125,7 +187,7 @@ type chunk struct {
 	count  int
 	size   int
 	start  float64 // seconds, for interleaving
-	offset uint32
+	offset uint64
 }
 
 func (m *Muxer) layout() []chunk {
@@ -160,6 +222,12 @@ func (m *Muxer) layout() []chunk {
 	return out
 }
 
+// co64Limit is the file size from which chunk offsets need 64 bits. A
+// variable so tests can reach the co64 path without a 4 GiB buffer.
+var co64Limit uint64 = math.MaxUint32
+
+func (m *Muxer) hasAudio() bool { return m.a != nil && len(m.audio) > 0 }
+
 // Bytes returns the complete file.
 func (m *Muxer) Bytes() ([]byte, error) {
 	if len(m.video) == 0 {
@@ -167,29 +235,42 @@ func (m *Muxer) Bytes() ([]byte, error) {
 	}
 	chunks := m.layout()
 	ftyp := box("ftyp", []byte("isom"), u32(512), []byte("isomiso2avc1mp41"))
-	var mdatSize uint64 = 8
+	var payload uint64
 	for _, c := range chunks {
-		mdatSize += uint64(c.size)
+		payload += uint64(c.size)
 	}
-	// moov has the same length whatever the offsets are, so size it first.
-	moovLen := len(m.moov(chunks))
-	base := uint64(len(ftyp) + moovLen + 8)
-	if base+mdatSize > math.MaxUint32 {
-		return nil, ErrTooLarge
+	// moov has the same length whatever the offsets are, so size it first
+	// (with 32-bit offsets), and switch to co64 and a 64-bit mdat size only
+	// if the file would not fit.
+	use64 := false
+	moovLen := uint64(len(m.moov(chunks, false)))
+	if uint64(len(ftyp))+moovLen+8+payload > co64Limit {
+		use64 = true
+		moovLen = uint64(len(m.moov(chunks, true)))
 	}
-	off := uint32(base)
+	mdatHead := uint64(8)
+	if use64 {
+		mdatHead = 16
+	}
+	off := uint64(len(ftyp)) + moovLen + mdatHead
 	for i := range chunks {
 		chunks[i].offset = off
-		off += uint32(chunks[i].size)
+		off += uint64(chunks[i].size)
 	}
-	moov := m.moov(chunks)
+	moov := m.moov(chunks, use64)
 
 	var out bytes.Buffer
-	out.Grow(len(ftyp) + len(moov) + int(mdatSize))
+	out.Grow(len(ftyp) + len(moov) + int(mdatHead+payload))
 	out.Write(ftyp)
 	out.Write(moov)
-	out.Write(u32(uint32(mdatSize)))
-	out.WriteString("mdat")
+	if use64 { // size 1 announces a 64-bit largesize after the type
+		out.Write(u32(1))
+		out.WriteString("mdat")
+		out.Write(binary.BigEndian.AppendUint64(nil, mdatHead+payload))
+	} else {
+		out.Write(u32(uint32(mdatHead + payload)))
+		out.WriteString("mdat")
+	}
 	for _, c := range chunks {
 		src := m.video
 		if c.track == 1 {
@@ -202,21 +283,42 @@ func (m *Muxer) Bytes() ([]byte, error) {
 	return out.Bytes(), nil
 }
 
-func (m *Muxer) moov(chunks []chunk) []byte {
-	vDur := sumDur(m.video)
-	movieMs := vDur * 1000 / uint64(m.v.Timescale)
-	trak := [][]byte{m.videoTrak(chunks, movieMs)}
+func u64(v uint64) []byte { return binary.BigEndian.AppendUint64(nil, v) }
+
+// dur writes a duration as 32 bits in a version 0 box, or 64 in version 1.
+func dur(v uint64, big bool) []byte {
+	if big {
+		return u64(v)
+	}
+	return u32(uint32(v))
+}
+
+// header builds a header box of version 0, or version 1 when a duration needs
+// 64 bits; fields is called with the width of times and durations.
+func header(typ string, flags uint32, d uint64, fields func(big bool) [][]byte) []byte {
+	big := d > math.MaxUint32
+	v := byte(0)
+	if big {
+		v = 1
+	}
+	return fullBox(typ, v, flags, fields(big)...)
+}
+
+func (m *Muxer) moov(chunks []chunk, use64 bool) []byte {
+	// maxTotal keeps these products below 2^60.
+	movieMs := sumDur(m.video) * 1000 / uint64(m.v.Timescale)
+	trak := [][]byte{m.videoTrak(chunks, movieMs, use64)}
 	nextID := uint32(2)
-	if m.a != nil {
-		if d := sumDur(m.audio) * 1000 / uint64(m.a.SampleRate); d > movieMs {
-			movieMs = d
-		}
-		trak = append(trak, m.audioTrak(chunks, sumDur(m.audio)*1000/uint64(m.a.SampleRate)))
+	if m.hasAudio() {
+		ad := sumDur(m.audio) * 1000 / uint64(m.a.SampleRate)
+		movieMs = max(movieMs, ad)
+		trak = append(trak, m.audioTrak(chunks, ad, use64))
 		nextID = 3
 	}
-	mvhd := fullBox("mvhd", 0, 0,
-		u32(0), u32(0), u32(1000), u32(uint32(movieMs)),
-		u32(0x00010000), u16(0x0100), make([]byte, 10), identity(), make([]byte, 24), u32(nextID))
+	mvhd := header("mvhd", 0, movieMs, func(big bool) [][]byte {
+		return [][]byte{dur(0, big), dur(0, big), u32(1000), dur(movieMs, big),
+			u32(0x00010000), u16(0x0100), make([]byte, 10), identity(), make([]byte, 24), u32(nextID)}
+	})
 	return box("moov", append([][]byte{mvhd}, trak...)...)
 }
 
@@ -237,12 +339,16 @@ func identity() []byte {
 }
 
 func tkhd(id uint32, durMs uint64, vol uint16, w, h uint32) []byte {
-	return fullBox("tkhd", 0, 7, u32(0), u32(0), u32(id), u32(0), u32(uint32(durMs)),
-		make([]byte, 8), u16(0), u16(0), u16(vol), u16(0), identity(), u32(w<<16), u32(h<<16))
+	return header("tkhd", 7, durMs, func(big bool) [][]byte {
+		return [][]byte{dur(0, big), dur(0, big), u32(id), u32(0), dur(durMs, big),
+			make([]byte, 8), u16(0), u16(0), u16(vol), u16(0), identity(), u32(w << 16), u32(h << 16)}
+	})
 }
 
-func mdhd(ts uint32, dur uint64) []byte {
-	return fullBox("mdhd", 0, 0, u32(0), u32(0), u32(ts), u32(uint32(dur)), u16(0x55c4), u16(0))
+func mdhd(ts uint32, d uint64) []byte {
+	return header("mdhd", 0, d, func(big bool) [][]byte {
+		return [][]byte{dur(0, big), dur(0, big), u32(ts), dur(d, big), u16(0x55c4), u16(0)}
+	})
 }
 
 func hdlr(kind, name string) []byte {
@@ -254,7 +360,7 @@ func dinf() []byte {
 	return box("dinf", fullBox("dref", 0, 0, u32(1), url))
 }
 
-func (m *Muxer) videoTrak(chunks []chunk, movieMs uint64) []byte {
+func (m *Muxer) videoTrak(chunks []chunk, movieMs uint64, use64 bool) []byte {
 	avc1 := box("avc1", make([]byte, 6), u16(1), make([]byte, 16), u16(m.v.Width), u16(m.v.Height),
 		u32(0x00480000), u32(0x00480000), u32(0), u16(1), make([]byte, 32), u16(0x0018), u16(0xffff),
 		box("avcC", m.v.AVCC))
@@ -306,14 +412,14 @@ func (m *Muxer) videoTrak(chunks []chunk, movieMs uint64) []byte {
 		}
 		parts = append(parts, fullBox("ctts", 1, 0, u32(uint32(len(cr))), raw))
 	}
-	parts = append(parts, stscBox(chunks, 0), fullBox("stsz", 0, 0, u32(0), u32(uint32(len(m.video))), sizes), stcoBox(chunks, 0))
+	parts = append(parts, stscBox(chunks, 0), fullBox("stsz", 0, 0, u32(0), u32(uint32(len(m.video))), sizes), stcoBox(chunks, 0, use64))
 	stbl := box("stbl", parts...)
 	minf := box("minf", fullBox("vmhd", 0, 1, make([]byte, 8)), dinf(), stbl)
 	mdia := box("mdia", mdhd(m.v.Timescale, sumDur(m.video)), hdlr("vide", "VideoHandler"), minf)
 	return box("trak", tkhd(1, movieMs, 0, uint32(m.v.Width), uint32(m.v.Height)), mdia)
 }
 
-func (m *Muxer) audioTrak(chunks []chunk, durMs uint64) []byte {
+func (m *Muxer) audioTrak(chunks []chunk, durMs uint64, use64 bool) []byte {
 	a := m.a
 	esds := fullBox("esds", 0, 0, esDescriptor(a.ASC))
 	mp4a := box("mp4a", make([]byte, 6), u16(1), make([]byte, 8), u16(a.Channels), u16(16), u16(0), u16(0),
@@ -338,7 +444,7 @@ func (m *Muxer) audioTrak(chunks []chunk, durMs uint64) []byte {
 		fullBox("stts", 0, 0, u32(uint32(len(runs))), stts),
 		stscBox(chunks, 1),
 		fullBox("stsz", 0, 0, u32(0), u32(uint32(len(m.audio))), sizes),
-		stcoBox(chunks, 1))
+		stcoBox(chunks, 1, use64))
 	minf := box("minf", fullBox("smhd", 0, 0, u16(0), u16(0)), dinf(), stbl)
 	mdia := box("mdia", mdhd(a.SampleRate, sumDur(m.audio)), hdlr("soun", "SoundHandler"), minf)
 	return box("trak", tkhd(2, durMs, 0x0100, 0, 0), mdia)
@@ -362,27 +468,55 @@ func stscBox(all []chunk, track int) []byte {
 	return fullBox("stsc", 0, 0, u32(uint32(n)), raw)
 }
 
-func stcoBox(all []chunk, track int) []byte {
+// stcoBox lists chunk offsets: stco (32-bit), or co64 when the file is large.
+func stcoBox(all []chunk, track int, use64 bool) []byte {
 	var raw []byte
 	n := 0
 	for _, c := range all {
-		if c.track == track {
-			raw = append(raw, u32(c.offset)...)
-			n++
+		if c.track != track {
+			continue
 		}
+		if use64 {
+			raw = append(raw, u64(c.offset)...)
+		} else {
+			raw = append(raw, u32(uint32(c.offset))...)
+		}
+		n++
+	}
+	if use64 {
+		return fullBox("co64", 0, 0, u32(uint32(n)), raw)
 	}
 	return fullBox("stco", 0, 0, u32(uint32(n)), raw)
 }
 
+// expandable encodes a descriptor size as ISO 14496-1 expandable class
+// sizes: base-128, most significant group first, bit 7 set on all but the last.
+func expandable(n int) []byte {
+	out := []byte{byte(n & 0x7f)}
+	for n >>= 7; n > 0; n >>= 7 {
+		out = append([]byte{byte(n&0x7f) | 0x80}, out...)
+	}
+	return out
+}
+
+func descriptor(tag byte, parts ...[]byte) []byte {
+	n := 0
+	for _, p := range parts {
+		n += len(p)
+	}
+	out := append([]byte{tag}, expandable(n)...)
+	for _, p := range parts {
+		out = append(out, p...)
+	}
+	return out
+}
+
 // esDescriptor builds the ES_Descriptor of an AAC-LC track.
 func esDescriptor(asc []byte) []byte {
-	dec := append([]byte{0x40, 0x15, 0, 0, 0}, append(u32(0), u32(0)...)...) // object type 0x40, audio stream
-	dec = append(dec, 0x05, byte(len(asc)))
-	dec = append(dec, asc...)
-	decCfg := append([]byte{0x04, byte(len(dec))}, dec...)
-	sl := []byte{0x06, 0x01, 0x02}
-	es := append(append(u16(0), 0), append(decCfg, sl...)...)
-	return append([]byte{0x03, byte(len(es))}, es...)
+	dsi := descriptor(0x05, asc)
+	dec := descriptor(0x04, []byte{0x40, 0x15, 0, 0, 0}, u32(0), u32(0), dsi) // object type 0x40 (AAC), audio stream
+	sl := descriptor(0x06, []byte{0x02})
+	return descriptor(0x03, u16(0), []byte{0}, dec, sl)
 }
 
 func u16(v uint16) []byte { return binary.BigEndian.AppendUint16(nil, v) }
@@ -410,7 +544,7 @@ func fullBox(typ string, version byte, flags uint32, parts ...[]byte) []byte {
 // AVCCFromSPSPPS builds an avcC record from one SPS and one PPS (without
 // start codes or length prefixes).
 func AVCCFromSPSPPS(sps, pps []byte) ([]byte, error) {
-	if len(sps) < 4 || len(pps) == 0 {
+	if len(sps) < 4 || len(pps) == 0 || len(sps) > math.MaxUint16 || len(pps) > math.MaxUint16 {
 		return nil, fmt.Errorf("%w: SPS/PPS", ErrConfig)
 	}
 	b := []byte{1, sps[1], sps[2], sps[3], 0xff, 0xe1}

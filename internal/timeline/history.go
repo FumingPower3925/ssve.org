@@ -93,6 +93,9 @@ func Load(data []byte) (Project, error) {
 			p.Tracks[i].Clips = []Clip{}
 		}
 	}
+	if p.NextID == 0 { // files from before the counter existed
+		p.NextID = 1
+	}
 	if err := p.Validate(); err != nil {
 		return Project{}, err
 	}

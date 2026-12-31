@@ -12,12 +12,31 @@ import { spawn } from 'node:child_process';
 const chrome = process.argv[3];
 const dist = path.resolve(process.argv[2]);
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm', '.json': 'application/json' };
+// Apply dist/_headers as Netlify/Cloudflare Pages would, so the real CSP is
+// enforced while the pages and the wasm run.
+const rules = [];
+{
+  let cur = null;
+  for (const line of fs.readFileSync(path.join(dist, '_headers'), 'utf8').split('\n')) {
+    if (!line.trim()) continue;
+    if (!/^\s/.test(line)) { cur = { pattern: line.trim(), headers: {} }; rules.push(cur); }
+    else { const i = line.indexOf(':'); cur.headers[line.slice(0, i).trim()] = line.slice(i + 1).trim(); }
+  }
+}
+const headersFor = (p) => {
+  const h = {};
+  for (const r of rules) {
+    const hit = r.pattern.endsWith('*') ? p.startsWith(r.pattern.slice(0, -1)) : r.pattern === p;
+    if (hit) Object.assign(h, r.headers);
+  }
+  return h;
+};
 const server = http.createServer((req, res) => {
   let p = decodeURIComponent(new URL(req.url, 'http://x').pathname);
   if (p.endsWith('/')) p += 'index.html';
   const f = path.join(dist, p);
   if (!f.startsWith(dist) || !fs.existsSync(f)) { res.writeHead(404); return res.end('nf'); }
-  res.writeHead(200, { 'Content-Type': types[path.extname(f)] || 'application/octet-stream' });
+  res.writeHead(200, { 'Content-Type': types[path.extname(f)] || 'application/octet-stream', ...headersFor(p) });
   fs.createReadStream(f).pipe(res);
 });
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
@@ -51,6 +70,8 @@ try {
   await send('Page.navigate', { url: base + '/' });
   await until(`document.readyState==='complete'`, 10000, 'landing load');
   await until(`document.getElementById('engine').dataset.state==='ready'`, 60000, 'wasm preload');
+  results.headers = await ev(`(async()=>{const r=await fetch('/editor/ssve.wasm',{method:'HEAD'});const l=await fetch('/');return {csp:!!l.headers.get('content-security-policy'),wasmCache:r.headers.get('cache-control'),wasmType:r.headers.get('content-type')};})()`);
+  if (!results.headers.csp || results.headers.wasmCache !== 'no-cache') problems.push('headers not applied as in public/_headers: ' + JSON.stringify(results.headers));
   results.landing = await ev(`({title:document.title, engine:document.getElementById('engine').textContent, fileInput:!!document.querySelector('input[type=file][multiple]')})`);
 
   await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
@@ -67,6 +88,9 @@ try {
     const inp=document.getElementById('file-input');inp.files=dt.files;inp.dispatchEvent(new Event('change'));
     for(let i=0;i<40;i++){await new Promise(r=>setTimeout(r,100));const p=JSON.parse(SSVEGo.projectJSON());if(p.assets.length)return {assets:p.assets.length,clips:p.tracks[0].clips.length,duration:p.tracks[0].clips[0].duration};}
     return null;})()`);
+  // Malformed calls must be refused without killing the Go runtime.
+  results.malformed = await ev(`(()=>{const r=[SSVEGo.muxVideo(),SSVEGo.muxBegin(1,2,3,'x'),SSVEGo.compose('x'),SSVEGo.addAssets(5),SSVEGo.loadProject(),SSVEGo.muxAudio({}, 1)];return {r, alive:JSON.parse(SSVEGo.projectJSON()).assets.length===1};})()`);
+  if (!results.malformed.alive) problems.push('Go runtime died after malformed calls');
   results.export = await ev(`(async()=>{
     if(SSVE.capabilities())return {skipped:SSVE.capabilities()};
     let out=null;let file=null;SSVE.download=(n,m,b)=>{file=b;out={name:n,mime:m,bytes:b.length,ftyp:String.fromCharCode(...b.slice(4,8))};};
