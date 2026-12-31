@@ -58,6 +58,8 @@ func (v *view) selectedClip() (timeline.Track, timeline.Clip) {
 func (v *view) inspector(place s.Attr) {
 	gui.ScrollView().Style(s.Of(panel, s.Padding(0), s.Width(s.Fill), place)).Children(func() {
 		gui.DynamicOn(v.subject, func(subject string) {
+			v.unname("format-")
+			v.unname("transform-")
 			v.nameW = v.nameColumn()
 			gui.Column().Style(s.Of(s.Width(s.Fill), s.Padding(panelPad), s.Gap(6))).Children(func() {
 				switch {
@@ -89,6 +91,7 @@ const (
 func (v *view) nameColumn() float32 {
 	w := float32(nameMin)
 	for _, name := range []string{v.t("Track"), v.t("Start"), v.t("Mute"), v.t("In"), v.t("Out"),
+		v.t("Scale"), v.t("Rotate"), v.t("Flip"),
 		v.t("Size"), v.t("Position"), v.t("Color"), v.t("Backdrop")} {
 		w = max(w, v.wide(name, 12, s.Regular)+2)
 	}
@@ -155,16 +158,20 @@ func (v *view) segmented(chosen *gui.Signal[int], size, room float32, labels ...
 // stands beside its name where the words of its segments fit there, and
 // under it, as wide as the panel, where they do not: in a narrow window,
 // or in a language of long words.
-func (v *view) choice(name, label string, chosen *gui.Signal[int], labels []string, change func()) {
+func (v *view) choice(name, label string, chosen *gui.Signal[int], labels []string, change func()) *gui.ChoiceElement {
 	_, all := v.needs(12, labels)
+	var ch *gui.ChoiceElement
 	if room := v.sideIn - v.nameW - 8; all <= room {
 		v.field(name, func() {
-			v.segmented(chosen, 12, room, labels...).Label(label).Style(s.Of(s.Width(0), s.Grow(1))).OnChange(change)
+			ch = v.segmented(chosen, 12, room, labels...)
+			ch.Label(label).Style(s.Of(s.Width(0), s.Grow(1))).OnChange(change)
 		})
-		return
+		return ch
 	}
 	gui.Text(name).Style(muted)
-	v.segmented(chosen, 12, v.sideIn, labels...).Label(label).OnChange(change)
+	ch = v.segmented(chosen, 12, v.sideIn, labels...)
+	ch.Label(label).OnChange(change)
+	return ch
 }
 
 // The measures of a slider, in window units.
@@ -205,7 +212,9 @@ func (v *view) inspectFilm() {
 	format := gui.NewSignal(c.Format())
 	gui.Watch(func() int { v.projectRev.Get(); return c.Format() }, func(i, _ int) { format.Set(i) })
 	gui.Text(v.t("Video size")).Style(muted)
-	v.segmented(format, 12, v.sideIn, "1080p", "720p", "9:16", "1:1").Label(v.t("Video size")).
+	presets := []string{"1080p", "720p", "9:16", "1:1", "4:5"}
+	pills := v.segmented(format, 12, v.sideIn, presets...)
+	pills.Label(v.t("Video size")).
 		OnChange(func() {
 			if all := editor.Formats(); format.Peek() >= 0 && format.Peek() < len(all) {
 				f := all[format.Peek()]
@@ -213,6 +222,9 @@ func (v *view) inspectFilm() {
 			}
 			format.Set(c.Format()) // what the project took, if it took it
 		})
+	for i, key := range presets {
+		v.name("format-"+key, pills.Choice(i))
+	}
 	gui.Text(func() string {
 		v.projectRev.Get()
 		p := c.Project()
@@ -283,8 +295,90 @@ func (v *view) fades() {
 	fade(v.t("Out"), v.t("Fade out time"), fadeOut)
 }
 
+// transform shows the scale (Fit/Fill), 90° rotation, horizontal/vertical
+// flip and Reset controls of a selected video or image clip.
+func (v *view) transform() {
+	c := v.c
+	now := func() timeline.Transform {
+		_, cl, _ := c.SelectedClip()
+		return cl.Transform
+	}
+	scaleOf := func(tr timeline.Transform) int {
+		if tr.Scale == timeline.ScaleFill {
+			return 1
+		}
+		return 0
+	}
+	first := now()
+
+	gui.Row().Style(s.Of(rowStyle, s.Width(s.Fill), s.MinHeight(20))).Children(func() {
+		gui.Text(caps(v.t("Transform"))).Style(s.Of(heading, s.FontSize(9.5), s.NoShrink(true)))
+		gui.Box().Style(s.Of(hairline, s.Width(0), s.Grow(1), s.NoShrink(false)))
+		v.name("transform-reset", gui.Button(v.t("Reset")).Label(v.t("Reset transform")).
+			Tooltip(v.t("Reset scale, rotation and flip")).
+			Style(s.Of(tiny, s.Padding(1, 6), s.NoShrink(true))).
+			Disabled(func() bool { v.projectRev.Get(); return now().IsZero() }).
+			OnClick(func() { c.ResetTransform(c.Selected()) }))
+	})
+
+	scale := gui.NewSignal(scaleOf(first))
+	gui.Watch(func() int { v.projectRev.Get(); return scaleOf(now()) }, func(i, _ int) { scale.Set(i) })
+	ch := v.choice(v.t("Scale"), v.t("Clip scale"), scale, []string{v.t("Fit"), v.t("Fill")}, func() {
+		mode := timeline.ScaleFit
+		if scale.Peek() == 1 {
+			mode = timeline.ScaleFill
+		}
+		c.SetClipScale(c.Selected(), mode)
+		scale.Set(scaleOf(now()))
+	})
+	v.name("transform-fit", ch.Choice(0))
+	v.name("transform-fill", ch.Choice(1))
+
+	v.field(v.t("Rotate"), func() {
+		v.name("transform-rot-ccw", gui.Button("").Label(v.t("Rotate left")).Tooltip(v.t("Rotate 90° counter-clockwise")).
+			Style(s.Of(tiny, s.Padding(4, 7), s.NoShrink(true))).
+			OnClick(func() { c.RotateClip(c.Selected(), true) }).
+			Children(func() { gui.Icon(iconRotateCCW).Style(s.Of(s.Width(13), s.Height(13))) }))
+		v.name("transform-rot-cw", gui.Button("").Label(v.t("Rotate right")).Tooltip(v.t("Rotate 90° clockwise")).
+			Style(s.Of(tiny, s.Padding(4, 7), s.NoShrink(true))).
+			OnClick(func() { c.RotateClip(c.Selected(), false) }).
+			Children(func() { gui.Icon(iconRotateCW).Style(s.Of(s.Width(13), s.Height(13))) }))
+		gui.Spacer()
+		gui.Text(func() string { v.projectRev.Get(); return fmt.Sprintf("%d°", now().Rotation) }).
+			Style(s.Of(small, mono, s.Width(34), s.TextAlign(s.End), s.NoShrink(true)))
+	})
+
+	flipH := gui.NewSignal(first.FlipH)
+	flipV := gui.NewSignal(first.FlipV)
+	gui.Watch(func() bool { v.projectRev.Get(); return now().FlipH }, func(on, _ bool) { flipH.Set(on) })
+	gui.Watch(func() bool { v.projectRev.Get(); return now().FlipV }, func(on, _ bool) { flipV.Set(on) })
+	v.field(v.t("Flip"), func() {
+		v.name("transform-flip-h", gui.Toggle(flipH, "").Label(v.t("Flip horizontal")).Tooltip(v.t("Flip left and right")).
+			Style(s.Of(tiny, s.Padding(4, 7), s.Gap(4), s.NoShrink(true), pressedOn)).
+			OnChange(func() {
+				c.FlipClip(c.Selected(), false)
+				flipH.Set(now().FlipH)
+			}).
+			Children(func() {
+				gui.Icon(iconFlipH).Style(s.Of(s.Width(13), s.Height(13)))
+				gui.Text("H").Style(s.Of(mono, s.FontSize(10.5), s.SingleLine(true)))
+			}))
+		v.name("transform-flip-v", gui.Toggle(flipV, "").Label(v.t("Flip vertical")).Tooltip(v.t("Flip top and bottom")).
+			Style(s.Of(tiny, s.Padding(4, 7), s.Gap(4), s.NoShrink(true), pressedOn)).
+			OnChange(func() {
+				c.FlipClip(c.Selected(), true)
+				flipV.Set(now().FlipV)
+			}).
+			Children(func() {
+				gui.Icon(iconFlipV).Style(s.Of(s.Width(13), s.Height(13)))
+				gui.Text("V").Style(s.Of(mono, s.FontSize(10.5), s.SingleLine(true)))
+			}))
+	})
+}
+
 // inspectClip is the inspector of a clip of media: what it is and where,
-// for one that sounds whether it is heard, and its fades.
+// for one that sounds whether it is heard, for one with a picture how it is
+// framed, and its fades.
 func (v *view) inspectClip() {
 	c := v.c
 	gui.Text(caps(v.t("Clip"))).Style(heading)
@@ -294,7 +388,7 @@ func (v *view) inspectClip() {
 	}).Style(s.Of(s.FontSize(13), s.FontWeight(s.Semibold), s.SingleLine(true), s.Width(s.Fill))).TooltipTruncated()
 	v.fact(v.t("Track"), func() string { tr, _ := v.selectedClip(); return c.TrackLabel(c.Project(), tr.ID) })
 	v.when()
-	if _, cl, _ := c.SelectedClip(); c.Sounds(cl) {
+	if tr, cl, _ := c.SelectedClip(); c.Sounds(cl) {
 		muted := func() bool { _, cl, _ := c.SelectedClip(); return cl.Muted }
 		mute := gui.NewSignal(muted())
 		gui.Watch(func() bool { v.projectRev.Get(); return muted() }, func(on, _ bool) { mute.Set(on) })
@@ -311,6 +405,11 @@ func (v *view) inspectClip() {
 				return v.t("Off")
 			}).Style(small)
 		})
+		if tr.Kind == timeline.TrackVideo {
+			v.transform()
+		}
+	} else if tr.Kind == timeline.TrackVideo {
+		v.transform()
 	}
 	v.fades()
 	gui.Box().Style(hairline)

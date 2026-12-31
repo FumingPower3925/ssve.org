@@ -175,7 +175,7 @@ dialog h2{margin:0 0 14px;font-size:15px}dialog button{height:30px;padding:0 14p
 .opt input:focus-visible+span{outline:2px solid var(--focus);outline-offset:2px}
 .opt b{font-weight:600}.opt small{grid-column:2;font:11px/1.5 MONO;color:var(--mut)}.plain span{grid-template-columns:1fr}.plain small{grid-column:1;font:11px/1.5 FONT}
 .ar{display:grid;grid-row:span 2;place-items:center;width:26px;height:22px}.ar::before{content:"";border:1.5px solid var(--mut);border-radius:1px}
-.r169::before{width:24px;height:14px}.r916::before{width:11px;height:20px}.r11::before{width:17px;height:17px}
+.r169::before{width:24px;height:14px}.r916::before{width:11px;height:20px}.r11::before{width:17px;height:17px}.r45::before{width:15px;height:19px}
 #export-run:focus{outline:0}.line{display:flex;gap:12px;justify-content:space-between;margin:0}.num,.facts dd{font:12px/1.5 MONO}
 progress{display:block;width:100%;height:6px;margin:10px 0 12px;overflow:hidden;appearance:none;-webkit-appearance:none;background:var(--press);border:0;border-radius:1px}
 progress::-webkit-progress-bar{background:var(--press)}progress::-webkit-progress-value{background:var(--acc)}progress::-moz-progress-bar{background:var(--acc)}

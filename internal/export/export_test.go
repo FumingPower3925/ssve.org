@@ -440,3 +440,43 @@ func TestAudioConfigurations(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestExportComposeAppliesTransformAndEvenSize(t *testing.T) {
+	p := film(t)
+	// Odd project dimensions (1081x1351) round down to even (1080x1350) for H.264.
+	var err error
+	p, err = p.SetFrame(1081, 1351)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vidClip := p.Tracks[1].Clips[0].ID
+	imgClip := p.Tracks[1].Clips[1].ID
+	trV := timeline.Transform{Scale: timeline.ScaleFill, Rotation: 90, FlipH: true}
+	trI := timeline.Transform{Scale: timeline.ScaleFit, Rotation: 270, FlipV: true}
+	p, err = p.SetTransform(vidClip, trV)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err = p.SetTransform(imgClip, trI)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	s := begin(t, p)
+	w, h := s.Size()
+	if w != 1080 || h != 1350 {
+		t.Fatalf("export size %dx%d, want 1080x1350", w, h)
+	}
+	// Video clip at t=0.5s uses the exact export-size Place matrix.
+	fv := s.Compose(sec / 2)
+	wantV := timeline.Place(640, 360, 1080, 1350, trV).Matrix
+	if len(fv.Videos) != 1 || fv.Videos[0].Transform != trV || fv.Videos[0].Matrix == nil || *fv.Videos[0].Matrix != wantV {
+		t.Fatalf("video layer: %+v, want matrix %v", fv.Videos, wantV)
+	}
+	// Image clip at t=1.5s uses the exact export-size Place matrix.
+	fi := s.Compose(3 * sec / 2)
+	wantI := timeline.Place(10, 10, 1080, 1350, trI).Matrix
+	if len(fi.Videos) != 1 || !fi.Videos[0].Image || fi.Videos[0].Transform != trI || fi.Videos[0].Matrix == nil || *fi.Videos[0].Matrix != wantI {
+		t.Fatalf("image layer: %+v, want matrix %v", fi.Videos, wantI)
+	}
+}

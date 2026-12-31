@@ -141,3 +141,109 @@ func (c *Controller) DeleteClip(id string) {
 		c.seek(c.playhead)
 	}
 }
+
+// Visual reports whether a clip has a picture to scale, rotate or flip:
+// it sits on a video track (a video or an image).
+func (c *Controller) Visual(cl timeline.Clip) bool {
+	tr, _, ok := c.Project().FindClip(cl.ID)
+	return ok && tr.Kind == timeline.TrackVideo
+}
+
+// SetClipScale sets whether a video or image clip fits inside the frame
+// or fills it by cropping its edges.
+func (c *Controller) SetClipScale(id string, mode timeline.ScaleMode) {
+	defer c.flush()
+	if !c.editable() {
+		return
+	}
+	_, cl, ok := c.ed.Project().FindClip(id)
+	if !ok {
+		c.tell(c.friendly(timeline.ErrNotFound))
+		return
+	}
+	tr := cl.Transform
+	tr.Scale = mode.Normalize()
+	if tr == cl.Transform {
+		return
+	}
+	if !c.apply(func(p timeline.Project) (timeline.Project, error) { return p.SetTransform(id, tr) }) {
+		return
+	}
+	if tr.Scale == timeline.ScaleFill {
+		c.say("Clip set to fill the frame.")
+	} else {
+		c.say("Clip set to fit the frame.")
+	}
+}
+
+// RotateClip turns a video or image clip 90 degrees clockwise (or
+// counter-clockwise when ccw is true).
+func (c *Controller) RotateClip(id string, ccw bool) {
+	defer c.flush()
+	if !c.editable() {
+		return
+	}
+	_, cl, ok := c.ed.Project().FindClip(id)
+	if !ok {
+		c.tell(c.friendly(timeline.ErrNotFound))
+		return
+	}
+	tr := cl.Transform.RotateCW()
+	if ccw {
+		tr = cl.Transform.RotateCCW()
+	}
+	if c.apply(func(p timeline.Project) (timeline.Project, error) { return p.SetTransform(id, tr) }) {
+		c.say("Clip rotated to %d°.", tr.Rotation)
+	}
+}
+
+// FlipClip mirrors a video or image clip horizontally or vertically.
+func (c *Controller) FlipClip(id string, vertical bool) {
+	defer c.flush()
+	if !c.editable() {
+		return
+	}
+	_, cl, ok := c.ed.Project().FindClip(id)
+	if !ok {
+		c.tell(c.friendly(timeline.ErrNotFound))
+		return
+	}
+	tr := cl.Transform
+	if vertical {
+		tr.FlipV = !tr.FlipV
+	} else {
+		tr.FlipH = !tr.FlipH
+	}
+	if !c.apply(func(p timeline.Project) (timeline.Project, error) { return p.SetTransform(id, tr) }) {
+		return
+	}
+	switch {
+	case vertical && tr.FlipV:
+		c.say("Clip flipped vertically.")
+	case vertical:
+		c.say("Vertical flip cleared.")
+	case tr.FlipH:
+		c.say("Clip flipped horizontally.")
+	default:
+		c.say("Horizontal flip cleared.")
+	}
+}
+
+// ResetTransform returns a video or image clip to Fit, 0° and unflipped.
+func (c *Controller) ResetTransform(id string) {
+	defer c.flush()
+	if !c.editable() {
+		return
+	}
+	_, cl, ok := c.ed.Project().FindClip(id)
+	if !ok {
+		c.tell(c.friendly(timeline.ErrNotFound))
+		return
+	}
+	if cl.Transform.IsZero() {
+		return
+	}
+	if c.apply(func(p timeline.Project) (timeline.Project, error) { return p.SetTransform(id, timeline.Transform{}) }) {
+		c.say("Transform reset.")
+	}
+}

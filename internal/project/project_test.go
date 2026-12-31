@@ -426,6 +426,11 @@ func FuzzLoad(f *testing.F) {
 	if two, err := Save(layered(f)); err == nil {
 		f.Add(two)
 	}
+	if tr, err := layered(f).SetTransform("c4", timeline.Transform{Scale: timeline.ScaleFill, Rotation: 90, FlipH: true}); err == nil {
+		if b, err := Save(tr); err == nil {
+			f.Add(b)
+		}
+	}
 	f.Add([]byte(`[]`))
 	f.Add([]byte("\xef\xbb\xbf{}"))
 	f.Fuzz(func(t *testing.T, data []byte) {
@@ -593,5 +598,89 @@ func TestSecondFormatRoundTrip(t *testing.T) {
 	tr, _ := q.Track("audio-1")
 	if len(tr.Clips) != 1 || tr.Clips[0].AssetID != "a1" || len(q.Tracks) != 4 {
 		t.Fatalf("%+v", q.Tracks)
+	}
+}
+
+// Clip transforms are omitted when left at the default (Fit, 0°, unflipped)
+// so format 1 and format 2 projects without them stay unchanged, and
+// non-default transforms round-trip cleanly with strict validation.
+func TestTransformPersistenceAndBackwardsCompatibility(t *testing.T) {
+	p := sample(t)
+	plain, err := Save(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(plain), `"transform"`) {
+		t.Fatalf("default clips should not write transform:\n%s", plain)
+	}
+	// Format 1 file opens with zero transforms on all clips.
+	v1, err := Load([]byte(formatOne))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tr := range v1.Tracks {
+		for _, cl := range tr.Clips {
+			if !cl.Transform.IsZero() {
+				t.Fatalf("v1 clip %s has non-zero transform %+v", cl.ID, cl.Transform)
+			}
+		}
+	}
+
+	// Non-default transforms round-trip cleanly and omit zero subfields.
+	q, err := p.SetFrame(1080, 1350)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, err = q.SetTransform("c4", timeline.Transform{Scale: timeline.ScaleFill, Rotation: 90, FlipH: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, err = q.SetTransform("c5", timeline.Transform{Rotation: 270, FlipV: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := Save(q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(data)
+	for _, want := range []string{`"width": 1080`, `"height": 1350`, `"scale": "fill"`, `"rotation": 90`, `"flipH": true`, `"rotation": 270`, `"flipV": true`} {
+		if !strings.Contains(s, want) {
+			t.Errorf("saved file lacks %s:\n%s", want, s)
+		}
+	}
+	if strings.Contains(s, `"flipH": false`) || strings.Contains(s, `"flipV": false`) || strings.Contains(s, `"scale": "fit"`) {
+		t.Errorf("saved file wrote default transform fields:\n%s", s)
+	}
+	loaded, err := Load(data)
+	if err != nil || !reflect.DeepEqual(q, loaded) {
+		t.Fatalf("round trip: %v\n%+v\n%+v", err, q, loaded)
+	}
+
+	// Explicit default transform written by hand normalizes cleanly and drops on save.
+	explicit := strings.Replace(string(plain), `"id": "c4",`, `"id": "c4", "transform": {"scale": "fit", "rotation": 0, "flipH": false, "flipV": false},`, 1)
+	norm, err := Load([]byte(explicit))
+	if err != nil || !reflect.DeepEqual(p, norm) {
+		t.Fatalf("explicit default transform: %v", err)
+	}
+	if again, _ := Save(norm); string(again) != string(plain) {
+		t.Fatalf("explicit default did not normalize on save:\n%s", again)
+	}
+
+	// Invalid transforms are refused.
+	for name, bad := range map[string]string{
+		"bad scale":      strings.Replace(string(plain), `"id": "c4",`, `"id": "c4", "transform": {"scale": "stretch"},`, 1),
+		"bad rotation":   strings.Replace(string(plain), `"id": "c4",`, `"id": "c4", "transform": {"rotation": 45},`, 1),
+		"rot 360":        strings.Replace(string(plain), `"id": "c4",`, `"id": "c4", "transform": {"rotation": 360},`, 1),
+		"audio clip":     strings.Replace(string(plain), `"id": "c6",`, `"id": "c6", "transform": {"flipH": true},`, 1),
+		"text clip":      strings.Replace(string(plain), `"id": "t8",`, `"id": "t8", "transform": {"rotation": 90},`, 1),
+		"unknown member": strings.Replace(string(plain), `"id": "c4",`, `"id": "c4", "transform": {"zoom": 2},`, 1),
+	} {
+		if bad == string(plain) {
+			t.Fatalf("%s: setup did not edit json", name)
+		}
+		if _, err := Load([]byte(bad)); err == nil {
+			t.Errorf("%s: accepted invalid transform", name)
+		}
 	}
 }

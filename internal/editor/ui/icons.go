@@ -45,4 +45,9 @@ var (
 	iconNote = icon(stroke("M9 17.5V6l10-2v11.5") + `<path d="M6.5 15a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5zM16.5 13a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z"/>`)
 	// A picture with no small picture of it yet: a frame of film.
 	iconFrame = icon(stroke("M4 5.5h16v13H4zM4 9.5h16M4 14.5h16M8 5.5v4M12 5.5v4M16 5.5v4M8 14.5v4M12 14.5v4M16 14.5v4"))
+	// Turning and mirroring a video or image clip in the inspector.
+	iconRotateCCW = line("M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5")
+	iconRotateCW  = line("M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5")
+	iconFlipH     = icon(stroke("M12 4v16") + stroke("M8 7l-4.5 5L8 17V7z") + `<path d="M16 7l4.5 5L16 17V7z"/>`)
+	iconFlipV     = icon(stroke("M4 12h16") + stroke("M7 8l5-4.5L17 8H7z") + `<path d="M7 16l5 4.5L17 16H7z"/>`)
 )

@@ -103,10 +103,11 @@ func Begin(id string, p timeline.Project) (*Session, error) {
 	if err != nil {
 		return nil, fmt.Errorf("export: %w", err)
 	}
+	// H.264 codes whole macroblock pairs of chroma: sizes are even.
+	w, h := max(2, q.Width&^1), max(2, q.Height&^1)
 	return &Session{
-		id: id, comp: timeline.NewComposer(q), json: data, duration: d, frames: q.FrameCount(),
-		// H.264 codes whole macroblock pairs of chroma: sizes are even.
-		width: max(2, q.Width&^1), height: max(2, q.Height&^1),
+		id: id, comp: timeline.NewComposerForSize(q, w, h), json: data, duration: d, frames: q.FrameCount(),
+		width: w, height: h,
 	}, nil
 }
 
