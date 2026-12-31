@@ -1876,7 +1876,7 @@ func TestFormat(t *testing.T) {
 		t.Fatal("a caller changed the formats on offer")
 	}
 	c.SetFormat(1080, 1920)
-	if c.Status() != "The film is now Vertical 9:16, 1080 × 1920." {
+	if c.Status() != "The video is now Vertical 9:16, 1080 × 1920." {
 		t.Fatal(c.Status())
 	}
 	// The size it has is no change, and no step of history.
@@ -1889,7 +1889,7 @@ func TestFormat(t *testing.T) {
 	// Only the sizes on offer are taken.
 	for _, size := range [][2]int{{0, 0}, {1000, 1000}, {1920, 1920}, {1080, 1921}, {-1280, 720}, {1 << 20, 1 << 20}} {
 		c.SetFormat(size[0], size[1])
-		if p := c.Project(); p.Width != 1080 || p.Height != 1080 || !strings.HasSuffix(c.Status(), "is not a size of film on offer.") {
+		if p := c.Project(); p.Width != 1080 || p.Height != 1080 || !strings.HasSuffix(c.Status(), "is not a video size on offer.") {
 			t.Fatalf("SetFormat(%v): %d by %d, %q", size, p.Width, p.Height, c.Status())
 		}
 	}

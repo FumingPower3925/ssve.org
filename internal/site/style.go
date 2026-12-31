@@ -93,8 +93,7 @@ const landingRules = `.wrap{max-width:72rem;margin:0 auto;padding:0 1.5rem}
 .link{padding:.3rem .6rem;color:var(--mut);text-decoration:none;border-radius:var(--r)}.link:hover{color:var(--fg);background:var(--hover)}
 @media(max-width:51.99rem){.link{display:none}}@media(max-width:30rem){.top .btn{display:none}}
 .slate{display:flex;flex-wrap:wrap;gap:.15rem 2rem;padding-top:.55rem;padding-bottom:.55rem;list-style:none;font:500 .6875rem/1.6 MONO;letter-spacing:.08em;text-transform:uppercase;color:var(--mut)}
-.slate b{font-weight:500;color:var(--fg)}.tc{margin-left:auto}.tc::before{content:"";display:inline-block;width:.45rem;height:.45rem;margin-right:.55rem;border-radius:50%;background:var(--head)}
-@media(max-width:51.99rem){.tc{display:none}}
+.slate b{font-weight:500;color:var(--fg)}
 .hero{display:grid;grid-template-columns:minmax(0,1fr);gap:2.5rem;align-items:center;padding:3rem 0 4rem}
 @media(min-width:64rem){.hero{grid-template-columns:minmax(0,1fr) minmax(0,1.18fr);gap:4rem;padding:4.5rem 0 5.5rem}}
 .kicker,.over{display:flex;align-items:center;gap:.7rem;margin:0 0 1.1rem;font:500 .75rem/1.4 MONO;letter-spacing:.1em;text-transform:uppercase;color:var(--mut)}

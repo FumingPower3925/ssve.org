@@ -449,7 +449,7 @@ func (c *Controller) friendly(err error) string {
 	case errors.Is(err, timeline.ErrOverlap):
 		return c.T("That would overlap another clip.")
 	case errors.Is(err, timeline.ErrLastTrack):
-		return c.T("A film keeps one video track and one text track.")
+		return c.T("A project keeps one video track and one text track.")
 	case errors.Is(err, timeline.ErrWrongTrack):
 		return c.T("That media does not fit this track.")
 	case errors.Is(err, timeline.ErrTooMany):
@@ -841,7 +841,7 @@ func (c *Controller) sentence(err error) string {
 		}
 	}
 	if errors.Is(err, export.ErrTooLong) {
-		return c.T("A film can be at most four hours long.")
+		return c.T("A video can be at most four hours long.")
 	}
 	s := err.Error()
 	if s == "" {
@@ -951,11 +951,11 @@ func (c *Controller) SetFormat(width, height int) {
 			continue
 		}
 		if c.apply(func(p timeline.Project) (timeline.Project, error) { return p.SetFrame(width, height) }) {
-			c.say("The film is now %s, %d × %d.", c.T(f.Name), width, height)
+			c.say("The video is now %s, %d × %d.", c.T(f.Name), width, height)
 		}
 		return
 	}
-	c.say("%d × %d is not a size of film on offer.", width, height)
+	c.say("%d × %d is not a video size on offer.", width, height)
 }
 
 // ---- help ----

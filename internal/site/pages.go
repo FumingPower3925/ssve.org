@@ -65,7 +65,7 @@ var shortcuts = []struct {
 	}},
 	{"Timeline", []shortcut{
 		{keys: "+ −", does: "Zoom in or out"},
-		{keys: "F", does: "Fit the whole film"},
+		{keys: "F", does: "Fit the whole timeline"},
 		{keys: "Ctrl/⌘", mouse: "wheel", does: "Zoom at the pointer"},
 		{mouse: "Wheel", does: "Scroll"},
 		{mouse: "Drag a clip", does: "Move it; it snaps to the playhead and to other clips"},
@@ -105,7 +105,7 @@ var (
 	toolPlay     = tool{cmd: "play", label: "Play", hint: "Play or pause (Space)"}
 	toolsHistory = []tool{{cmd: "undo", label: "Undo", hint: "Undo (Ctrl/⌘ Z)", idle: true}, {cmd: "redo", label: "Redo", hint: "Redo (Ctrl/⌘ Shift Z)", idle: true}}
 	toolsProject = []tool{{cmd: "save", label: "Save project", hint: "Save the project as a file (Ctrl/⌘ S)"}, {cmd: "load", label: "Load project", hint: "Open a project file"}}
-	toolExport   = tool{cmd: "export", label: "Export MP4", hint: "Make the film"}
+	toolExport   = tool{cmd: "export", label: "Export MP4", hint: "Export the video as an MP4"}
 )
 
 // formats are the sizes of film the export offers: those of
@@ -303,14 +303,13 @@ func landingPage(r refs) ([]byte, error) {
 						A(Class("btn"), Href("/editor/"), words("Open editor")),
 					),
 				),
-				// The facts of the matter, as the slate of a take has them.
+				// The facts of the matter, in one line.
 				Div(Class("band"),
 					Ul(Class("wrap slate"),
 						fact("Runs", "In your browser"),
 						fact("Tracks", "Text · Video · Audio · Music"),
 						fact("Export", "MP4 · H.264"),
 						fact("Uploaded", "0 bytes"),
-						Li(Class("tc"), Aria("hidden", "true"), g.Text("TC 01:00:00:00")),
 					),
 				),
 			),
@@ -318,7 +317,7 @@ func landingPage(r refs) ([]byte, error) {
 				Div(Class("hero"),
 					Div(
 						P(Class("kicker"), g.Text("Super Simple Video Editor")),
-						H1(words("A cutting room in your browser.")),
+						H1(words("Simple video editing, right in your browser.")),
 						P(Class("lead"), words("Lay clips on a multi-track timeline, cut them with a blade, fade picture and sound, and export an MP4. Every frame is decoded, mixed and encoded on your device.")),
 						P(Class("cta"),
 							A(Class("btn primary big"), Href("/editor/"), words("Open editor")),
@@ -336,14 +335,14 @@ func landingPage(r refs) ([]byte, error) {
 					),
 					Figure(Class("art"),
 						g.Raw(editorArt()),
-						FigCaption(B(words("Fig. 1")), g.Text(" "), Span(words("The editor: media, preview, a rail of tools, and as many tracks as the film needs."))),
+						FigCaption(B(words("Fig. 1")), g.Text(" "), Span(words("The editor: media library, preview, tool rail, and multi-track timeline."))),
 					),
 				),
 				Section(ID("features"), Aria("labelledby", "features-title"),
-					P(Class("over"), words("The table")),
-					H2(ID("features-title"), words("Everything a film needs, and nothing to learn first.")),
+					P(Class("over"), words("Features")),
+					H2(ID("features-title"), words("Built to stay simple — and useful.")),
 					Ol(Class("rows"),
-						feature(1, "Timeline", "As many tracks as the film needs",
+						feature(1, "Timeline", "As many tracks as you need",
 							"Video, Audio, Music and Text. Stack video tracks to lay one picture over another, add audio tracks for voices and effects, and keep the music on its own."),
 						feature(2, "Cut", "A blade, a selection tool, a snap",
 							"Take the blade and click: the clip is cut exactly there. Drag a clip to move it, or one of its ends to trim it. Edges snap to the playhead and to other clips, and undo takes back any step."),
@@ -533,7 +532,7 @@ func notFoundPage(r refs) ([]byte, error) {
 					g.Raw(lostArt()),
 					P(Class("code"), words("Error 404")),
 					H1(words("Page not found")),
-					P(words("There is no clip at this address. The editor is one step away.")),
+					P(words("There is nothing at this address. The editor is one step away.")),
 					P(Class("cta"),
 						A(Class("btn primary"), Href("/editor/"), words("Open editor")),
 						A(Class("btn"), Href("/"), words("Go to the start page")),

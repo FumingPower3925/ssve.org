@@ -254,7 +254,7 @@ func card() ([]byte, error) {
 	}{
 		{104, 16, snow, "SSVE"},
 		{236, 5, snow, "SUPER SIMPLE VIDEO EDITOR"},
-		{290, 3, mist, "A CUTTING ROOM IN YOUR BROWSER. NO UPLOADS."},
+		{290, 3, mist, "RUNS IN YOUR BROWSER. NOTHING IS UPLOADED."},
 	} {
 		end, err := write(img, 310, line.y, line.dot, line.c, line.text)
 		if err != nil {

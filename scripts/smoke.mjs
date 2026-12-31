@@ -738,7 +738,7 @@ async function run() {
       size: s.value.width + 'x' + s.value.height, said: s.value.status };
   })()`);
   check(results.malformed.accepted.length === 0 && results.malformed.aborted === 'ok' && results.malformed.alive, 'malformed calls: ' + JSON.stringify(results.malformed));
-  check(results.malformed.size === '1280x720' && /123 × 45 is not a size of film on offer/.test(results.malformed.said), 'a size of film that is not on offer: ' + JSON.stringify(results.malformed));
+  check(results.malformed.size === '1280x720' && /123 × 45 is not a video size on offer/.test(results.malformed.said), 'a video size that is not on offer: ' + JSON.stringify(results.malformed));
 
   // Files dropped on the page, or pasted, are taken by the page and reach the editor once.
   await ev(`(async () => {
@@ -944,7 +944,7 @@ async function run() {
       results.styled.sizes.wide < results.styled.sizes.vertical && results.styled.sizes.vertical < results.styled.sizes.high, 'four tracks: the vertical format: ' + JSON.stringify([wide, vertical, high]));
     await click('#export-close');
     await until(exportClosed, 10000, 'Close to close the export');
-    check(/^The film is now Vertical 9:16, 1080 × 1920\.$/.test(await ev(inPage.status)), 'four tracks: after the vertical format the status says: ' + await ev(inPage.status));
+    check(/^The video is now Vertical 9:16, 1080 × 1920\.$/.test(await ev(inPage.status)), 'four tracks: after the vertical format the status says: ' + await ev(inPage.status));
 
     const square = await exportFilm(seen, 'four tracks', { format: '1080x1080', quality: 'high' });
     results.styled.status = await ev(inPage.status);
@@ -1441,7 +1441,7 @@ async function run() {
     await until(`document.documentElement.lang === 'fr'`, 10000, 'the landing page to speak French');
     const french = await ev(speaks);
     results.language.landing = { spanish: landing, french };
-    check(landing.picked === 'es' && landing.heading === 'Una sala de montaje en tu navegador.' && french.kept === 'fr' && french.picked === 'fr' && french.heading !== landing.heading && french.heading !== 'A cutting room in your browser.',
+    check(landing.picked === 'es' && landing.heading === 'Edición sencilla de vídeo, en tu navegador.' && french.kept === 'fr' && french.picked === 'fr' && french.heading !== landing.heading && french.heading === 'Montage vidéo simple, dans votre navigateur.',
       'the landing page, in the language chosen: ' + JSON.stringify(results.language.landing));
     await editor(base, 'Prêt. Appuyez sur ? pour les raccourcis clavier.');
     results.language.editor = { ...(await ev(speaks)), language: (await state()).language, tracks: (await state()).tracks.map((t) => t.label).join(' ') };

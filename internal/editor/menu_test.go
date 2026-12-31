@@ -306,7 +306,7 @@ func TestTracksAreNamedByWhereTheyAre(t *testing.T) {
 	}
 
 	c.RemoveTrack("text-1")
-	if c.Status() != "A film keeps one video track and one text track." {
+	if c.Status() != "A project keeps one video track and one text track." {
 		t.Fatal(c.Status())
 	}
 	c.RemoveTrack("nope")

@@ -1156,7 +1156,7 @@
     const [cfg, acfg] = await Promise.all([pickVideo(s.width, s.height, s.fps, q), pickAudio(q)]);
     if (mine !== summaries) return;
     $('export-plan').textContent = !cfg
-      ? t('This browser has no H.264 encoder for a film of {0} by {1}.', s.width, s.height)
+      ? t('This browser has no H.264 encoder for a video of {0} by {1}.', s.width, s.height)
       : acfg ? t('H.264 video with {0} sound, made on this device.', soundName(acfg)) : t('H.264 video, without sound: this browser cannot encode it. Made on this device.');
     $('export-start').disabled = !cfg;
   }
@@ -1201,7 +1201,7 @@
       lock(true);
       const W = plan.width, H = plan.height, fps = plan.fpsNum / plan.fpsDen;
       const cfg = await pickVideo(W, H, fps, q);
-      if (!cfg) throw new Error(t('this browser has no H.264 encoder for a film of {0} by {1}', W, H));
+      if (!cfg) throw new Error(t('this browser has no H.264 encoder for a video of {0} by {1}', W, H));
       const encodes = (sound) => { $('export-codec').textContent = 'H.264' + (sound ? ' + ' + soundName(sound) : '') + ' · ' + W + ' × ' + H + ' · ' + rate(fps); };
 
       // What the film will lack, or cost, is asked before the work starts.
@@ -1211,10 +1211,10 @@
         acfg = await pickAudio(q);
         if (!acfg) silent = t('this browser cannot encode sound (AAC or Opus)');
         else if (soundBytes(plan) > SOUND_BUDGET) { acfg = null; silent = t('its sound is too long to mix in memory'); }
-        if (silent) doubts.push(t('The film will have no sound: {0}.', silent));
+        if (silent) doubts.push(t('The video will have no sound: {0}.', silent));
       }
       const size = ((plan.durationUs / US) * (cfg.bitrate + (acfg ? acfg.bitrate : 0))) / 8;
-      if (size > BIG_FILM) doubts.push(t('The film will be about {0}, kept in memory until it is saved.', megabytes(size)));
+      if (size > BIG_FILM) doubts.push(t('The video will be about {0}, kept in memory until it is saved.', megabytes(size)));
       if (doubts.length && !window.confirm(doubts.join('\n') + '\n\n' + t('Export anyway?'))) { abort.abort(); throw cancelled(); }
       encodes(acfg);
 

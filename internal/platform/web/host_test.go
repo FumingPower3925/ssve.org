@@ -276,7 +276,7 @@ func TestHostTalksToThePage(t *testing.T) {
 		t.Fatalf("setFormat: %d by %d", st.Get("width").Int(), st.Get("height").Int())
 	}
 	ok(t, "setFormat", 1000, 1000)
-	if st := ok(t, "state"); st.Get("width").Int() != 1080 || st.Get("status").String() != "1000 × 1000 is not a size of film on offer." {
+	if st := ok(t, "state"); st.Get("width").Int() != 1080 || st.Get("status").String() != "1000 × 1000 is not a video size on offer." {
 		t.Fatalf("setFormat of a size not on offer: %s", st.Get("status").String())
 	}
 	ok(t, "setFormat", 1280, 720)

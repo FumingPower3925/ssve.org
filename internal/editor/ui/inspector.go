@@ -204,8 +204,8 @@ func (v *view) inspectFilm() {
 	gui.Text(caps(v.t("Inspector"))).Style(heading)
 	format := gui.NewSignal(c.Format())
 	gui.Watch(func() int { v.projectRev.Get(); return c.Format() }, func(i, _ int) { format.Set(i) })
-	gui.Text(v.t("Film size")).Style(muted)
-	v.segmented(format, 12, v.sideIn, "1080p", "720p", "9:16", "1:1").Label(v.t("Film size")).
+	gui.Text(v.t("Video size")).Style(muted)
+	v.segmented(format, 12, v.sideIn, "1080p", "720p", "9:16", "1:1").Label(v.t("Video size")).
 		OnChange(func() {
 			if all := editor.Formats(); format.Peek() >= 0 && format.Peek() < len(all) {
 				f := all[format.Peek()]

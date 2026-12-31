@@ -146,7 +146,7 @@ func TestLandingPage(t *testing.T) {
 		`type="file"`, `multiple`, `accept="video/*,audio/*,image/*"`, `id="engine"`, `id="handoff"`, `href="/editor/"`, `href="#main"`,
 		`<label id="drop" for="files">`, "Drop video, audio or image files here", `<a class="btn primary big" href="/editor/" data-t>Open editor</a>`,
 		`<button id="btn-theme" type="button"`, `<span id="theme-name">Auto</span>`, `<select id="lang" autocomplete="off">`,
-		`<h1 data-t>A cutting room in your browser.</h1>`, `<ul class="wrap slate">`, "TC 01:00:00:00",
+		`<h1 data-t>Simple video editing, right in your browser.</h1>`, `<ul class="wrap slate">`,
 		`<svg viewBox="0 0 640 432" role="img" aria-label="`, `id="features"`, `id="shortcuts"`,
 		"Your videos never leave this device", "Video, Audio, Music and Text", "WebCodecs H.264 + AAC/Opus",
 		"Keyboard shortcuts", `<th scope="row">`, "<noscript>",
@@ -184,6 +184,14 @@ func TestLandingPage(t *testing.T) {
 	}
 	if want := `<b data-t>` + strings.Join(kinds, " · ") + `</b>`; !strings.Contains(s, want) {
 		t.Errorf("the landing page lacks %s", want)
+	}
+	// It holds facts alone, each a name and what it is.
+	line := regexp.MustCompile(`<ul class="wrap slate">(.*?)</ul>`).FindStringSubmatch(s)
+	if line == nil {
+		t.Fatal("the landing page has no line of facts")
+	}
+	if facts := regexp.MustCompile(`<li><span data-t>[^<]+</span> <b data-t>[^<]+</b></li>`).FindAllString(line[1], -1); len(facts) != 4 || strings.Join(facts, "") != line[1] {
+		t.Errorf("the line of facts holds %d facts in %s", len(facts), line[1])
 	}
 	if strings.Contains(s, `name="robots"`) {
 		t.Error("the landing page is kept out of search engines")

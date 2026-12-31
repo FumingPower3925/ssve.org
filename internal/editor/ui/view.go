@@ -772,9 +772,9 @@ func (v *view) transport(size gui.Reader[gui.Size]) {
 				gui.Text(caps(v.t("Zoom"))).Style(heading)
 			}
 			if sy == saysMarks {
-				glyph(iconFit, v.t("Fit the film"), v.t("Show the whole film (F)"), c.Fit)
+				glyph(iconFit, v.t("Fit the timeline"), v.t("Show the whole timeline (F)"), c.Fit)
 			} else {
-				gui.Button(v.t("Fit")).Label(v.t("Fit the film")).Tooltip(v.t("Show the whole film (F)")).Style(compact).OnClick(c.Fit)
+				gui.Button(v.t("Fit")).Label(v.t("Fit the timeline")).Tooltip(v.t("Show the whole timeline (F)")).Style(compact).OnClick(c.Fit)
 			}
 			gui.Button("−").Label(v.t("Zoom out")).Tooltip(v.t("Zoom out (-)")).Style(s.Of(compact, s.Width(zoomW))).OnClick(func() { c.Zoom(0.8) })
 			gui.Button("+").Label(v.t("Zoom in")).Tooltip(v.t("Zoom in (+)")).Style(s.Of(compact, s.Width(zoomW))).OnClick(func() { c.Zoom(1.25) })

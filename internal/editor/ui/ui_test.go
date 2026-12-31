@@ -246,7 +246,7 @@ func TestPanelsFitTheWindow(t *testing.T) {
 			rail := []string{say("Select"), say("Blade"), say("Snap"), say("Delete"), say("Add video track"), say("Add audio track")}
 			for _, name := range append([]string{
 				say("Preview"), say("Timeline"), say("Time"), say("Go to start"), say("Step back"), say("Play"), say("Step forward"),
-				say("Fit the film"), say("Zoom out"), say("Zoom in"), say("Open media…"), say("Search media"), say("Kind of media"),
+				say("Fit the timeline"), say("Zoom out"), say("Zoom in"), say("Open media…"), say("Search media"), say("Kind of media"),
 				say("Overlay text"), say("Volume of %s", "V1"), say("Mute %s", say("Music")),
 			}, rail...) {
 				info := named(t, tt, name)
@@ -280,7 +280,7 @@ func TestPanelsFitTheWindow(t *testing.T) {
 			// What the transport shows is inside its panel, which is as
 			// wide as the stage above it.
 			stage := named(t, tt, say("Preview")).Bounds
-			for _, name := range []string{say("Go to start"), say("Step back"), say("Play"), say("Step forward"), say("Time"), say("Fit the film"), say("Zoom out"), say("Zoom in")} {
+			for _, name := range []string{say("Go to start"), say("Step back"), say("Play"), say("Step forward"), say("Time"), say("Fit the timeline"), say("Zoom out"), say("Zoom in")} {
 				if b := named(t, tt, name).Bounds; b.X < stage.X+panelEdge/2 || b.X+b.W > stage.X+stage.W-panelEdge/2 {
 					t.Errorf("%v × %v, %s: %s is at %v, outside the transport, which is from %v to %v", size.w, size.h, l, name, b, stage.X, stage.X+stage.W)
 				}
@@ -343,7 +343,7 @@ func TestPanelsFitTheWindow(t *testing.T) {
 func TestViewShowsThePanels(t *testing.T) {
 	tt, c, h := window(t, Options{Chrome: true})
 	for _, want := range []string{
-		"SSVE", "MEDIA", "Open media…", "INSPECTOR", "Film size", "AUDIO MIXER", "Play", "Undo", "Redo", "Add text", "EN",
+		"SSVE", "MEDIA", "Open media…", "INSPECTOR", "Video size", "AUDIO MIXER", "Play", "Undo", "Redo", "Add text", "EN",
 		"Save", "Load", "Export", "Select", "Blade", "Snap", "Delete", "TRACKS", "+ Video", "+ Audio",
 		"V1", "A1", "Music", "100%", "Fit", "ZOOM", "720p 16:9 · 1280×720 · 30 fps",
 	} {
