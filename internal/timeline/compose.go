@@ -5,17 +5,20 @@ import (
 	"sort"
 )
 
-// VideoLayer says which source frame of a video or image to show.
+// VideoLayer says which source frame of a video or image to show, and how
+// much of it: Alpha is 1 but while the clip fades in or out.
 type VideoLayer struct {
 	TrackID string `json:"trackId"`
 	ClipID  string `json:"clipId"`
 	AssetID string `json:"assetId"`
 	Image   bool   `json:"image"`
 	// SourceTime is the position in the source asset (0 for images).
-	SourceTime Us `json:"sourceTime"`
+	SourceTime Us      `json:"sourceTime"`
+	Alpha      float64 `json:"alpha"`
 }
 
-// AudioLayer says which source position plays and how loud.
+// AudioLayer says which source position plays and how loud: the volume of
+// its track, less while the clip fades in or out.
 type AudioLayer struct {
 	TrackID    string  `json:"trackId"`
 	ClipID     string  `json:"clipId"`
@@ -32,8 +35,9 @@ type TextLayer struct {
 }
 
 // Frame is the composition plan at one timestamp. Videos and Texts are in
-// drawing order, bottom to top; all text draws over all video. The slices
-// are never nil, so they encode as [].
+// drawing order, bottom to top: a video track draws over those below it in
+// the project, and all text draws over all video. Audio is every sound that
+// plays, mixed together. The slices are never nil, so they encode as [].
 type Frame struct {
 	T      Us           `json:"t"`
 	Videos []VideoLayer `json:"videos"`
@@ -75,7 +79,7 @@ func (c *Composer) Frame(t Us) Frame {
 					break // in start order: nothing later is showing
 				}
 				if t < cl.End() && cl.Overlay != nil {
-					f.Texts = append(f.Texts, TextLayer{ClipID: cl.ID, Overlay: *cl.Overlay, Alpha: alpha(cl, t)})
+					f.Texts = append(f.Texts, TextLayer{ClipID: cl.ID, Overlay: *cl.Overlay, Alpha: cl.Level(t)})
 				}
 			}
 			continue
@@ -84,21 +88,16 @@ func (c *Composer) Frame(t Us) Frame {
 		if !ok {
 			continue
 		}
-		src := cl.In + (t - cl.Start)
-		switch tr.Kind {
-		case TrackVideo:
-			if c.assets[cl.AssetID].Kind == AssetImage {
-				f.Videos = append(f.Videos, VideoLayer{TrackID: tr.ID, ClipID: cl.ID, AssetID: cl.AssetID, Image: true})
-				continue
+		src, level := cl.In+(t-cl.Start), cl.Level(t)
+		image := c.assets[cl.AssetID].Kind == AssetImage
+		if tr.Kind == TrackVideo {
+			if image {
+				src = 0
 			}
-			f.Videos = append(f.Videos, VideoLayer{TrackID: tr.ID, ClipID: cl.ID, AssetID: cl.AssetID, SourceTime: src})
-			if audible {
-				f.Audio = append(f.Audio, AudioLayer{TrackID: tr.ID, ClipID: cl.ID, AssetID: cl.AssetID, SourceTime: src, Gain: tr.Volume})
-			}
-		case TrackAudio, TrackMusic:
-			if audible {
-				f.Audio = append(f.Audio, AudioLayer{TrackID: tr.ID, ClipID: cl.ID, AssetID: cl.AssetID, SourceTime: src, Gain: tr.Volume})
-			}
+			f.Videos = append(f.Videos, VideoLayer{TrackID: tr.ID, ClipID: cl.ID, AssetID: cl.AssetID, Image: image, SourceTime: src, Alpha: level})
+		}
+		if audible && !image && !cl.Muted {
+			f.Audio = append(f.Audio, AudioLayer{TrackID: tr.ID, ClipID: cl.ID, AssetID: cl.AssetID, SourceTime: src, Gain: tr.Volume * level})
 		}
 	}
 	return f
@@ -113,20 +112,4 @@ func clipAt(clips []Clip, t Us) (Clip, bool) {
 		return clips[i], true
 	}
 	return Clip{}, false
-}
-
-// alpha is the fade-in/fade-out opacity of a text clip at t.
-func alpha(c Clip, t Us) float64 {
-	a := 1.0
-	o := c.Overlay
-	if o == nil {
-		return a
-	}
-	if o.FadeIn > 0 && t-c.Start < o.FadeIn {
-		a = float64(t-c.Start) / float64(o.FadeIn)
-	}
-	if o.FadeOut > 0 && c.End()-t < o.FadeOut {
-		a = min(a, float64(c.End()-t)/float64(o.FadeOut))
-	}
-	return max(0, min(1, a))
 }

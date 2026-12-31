@@ -37,6 +37,9 @@ func checkAsset(a Asset) error {
 	if !validHash(a.Hash) {
 		return fmt.Errorf("%w: asset hash", ErrInvalidValue)
 	}
+	if a.Music && a.Kind != AssetAudio {
+		return fmt.Errorf("%w: only a sound file is music", ErrInvalidValue)
+	}
 	return nil
 }
 
@@ -182,10 +185,10 @@ func (p Project) MoveClip(id string, start Us) (Project, error) {
 	return q, nil
 }
 
-// MoveClipToTrack puts a clip at start on another track that takes its
-// media: an audio clip moves between audio and music tracks, a video or
-// image clip between video tracks, text between text tracks. Moving to the
-// clip's own track is MoveClip.
+// MoveClipToTrack puts a clip at start on another track of its kind: a
+// sound clip moves between audio and music tracks, a video or image clip
+// between video tracks, text between text tracks. Moving to the clip's own
+// track is MoveClip.
 func (p Project) MoveClipToTrack(id, trackID string, start Us) (Project, error) {
 	ti, ci := p.locate(id)
 	if ti < 0 {
@@ -202,18 +205,8 @@ func (p Project) MoveClipToTrack(id, trackID string, start Us) (Project, error) 
 		return p, fmt.Errorf("clip start: %w", ErrOutOfRange)
 	}
 	c, dst := p.Tracks[ti].Clips[ci], p.Tracks[di]
-	if c.Overlay != nil {
-		if dst.Kind != TrackText {
-			return p, fmt.Errorf("text on a %s track: %w", dst.Kind, ErrWrongTrack)
-		}
-	} else {
-		a, ok := p.Asset(c.AssetID)
-		if !ok {
-			return p, notFound("asset", c.AssetID)
-		}
-		if !Fits(dst.Kind, a.Kind) {
-			return p, fmt.Errorf("%s on a %s track: %w", a.Kind, dst.Kind, ErrWrongTrack)
-		}
+	if !p.Tracks[ti].Kind.Akin(dst.Kind) {
+		return p, fmt.Errorf("a clip of a %s track on a %s track: %w", p.Tracks[ti].Kind, dst.Kind, ErrWrongTrack)
 	}
 	if overlaps(dst, "", start, start+c.Duration) {
 		return p, ErrOverlap
@@ -276,6 +269,9 @@ func (p Project) TrimClip(id string, e Edge, delta Us) (Project, error) {
 	if o := c.Overlay; o != nil && o.FadeIn+o.FadeOut > c.Duration {
 		o.FadeIn, o.FadeOut = min(o.FadeIn, c.Duration/2), min(o.FadeOut, c.Duration/2)
 	}
+	if c.FadeIn+c.FadeOut > c.Duration {
+		c.FadeIn, c.FadeOut = min(c.FadeIn, c.Duration/2), min(c.FadeOut, c.Duration/2)
+	}
 	if overlaps(*t, id, c.Start, c.End()) {
 		return p, ErrOverlap
 	}
@@ -329,7 +325,8 @@ func (p Project) TrimRange(id string, e Edge) (lo, hi Us, err error) {
 }
 
 // SplitClip cuts a clip in two at timeline time at, returning the ID of the
-// right half. Both halves must be at least MinClip long.
+// right half. Both halves must be at least MinClip long. The left half keeps
+// the fade in and the right half the fade out: there is no fade at the cut.
 func (p Project) SplitClip(id string, at Us) (Project, string, error) {
 	ti, ci := p.locate(id)
 	if ti < 0 {
@@ -353,8 +350,12 @@ func (p Project) SplitClip(id string, at Us) (Project, string, error) {
 		lo.FadeIn, lo.FadeOut = min(lo.FadeIn, left.Duration), 0
 		ro.FadeIn, ro.FadeOut = 0, min(ro.FadeOut, right.Duration)
 		left.Overlay, right.Overlay = &lo, &ro
-	} else if a, _ := p.Asset(c.AssetID); sourceBound(p.Tracks[ti].Kind, a) {
-		right.In = c.In + left.Duration
+	} else {
+		left.FadeIn, left.FadeOut = min(c.FadeIn, left.Duration), 0
+		right.FadeIn, right.FadeOut = 0, min(c.FadeOut, right.Duration)
+		if a, _ := p.Asset(c.AssetID); sourceBound(p.Tracks[ti].Kind, a) {
+			right.In = c.In + left.Duration
+		}
 	}
 	right.ID = q.newID(prefix)
 	q.Tracks[ti].Clips[ci] = left
@@ -396,5 +397,181 @@ func (p Project) SetMute(trackID string, m bool) (Project, error) {
 	}
 	q := p.Clone()
 	q.Tracks[ti].Muted = m
+	return q, nil
+}
+
+// ---- fades, mutes and copies of clips ----
+
+// SetFades sets how long a clip takes to appear and to go. The two together
+// may be as long as the clip and no longer. A text clip keeps them in its
+// overlay, a clip of media in itself: this sets them wherever they are.
+func (p Project) SetFades(id string, in, out Us) (Project, error) {
+	ti, ci := p.locate(id)
+	if ti < 0 {
+		return p, notFound("clip", id)
+	}
+	d := p.Tracks[ti].Clips[ci].Duration
+	if in < 0 || out < 0 || in > d || out > d || in+out > d {
+		return p, fmt.Errorf("%w: fades longer than the clip", ErrInvalidValue)
+	}
+	q := p.Clone()
+	c := &q.Tracks[ti].Clips[ci]
+	if c.Overlay != nil {
+		c.Overlay.FadeIn, c.Overlay.FadeOut = in, out
+	} else {
+		c.FadeIn, c.FadeOut = in, out
+	}
+	return q, nil
+}
+
+// SetClipMute silences the sound of one clip, or lets it be heard again.
+// A clip with no sound of its own, as a text or a picture, has none to mute.
+func (p Project) SetClipMute(id string, muted bool) (Project, error) {
+	ti, ci := p.locate(id)
+	if ti < 0 {
+		return p, notFound("clip", id)
+	}
+	if !p.sounds(p.Tracks[ti].Clips[ci]) {
+		return p, fmt.Errorf("%w: the clip has no sound", ErrInvalidValue)
+	}
+	q := p.Clone()
+	q.Tracks[ti].Clips[ci].Muted = muted
+	return q, nil
+}
+
+// sounds reports whether a clip has sound of its own: it plays a video or
+// a sound file.
+func (p Project) sounds(c Clip) bool {
+	a, ok := p.Asset(c.AssetID)
+	return ok && c.Overlay == nil && a.Kind != AssetImage
+}
+
+// DuplicateClip puts a copy of a clip on its track, right after it or, when
+// there is no room there, at the end of the track. It returns the copy's ID.
+func (p Project) DuplicateClip(id string) (Project, string, error) {
+	ti, ci := p.locate(id)
+	if ti < 0 {
+		return p, "", notFound("clip", id)
+	}
+	if p.ClipCount() >= MaxClips {
+		return p, "", fmt.Errorf("%w: clips", ErrTooMany)
+	}
+	t, c := p.Tracks[ti], p.Tracks[ti].Clips[ci]
+	start := c.End()
+	if overlaps(t, "", start, start+c.Duration) {
+		start = t.End()
+	}
+	if start > MaxTime {
+		return p, "", fmt.Errorf("clip start: %w", ErrOutOfRange)
+	}
+	q := p.Clone()
+	twin := q.Tracks[ti].Clips[ci]
+	prefix := "c"
+	if twin.Overlay != nil {
+		prefix = "t"
+		o := *twin.Overlay
+		twin.Overlay = &o
+	}
+	twin.ID, twin.Start = q.newID(prefix), start
+	q.Tracks[ti].Clips = append(q.Tracks[ti].Clips, twin)
+	sortClips(&q.Tracks[ti])
+	return q, twin.ID, nil
+}
+
+// DetachAudio sets the sound of a video clip apart from its picture: a clip
+// of the same stretch of the same file goes on an audio track, at the same
+// time and with the same fades, and the video clip is muted. The sound goes
+// to the first audio track with room for it, and to a new audio track when
+// none has: never among the music, which it is not. It returns the ID of
+// the sound's clip.
+func (p Project) DetachAudio(id string) (Project, string, error) {
+	ti, ci := p.locate(id)
+	if ti < 0 {
+		return p, "", notFound("clip", id)
+	}
+	c := p.Tracks[ti].Clips[ci]
+	if a, _ := p.Asset(c.AssetID); p.Tracks[ti].Kind != TrackVideo || a.Kind != AssetVideo {
+		return p, "", fmt.Errorf("%w: only a video clip has sound to detach", ErrWrongTrack)
+	}
+	if c.Muted {
+		return p, "", fmt.Errorf("%w: the clip is muted", ErrInvalidValue)
+	}
+	if p.ClipCount() >= MaxClips {
+		return p, "", fmt.Errorf("%w: clips", ErrTooMany)
+	}
+	q := p.Clone()
+	room := func(t Track) bool { return t.Kind == TrackAudio && !overlaps(t, "", c.Start, c.End()) }
+	di := slices.IndexFunc(q.Tracks, room)
+	if di < 0 {
+		var err error
+		if q, _, err = q.AddTrack(TrackAudio); err != nil {
+			return p, "", err
+		}
+		// The new track may have moved the video's.
+		ti, ci = q.locate(id)
+		di = slices.IndexFunc(q.Tracks, func(t Track) bool { return room(t) && len(t.Clips) == 0 })
+	}
+	sound := Clip{ID: q.newID("c"), AssetID: c.AssetID, Start: c.Start, In: c.In, Duration: c.Duration, FadeIn: c.FadeIn, FadeOut: c.FadeOut}
+	q.Tracks[di].Clips = append(q.Tracks[di].Clips, sound)
+	sortClips(&q.Tracks[di])
+	q.Tracks[ti].Clips[ci].Muted = true
+	return q, sound.ID, nil
+}
+
+// ---- tracks ----
+
+// AddTrack adds an empty track of a kind and returns its ID. A video track
+// goes above the other video tracks, so that its clips draw over theirs. A
+// track of another kind goes below the others of its kind or, when it is
+// the first of its kind, where a new project has it: text at the top, audio
+// below the video tracks, music below the audio.
+func (p Project) AddTrack(kind TrackKind) (Project, string, error) {
+	if !kind.Valid() {
+		return p, "", fmt.Errorf("%w: track kind %q", ErrInvalidValue, kind)
+	}
+	if len(p.Tracks) >= MaxTracks || p.kindCount(kind) >= MaxLanes {
+		return p, "", fmt.Errorf("%w: %s tracks", ErrTooMany, kind)
+	}
+	// last is where the last track of each kind is, -1 for none.
+	last := map[TrackKind]int{TrackVideo: -1, TrackAudio: -1, TrackMusic: -1, TrackText: -1}
+	firstVideo := -1
+	for i, t := range p.Tracks {
+		if t.Kind == TrackVideo && firstVideo < 0 {
+			firstVideo = i
+		}
+		last[t.Kind] = i
+	}
+	var at int
+	switch {
+	case kind == TrackVideo:
+		at = max(firstVideo, 0)
+	case last[kind] >= 0:
+		at = last[kind] + 1
+	case kind == TrackAudio:
+		at = last[TrackVideo] + 1
+	case kind == TrackMusic:
+		at = max(last[TrackVideo], last[TrackAudio]) + 1
+	default:
+		at = 0
+	}
+	q := p.Clone()
+	t := Track{ID: q.newID("k"), Name: kindName(kind), Kind: kind, Volume: 1, Clips: []Clip{}}
+	q.Tracks = slices.Insert(q.Tracks, at, t)
+	return q, t.ID, nil
+}
+
+// RemoveTrack takes a track out of the project, with its clips. The last
+// video track and the last text track stay: a film has a picture, and a
+// place for its titles.
+func (p Project) RemoveTrack(id string) (Project, error) {
+	ti := p.trackIndex(id)
+	if ti < 0 {
+		return p, notFound("track", id)
+	}
+	if k := p.Tracks[ti].Kind; (k == TrackVideo || k == TrackText) && p.kindCount(k) == 1 {
+		return p, fmt.Errorf("the last %s track: %w", k, ErrLastTrack)
+	}
+	q := p.Clone()
+	q.Tracks = slices.Delete(q.Tracks, ti, ti+1)
 	return q, nil
 }

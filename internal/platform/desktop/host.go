@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 
 	"github.com/FumingPower3925/ssve.org/internal/editor"
+	"github.com/FumingPower3925/ssve.org/internal/i18n"
 	"github.com/FumingPower3925/ssve.org/internal/project"
 	"github.com/egoist/mygo"
 )
@@ -31,17 +32,35 @@ type Host struct {
 	dir string
 	// post runs a function later, on the goroutine the editor runs on.
 	post func(func())
+	// env reads a variable of the environment.
+	env func(string) string
 }
 
 var _ editor.Host = (*Host)(nil)
 
 // NewHost returns the host. Project files live in the working directory.
 func NewHost() *Host {
-	return &Host{dir: ".", post: func(fn func()) { go mygo.RunOnMain(fn) }}
+	return &Host{dir: ".", post: func(fn func()) { go mygo.RunOnMain(fn) }, env: os.Getenv}
 }
 
-// Attach gives the host its editor.
-func (h *Host) Attach(c *editor.Controller) { h.c = c }
+// Attach gives the host its editor, which from then on speaks the language
+// of the system where it is one of its own.
+func (h *Host) Attach(c *editor.Controller) {
+	h.c = c
+	c.SetLanguage(language(h.env), false)
+}
+
+// language is the language the system is set to, as its environment tells
+// it: the first of LC_ALL, LC_MESSAGES and LANG that is set decides, and a
+// language the editor does not speak leaves it English.
+func language(env func(string) string) i18n.Lang {
+	for _, name := range []string{"LC_ALL", "LC_MESSAGES", "LANG"} {
+		if v := env(name); v != "" {
+			return i18n.Pick(v)
+		}
+	}
+	return i18n.EN
+}
 
 // Ready is called once the window exists. A desktop window has nothing
 // waiting for it.

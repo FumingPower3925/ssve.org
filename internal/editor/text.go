@@ -62,14 +62,11 @@ func LookOf(o timeline.Overlay) TextLook {
 	return l
 }
 
-// fades fits a text's fades into a clip of length d.
+// fades fits a clip's fades into its length d.
 func fades(in, out, d timeline.Us) (timeline.Us, timeline.Us) {
 	in = max(0, min(in, d))
 	return in, max(0, min(out, d-in))
 }
-
-// blank is what is said to text with nothing to show in it.
-const blank = "A text needs some words: type them first."
 
 // AddText adds a text overlay at the playhead and selects it.
 func (c *Controller) AddText(text string, fadeIn, fadeOut timeline.Us) {
@@ -78,7 +75,7 @@ func (c *Controller) AddText(text string, fadeIn, fadeOut timeline.Us) {
 		return
 	}
 	if strings.TrimSpace(text) == "" {
-		c.say(blank)
+		c.say("A text needs some words: type them first.")
 		return
 	}
 	tr, ok := c.ed.Project().TrackByKind(timeline.TrackText)
@@ -105,8 +102,8 @@ func (c *Controller) SelectedText() (timeline.Clip, bool) {
 }
 
 // restyle changes the selected overlay, unless change refuses to by
-// returning why. With a key, a run of calls with that key is one step of
-// history, which EndEdit ends.
+// returning why, as a sentence in the editor's language. With a key, a run
+// of calls with that key is one step of history, which EndEdit ends.
 func (c *Controller) restyle(key string, change func(o *timeline.Overlay, d timeline.Us) (refusal string)) {
 	if !c.editable() {
 		return
@@ -118,7 +115,7 @@ func (c *Controller) restyle(key string, change func(o *timeline.Overlay, d time
 	}
 	o := *cl.Overlay
 	if why := change(&o, cl.Duration); why != "" {
-		c.say(why)
+		c.tell(why)
 		return
 	}
 	if o == *cl.Overlay {
@@ -130,7 +127,7 @@ func (c *Controller) restyle(key string, change func(o *timeline.Overlay, d time
 		return
 	}
 	if err := c.ed.Coalesce(key+":"+cl.ID, cmd); err != nil {
-		c.say(friendly(err))
+		c.tell(c.friendly(err))
 		return
 	}
 	c.touch(ChangedProject)
@@ -144,22 +141,11 @@ func (c *Controller) SetText(text string) {
 	c.restyle("text", func(o *timeline.Overlay, _ timeline.Us) string {
 		switch {
 		case strings.TrimSpace(text) == "":
-			return blank
+			return c.T("A text needs some words: type them first.")
 		case len(text) > timeline.MaxText:
-			return "That is more text than one overlay holds."
+			return c.T("That is more text than one overlay holds.")
 		}
 		o.Text = text
-		return ""
-	})
-}
-
-// SetTextFades changes how long the selected overlay takes to appear and to
-// go, fitted into its clip. The calls a slider makes while it is dragged are
-// one step of history, which EndEdit ends.
-func (c *Controller) SetTextFades(fadeIn, fadeOut timeline.Us) {
-	defer c.flush()
-	c.restyle("fade", func(o *timeline.Overlay, d timeline.Us) string {
-		o.FadeIn, o.FadeOut = fades(fadeIn, fadeOut, d)
 		return ""
 	})
 }

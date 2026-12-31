@@ -24,10 +24,14 @@ func TestEveryColourIsWritten(t *testing.T) {
 			}
 		}
 	}
-	for _, c := range []string{ClipVideo, ClipAudio, ClipMusic, ClipText, OnClip, PlayheadLight, PlayheadDark, Plate} {
+	for _, c := range []string{ClipVideo, ClipAudio, ClipMusic, ClipText, OnClip, PlayheadLight, PlayheadDark, Plate, MarkTile, MarkInk} {
 		if _, _, _, err := RGB(c); err != nil {
 			t.Error(err)
 		}
+	}
+	// The mark is the accent with its text on it, in both appearances.
+	if MarkTile != Light.Accent || MarkTile != Dark.Accent || MarkInk != Light.AccentText || MarkInk != Dark.AccentText {
+		t.Errorf("the mark is %s on %s, not the accent and its text", MarkInk, MarkTile)
 	}
 	for _, bad := range []string{"", "#fff", "2563eb0", "#25 3eb", "#2563ebff", "#gggggg"} {
 		if _, _, _, err := RGB(bad); err == nil {
@@ -76,7 +80,8 @@ func TestContrast(t *testing.T) {
 		want float64
 	}{
 		{"#000000", "#ffffff", 21}, {"#ffffff", "#000000", 21}, {"#777777", "#777777", 1},
-		{"#ffffff", "#2563eb", 5.17}, {"#ffffff", "#15803d", 5.02}, {"#ffffff", "#7c3aed", 5.70}, {"#ffffff", "#b45309", 5.02},
+		{"#ffffff", "#48596b", 7.20}, {"#ffffff", "#3d6b63", 6.03}, {"#ffffff", "#6b4e71", 7.11}, {"#ffffff", "#8a6a3b", 4.99},
+		{"#16130c", "#d4902a", 6.91},
 	} {
 		if got := ratio(t, tc.a, tc.b); math.Abs(got-tc.want) > 0.005 {
 			t.Errorf("Contrast(%s, %s) = %.3f, want %.2f", tc.a, tc.b, got, tc.want)

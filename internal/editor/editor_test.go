@@ -80,7 +80,7 @@ func fresh(t *testing.T) (*Controller, *fakeHost, *manual) {
 
 var (
 	clipMP4 = Media{Key: "k1", Name: "clip.mp4", Kind: timeline.AssetVideo, Duration: 10 * sec, Width: 640, Height: 360, Size: 1000, Hash: "s1:aa"}
-	songMP3 = Media{Key: "k2", Name: "song.mp3", Kind: timeline.AssetAudio, Duration: 20 * sec, Size: 2000, Hash: "s1:bb"}
+	talkMP3 = Media{Key: "k2", Name: "talk.mp3", Kind: timeline.AssetAudio, Duration: 20 * sec, Size: 2000, Hash: "s1:bb"}
 	picPNG  = Media{Key: "k3", Name: "pic.png", Kind: timeline.AssetImage, Width: 800, Height: 600, Size: 3000, Hash: "s1:cc"}
 )
 
@@ -89,7 +89,7 @@ var (
 func loaded(t *testing.T) (*Controller, *fakeHost, *manual) {
 	t.Helper()
 	c, h, k := fresh(t)
-	got := c.ImportAssets([]Media{clipMP4, songMP3, picPNG})
+	got := c.ImportAssets([]Media{clipMP4, talkMP3, picPNG})
 	want := []Imported{{Key: "k1", ID: "a1"}, {Key: "k2", ID: "a3"}, {Key: "k3", ID: "a5"}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("import: %+v", got)
@@ -308,7 +308,7 @@ func TestMixerCoalescesASliderDrag(t *testing.T) {
 func TestText(t *testing.T) {
 	c, _, _ := loaded(t)
 	c.AddText("  ", 0, 0)
-	if c.Status() != blank {
+	if c.Status() != "A text needs some words: type them first." {
 		t.Fatal(c.Status())
 	}
 	c.Seek(sec)
@@ -322,12 +322,12 @@ func TestText(t *testing.T) {
 		t.Fatalf("the look of a new text: %+v", l)
 	}
 	// fades longer than the clip are fitted into it
-	c.SetTextFades(2*sec, 2*sec)
+	c.SetFades(2*sec, 2*sec)
 	cl, _ = c.SelectedText()
 	if cl.Overlay.FadeIn != 2*sec || cl.Overlay.FadeOut != sec {
 		t.Fatalf("%+v %q", cl.Overlay, c.Status())
 	}
-	c.SetTextFades(-sec, 9*sec)
+	c.SetFades(-sec, 9*sec)
 	if cl, _ = c.SelectedText(); cl.Overlay.FadeIn != 0 || cl.Overlay.FadeOut != 3*sec {
 		t.Fatalf("%+v", cl.Overlay)
 	}
@@ -336,7 +336,7 @@ func TestText(t *testing.T) {
 		t.Fatal("a video clip is not text")
 	}
 	for name, change := range map[string]func(){
-		"text": func() { c.SetText("x") }, "fades": func() { c.SetTextFades(0, 0) }, "size": func() { c.SetTextSize(0) },
+		"text": func() { c.SetText("x") }, "size": func() { c.SetTextSize(0) },
 		"position": func() { c.SetTextPosition(0) }, "colour": func() { c.SetTextColor(1) }, "backdrop": func() { c.SetTextBackdrop(true) },
 	} {
 		c.Say("")
@@ -394,7 +394,7 @@ func TestTextIsTypedInPlace(t *testing.T) {
 	for _, empty := range []string{"", "   ", " \n\t "} {
 		c.Say("")
 		c.SetText(empty)
-		if cl, _ := c.SelectedText(); cl.Overlay.Text != "Hey there" || c.Status() != blank {
+		if cl, _ := c.SelectedText(); cl.Overlay.Text != "Hey there" || c.Status() != "A text needs some words: type them first." {
 			t.Fatalf("SetText(%q): %q, %q", empty, cl.Overlay.Text, c.Status())
 		}
 	}
@@ -504,11 +504,11 @@ func TestDragMovesTrimsAndSnaps(t *testing.T) {
 	c, _, _ := loaded(t)
 	g := c.Geometry() // 60 units a second
 	// press the middle of the image clip (10 s to 15 s) and move it 2 s later
-	c.Press(g.X(12*sec), laneMid(0))
+	c.Press(g.X(12*sec), laneMid(1))
 	if !c.Dragging() || c.Selected() != "c6" {
 		t.Fatal("press on a clip")
 	}
-	c.Move(g.X(14*sec), laneMid(0))
+	c.Move(g.X(14*sec), laneMid(1))
 	if clips(c, "video-1")[1].Start != 12*sec {
 		t.Fatalf("drag preview: %+v", clips(c, "video-1"))
 	}
@@ -529,48 +529,48 @@ func TestDragMovesTrimsAndSnaps(t *testing.T) {
 		t.Fatal("undo of a drag")
 	}
 	// it cannot be dropped on the video before it: it stays where it last fitted
-	c.Press(g.X(12*sec), laneMid(0))
-	c.Move(g.X(6*sec), laneMid(0))
+	c.Press(g.X(12*sec), laneMid(1))
+	c.Move(g.X(6*sec), laneMid(1))
 	c.Release()
 	if clips(c, "video-1")[1].Start != 10*sec {
 		t.Fatalf("overlap accepted: %+v", clips(c, "video-1"))
 	}
 	// a drag that ends where it began leaves no step behind
 	before := c.CanRedo()
-	c.Press(g.X(12*sec), laneMid(0))
-	c.Move(g.X(13*sec), laneMid(0))
-	c.Move(g.X(12*sec), laneMid(0))
+	c.Press(g.X(12*sec), laneMid(1))
+	c.Move(g.X(13*sec), laneMid(1))
+	c.Move(g.X(12*sec), laneMid(1))
 	c.Release()
 	if c.CanRedo() != before {
 		t.Fatal("an empty drag cleared redo")
 	}
 
 	// trim the tail of the video (ends at 10 s) back to 7 s
-	c.Press(g.X(10*sec)-2, laneMid(0))
-	c.Move(g.X(7*sec)-2, laneMid(0))
+	c.Press(g.X(10*sec)-2, laneMid(1))
+	c.Move(g.X(7*sec)-2, laneMid(1))
 	c.Release()
 	if v := clips(c, "video-1")[0]; v.Duration != 7*sec || v.In != 0 {
 		t.Fatalf("tail trim: %+v", v)
 	}
 	// trim its head from 0 to 2 s: the source offset follows
-	c.Press(g.X(0)+2, laneMid(0))
-	c.Move(g.X(2*sec)+2, laneMid(0))
+	c.Press(g.X(0)+2, laneMid(1))
+	c.Move(g.X(2*sec)+2, laneMid(1))
 	c.Release()
 	if v := clips(c, "video-1")[0]; v.Start != 2*sec || v.In != 2*sec || v.Duration != 5*sec {
 		t.Fatalf("head trim: %+v", v)
 	}
 	// moving the image so that its start comes within reach of the video's
 	// end (7 s) snaps to it: 8 units are 0.133 s
-	c.Press(g.X(12*sec), laneMid(0))
-	c.Move(g.X(12*sec)-g.Width(3*sec)+5, laneMid(0))
+	c.Press(g.X(12*sec), laneMid(1))
+	c.Move(g.X(12*sec)-g.Width(3*sec)+5, laneMid(1))
 	c.Release()
 	if got := clips(c, "video-1")[1].Start; got != 7*sec {
 		t.Fatalf("snap to the neighbour: %s", got)
 	}
 	// and the playhead is a snap target too
 	c.Seek(16 * sec)
-	c.Press(g.X(9*sec), laneMid(0))
-	c.Move(g.X(9*sec)+g.Width(4*sec)-4, laneMid(0)) // its end (12 s) to just short of 16 s
+	c.Press(g.X(9*sec), laneMid(1))
+	c.Move(g.X(9*sec)+g.Width(4*sec)-4, laneMid(1)) // its end (12 s) to just short of 16 s
 	c.Release()
 	if got := clips(c, "video-1")[1].End(); got != 16*sec {
 		t.Fatalf("snap to the playhead: %s", got)
@@ -580,16 +580,16 @@ func TestDragMovesTrimsAndSnaps(t *testing.T) {
 func TestDragBetweenAudioAndMusic(t *testing.T) {
 	c, _, _ := loaded(t)
 	g := c.Geometry()
-	c.Press(g.X(5*sec), laneMid(1)) // the sound, on the Audio lane
-	c.Move(g.X(6*sec), laneMid(2))  // to the Music lane, 1 s later
+	c.Press(g.X(5*sec), laneMid(2)) // the sound, on the Audio lane
+	c.Move(g.X(6*sec), laneMid(3))  // to the Music lane, 1 s later
 	if a, m := clips(c, "audio-1"), clips(c, "music-1"); len(a) != 0 || len(m) != 1 || m[0].Start != sec {
 		t.Fatalf("audio %+v music %+v", a, m)
 	}
-	c.Move(g.X(6*sec), laneMid(0)) // a sound does not go on the Video lane: it stays on its own
+	c.Move(g.X(6*sec), laneMid(1)) // a sound does not go on the Video lane: it stays on its own
 	if a, m := clips(c, "audio-1"), clips(c, "music-1"); len(a) != 1 || len(m) != 0 || a[0].Start != sec {
 		t.Fatalf("audio %+v music %+v", a, m)
 	}
-	c.Move(g.X(5*sec), laneMid(2))
+	c.Move(g.X(5*sec), laneMid(3))
 	c.Release()
 	if m := clips(c, "music-1"); len(m) != 1 || m[0].ID != "c4" || m[0].Start != 0 {
 		t.Fatalf("music %+v", m)
@@ -614,20 +614,20 @@ func TestPressScrubsAndCancelDiscards(t *testing.T) {
 		t.Fatal("moved after release")
 	}
 	c.Select("c2")
-	c.Press(g.X(18*sec), laneMid(0)) // the lane, beside the clips
+	c.Press(g.X(18*sec), laneMid(1)) // the lane, beside the clips
 	if c.Selected() != "" || c.Playhead() != 18*sec {
 		t.Fatal("press on an empty lane")
 	}
 	c.Release()
-	c.Press(10, laneMid(0)) // the header column does nothing
+	c.Press(10, laneMid(1)) // the header column does nothing
 	if c.Playhead() != 18*sec || c.Dragging() {
 		t.Fatal("press on the header")
 	}
 	c.Release()
 
 	// a drag the window takes away is discarded
-	c.Press(g.X(12*sec), laneMid(0))
-	c.Move(g.X(17*sec), laneMid(0))
+	c.Press(g.X(12*sec), laneMid(1))
+	c.Move(g.X(17*sec), laneMid(1))
 	c.CancelPointer()
 	if c.Dragging() || clips(c, "video-1")[1].Start != 10*sec {
 		t.Fatal("cancel kept the drag")
@@ -637,8 +637,8 @@ func TestPressScrubsAndCancelDiscards(t *testing.T) {
 		t.Fatal("release after cancel committed it")
 	}
 	// so is one that a new press interrupts
-	c.Press(g.X(12*sec), laneMid(0))
-	c.Move(g.X(17*sec), laneMid(0))
+	c.Press(g.X(12*sec), laneMid(1))
+	c.Move(g.X(17*sec), laneMid(1))
 	c.Press(g.X(3*sec), 5)
 	c.Release()
 	if clips(c, "video-1")[1].Start != 10*sec {
@@ -653,12 +653,12 @@ func TestAddToTimelineFallsBackToTheEnd(t *testing.T) {
 	if v := clips(c, "video-1"); len(v) != 3 || v[2].Start != 15*sec || c.Selected() != v[2].ID {
 		t.Fatalf("%+v", v)
 	}
-	if c.Status() != "No room at the playhead: added at the end of the Video track." {
+	if c.Status() != "No room at the playhead: added at the end of V1." {
 		t.Fatal(c.Status())
 	}
 	// music is reachable: the same sound goes on the Music track
 	c.AddToTimeline("a3", timeline.TrackMusic)
-	if m := clips(c, "music-1"); len(m) != 1 || m[0].Start != sec || c.Status() != "Added to the Music track at the playhead." {
+	if m := clips(c, "music-1"); len(m) != 1 || m[0].Start != sec || c.Status() != "Added to Music at the playhead." {
 		t.Fatalf("%+v %q", m, c.Status())
 	}
 	c.AddToTimeline("a3", timeline.TrackVideo)
@@ -670,7 +670,7 @@ func TestAddToTimelineFallsBackToTheEnd(t *testing.T) {
 		t.Fatal(c.Status())
 	}
 	c.AddToTimeline("a1", "nonsense")
-	if c.Status() != "This project has no nonsense track." {
+	if !strings.HasPrefix(c.Status(), "That did not work") {
 		t.Fatal(c.Status())
 	}
 }
@@ -806,7 +806,7 @@ func TestSaveLoadAndDirty(t *testing.T) {
 	if c.Dirty() {
 		t.Fatal("a new project is dirty")
 	}
-	c.ImportAssets([]Media{clipMP4, songMP3, picPNG})
+	c.ImportAssets([]Media{clipMP4, talkMP3, picPNG})
 	if !c.Dirty() {
 		t.Fatal("an edited project is clean")
 	}
@@ -837,7 +837,7 @@ func TestSaveLoadAndDirty(t *testing.T) {
 
 	// opening a project: nothing of the editing state survives
 	c.TogglePlay()
-	c.Press(c.Geometry().X(sec), laneMid(0))
+	c.Press(c.Geometry().X(sec), laneMid(1))
 	c.ScrollBy(100)
 	if err := c.LoadProject(saved); err != nil {
 		t.Fatal(err)
@@ -848,11 +848,11 @@ func TestSaveLoadAndDirty(t *testing.T) {
 	if h.resets != 1 || len(h.bound) != 0 || c.Bound("a1") {
 		t.Fatal("the host kept the old media")
 	}
-	want := `Opened "Untitled". Its 3 media file(s) are not in the project file: add them again (Open media) to relink them.`
+	want := "Opened “Untitled”. Its 3 media file(s) are not in the project file: add them again (Open media) to relink them."
 	if c.Status() != want {
 		t.Fatal(c.Status())
 	}
-	if got := c.State().Missing; !reflect.DeepEqual(got, []string{"clip.mp4", "song.mp3", "pic.png"}) {
+	if got := c.State().Missing; !reflect.DeepEqual(got, []string{"clip.mp4", "talk.mp3", "pic.png"}) {
 		t.Fatalf("missing %v", got)
 	}
 
@@ -873,7 +873,7 @@ func TestSaveLoadAndDirty(t *testing.T) {
 		t.Fatal(err)
 	}
 	empty, _ := project.Save(timeline.New(""))
-	if err := c.LoadProject(empty); err != nil || c.Status() != `Opened "Untitled".` {
+	if err := c.LoadProject(empty); err != nil || c.Status() != "Opened “Untitled”." {
 		t.Fatalf("%v %q", err, c.Status())
 	}
 }
@@ -888,7 +888,7 @@ func TestRelinkAfterLoad(t *testing.T) {
 		t.Fatal("setup")
 	}
 	c.Export()
-	if h.exports != 0 || c.Status() != "Cannot export: 3 media file(s) are missing (clip.mp4, song.mp3, pic.png). Add them again (Open media) to relink them." {
+	if h.exports != 0 || c.Status() != "Cannot export: 3 media file(s) are missing (clip.mp4, talk.mp3, pic.png). Add them again (Open media) to relink them." {
 		t.Fatal(c.Status())
 	}
 	if _, err := c.ExportBegin(); err == nil || c.Exporting() {
@@ -898,7 +898,7 @@ func TestRelinkAfterLoad(t *testing.T) {
 	// the same files again, under the host's new keys, and one new file
 	again := func(m Media, key string) Media { m.Key = key; return m }
 	extra := Media{Key: "n4", Name: "extra.mp4", Kind: timeline.AssetVideo, Duration: 2 * sec, Hash: "s1:dd"}
-	got := c.ImportAssets([]Media{again(songMP3, "n2"), extra, again(clipMP4, "n1")})
+	got := c.ImportAssets([]Media{again(talkMP3, "n2"), extra, again(clipMP4, "n1")})
 	want := []Imported{{Key: "n2", ID: "a3"}, {Key: "n4", ID: "a7"}, {Key: "n1", ID: "a1"}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("%+v", got)
@@ -1011,7 +1011,7 @@ func TestExportLocksTheProject(t *testing.T) {
 	h.fail = nil
 
 	c.TogglePlay()
-	c.Press(c.Geometry().X(12*sec), laneMid(0))
+	c.Press(c.Geometry().X(12*sec), laneMid(1))
 	s, err := c.ExportBegin()
 	if err != nil {
 		t.Fatal(err)
@@ -1039,7 +1039,7 @@ func TestExportLocksTheProject(t *testing.T) {
 		"mute":    func() { c.SetMute("audio-1", true) },
 		"text":    func() { c.AddText("x", 0, 0) },
 		"update":  func() { c.SetText("x") },
-		"fades":   func() { c.SetTextFades(0, 0) },
+		"fades":   func() { c.SetFades(0, 0) },
 		"size":    func() { c.SetTextSize(2) },
 		"place":   func() { c.SetTextPosition(2) },
 		"colour":  func() { c.SetTextColor(2) },
@@ -1052,8 +1052,8 @@ func TestExportLocksTheProject(t *testing.T) {
 		"open":    c.OpenMedia,
 		"project": c.OpenProject,
 		"drag": func() {
-			c.Press(c.Geometry().X(12*sec), laneMid(0))
-			c.Move(c.Geometry().X(14*sec), laneMid(0))
+			c.Press(c.Geometry().X(12*sec), laneMid(1))
+			c.Move(c.Geometry().X(14*sec), laneMid(1))
 			c.Release()
 			c.say(locked) // a press only selects: it has nothing to say
 		},
@@ -1225,7 +1225,7 @@ func TestChangesAreTargeted(t *testing.T) {
 	check("say", ChangedStatus, false, func() { c.Say("hello") })
 	check("zoom", ChangedView, false, func() { c.Zoom(2) })
 	check("scroll", ChangedView, false, func() { c.ScrollBy(10) })
-	check("mute", ChangedProject, true, func() { c.SetMute("audio-1", true) })
+	check("mute", ChangedProject|ChangedStatus, true, func() { c.SetMute("audio-1", true) })
 	check("play", ChangedTransport, true, c.TogglePlay)
 	check("pause", ChangedTransport, true, c.Pause)
 	check("failed undo", ChangedStatus, false, func() {
@@ -1235,7 +1235,7 @@ func TestChangesAreTargeted(t *testing.T) {
 		got = nil
 		c.Redo()
 	})
-	check("press on a clip", ChangedSelection, false, func() { c.Press(c.Geometry().X(12*sec)-c.Geometry().Width(c.Geometry().Scroll), laneMid(0)) })
+	check("press on a clip", ChangedSelection, false, func() { c.Press(c.Geometry().X(12*sec)-c.Geometry().Width(c.Geometry().Scroll), laneMid(1)) })
 	check("release without moving", ChangedProject, true, c.Release)
 	if c.Status() != "Nothing to redo." || h.statuses[len(h.statuses)-1] != "Nothing to redo." {
 		t.Fatalf("status %q, host %q", c.Status(), h.statuses[len(h.statuses)-1])
@@ -1319,15 +1319,18 @@ func TestGeometry(t *testing.T) {
 		want Hit
 	}{
 		{"ruler", g.X(3 * sec), 5, Hit{Kind: HitRuler, T: 3 * sec, Lane: -1}},
-		{"header", 10, laneMid(0), Hit{Lane: -1}},
+		{"header", 10, laneMid(1), Hit{Kind: HitHeader, Track: "video-1", Lane: 1}},
+		{"mute mark", HeaderW - 4, laneMid(2), Hit{Kind: HitMute, Track: "audio-1", Lane: 2}},
+		{"a text track has no sound to mute", HeaderW - 4, laneMid(0), Hit{Kind: HitHeader, Track: "text-1"}},
+		{"the corner above the headers", 10, 5, Hit{Lane: -1}},
 		{"above", g.X(sec), -3, Hit{T: sec, Lane: -1}},
-		{"between lanes", g.X(sec), LaneY(1) - 2, Hit{T: sec, Lane: -1}},
-		{"body", g.X(5 * sec), laneMid(0), Hit{Kind: HitClip, Clip: "c2", Track: "video-1", T: 5 * sec}},
-		{"head", g.X(0) + 3, laneMid(0), Hit{Kind: HitHead, Clip: "c2", Track: "video-1", T: 50 * ms}},
-		{"tail", g.X(15*sec) - 3, laneMid(0), Hit{Kind: HitTail, Clip: "c6", Track: "video-1", T: 15*sec - 50*ms}},
-		{"empty lane", g.X(17 * sec), laneMid(0), Hit{Kind: HitLane, Track: "video-1", T: 17 * sec}},
-		{"audio", g.X(17 * sec), laneMid(1), Hit{Kind: HitClip, Clip: "c4", Track: "audio-1", Lane: 1, T: 17 * sec}},
-		{"text lane", g.X(sec), laneMid(3), Hit{Kind: HitLane, Track: "text-1", Lane: 3, T: sec}},
+		{"between lanes", g.X(sec), LaneY(2) - 2, Hit{T: sec, Lane: -1}},
+		{"body", g.X(5 * sec), laneMid(1), Hit{Kind: HitClip, Clip: "c2", Track: "video-1", Lane: 1, T: 5 * sec}},
+		{"head", g.X(0) + 3, laneMid(1), Hit{Kind: HitHead, Clip: "c2", Track: "video-1", Lane: 1, T: 50 * ms}},
+		{"tail", g.X(15*sec) - 3, laneMid(1), Hit{Kind: HitTail, Clip: "c6", Track: "video-1", Lane: 1, T: 15*sec - 50*ms}},
+		{"empty lane", g.X(17 * sec), laneMid(1), Hit{Kind: HitLane, Track: "video-1", Lane: 1, T: 17 * sec}},
+		{"audio", g.X(17 * sec), laneMid(2), Hit{Kind: HitClip, Clip: "c4", Track: "audio-1", Lane: 2, T: 17 * sec}},
+		{"text lane", g.X(sec), laneMid(0), Hit{Kind: HitLane, Track: "text-1", T: sec}},
 	} {
 		if got := g.Hit(p, tc.x, tc.y); got != tc.want {
 			t.Errorf("%s: %+v, want %+v", tc.name, got, tc.want)
@@ -1336,35 +1339,37 @@ func TestGeometry(t *testing.T) {
 	// a clip too narrow for handles moves as a whole
 	far := Geometry{PxPerSec: MinZoom}
 	short, _, _ := timeline.New("s").AddText("text-1", 0, sec, timeline.Overlay{Text: "t"})
-	if got := far.Hit(short, far.X(0)+1, laneMid(3)); got.Kind != HitClip {
+	if got := far.Hit(short, far.X(0)+1, laneMid(0)); got.Kind != HitClip {
 		t.Fatalf("%+v", got)
 	}
 	// of two overlapping texts the later one is on top
 	two, _, _ := short.AddText("text-1", sec/2, sec, timeline.Overlay{Text: "u"})
 	wide := Geometry{PxPerSec: 200}
-	if got := wide.Hit(two, wide.X(750*ms), laneMid(3)); got.Clip != two.Tracks[3].Clips[1].ID {
+	if got := wide.Hit(two, wide.X(750*ms), laneMid(0)); got.Clip != two.Tracks[0].Clips[1].ID {
 		t.Fatalf("%+v", got)
 	}
 }
 
 func TestFriendlyAndSentence(t *testing.T) {
-	for _, err := range []error{timeline.ErrOverlap, timeline.ErrWrongTrack, timeline.ErrTooMany, timeline.ErrOutOfRange, timeline.ErrNotFound, errors.New("x")} {
-		if s := friendly(fmt.Errorf("wrapped: %w", err)); s == "" || !strings.HasSuffix(s, ".") {
+	c, _, _ := fresh(t)
+	for _, err := range []error{timeline.ErrOverlap, timeline.ErrWrongTrack, timeline.ErrTooMany, timeline.ErrOutOfRange, timeline.ErrNotFound, timeline.ErrLastTrack, errors.New("x")} {
+		if s := c.friendly(fmt.Errorf("wrapped: %w", err)); s == "" || !strings.HasSuffix(s, ".") {
 			t.Errorf("%v: %q", err, s)
 		}
 	}
 	for in, want := range map[string]string{"": "That did not work.", "disk full": "Disk full.", "Already fine.": "Already fine.", "it failed (code 3)": "It failed (code 3)", "éa": "éa."} {
-		if got := sentence(errors.New(in)); got != want {
+		if got := c.sentence(errors.New(in)); got != want {
 			t.Errorf("%q: %q", in, got)
 		}
 	}
-	if whyNot(timeline.ErrTooMany) != "the project is full" {
+	if c.whyNot(timeline.ErrTooMany) != "the project is full" {
 		t.Fatal("whyNot")
 	}
 }
 
 // The host is told which commands would do something, when that changes
 // and only then. It starts with none, which is what an empty editor has.
+// What is done on the timeline, cutting and deleting, the state tells.
 func TestToolbarSaysWhatCanBeDone(t *testing.T) {
 	c, h, _ := fresh(t)
 	c.Seek(sec)
@@ -1374,33 +1379,34 @@ func TestToolbarSaysWhatCanBeDone(t *testing.T) {
 	if len(h.toolbars) != 0 || c.Toolbar() != (Toolbar{}) {
 		t.Fatalf("an empty editor told its host %+v", h.toolbars)
 	}
-	now := func(want Toolbar, what string) {
+	now := func(want Toolbar, split, del bool, what string) {
 		t.Helper()
 		if len(h.toolbars) == 0 || h.toolbars[len(h.toolbars)-1] != want || c.Toolbar() != want {
 			t.Fatalf("%s: the host was told %+v, the editor says %+v, want %+v", what, h.toolbars, c.Toolbar(), want)
 		}
-		if s := c.State(); s.CanUndo != c.CanUndo() || s.CanRedo != c.CanRedo() || s.CanSplit != want.CanSplit || s.CanDelete != want.CanDelete {
+		if s := c.State(); s.CanUndo != c.CanUndo() || s.CanRedo != c.CanRedo() || s.CanSplit != split || s.CanDelete != del ||
+			c.CanSplit() != split || c.CanDelete() != del {
 			t.Fatalf("%s: the state says %+v", what, s)
 		}
 	}
-	c.ImportAssets([]Media{clipMP4, songMP3, picPNG})
-	now(Toolbar{CanUndo: true, CanDelete: true}, "an import, which selects its last clip")
+	c.ImportAssets([]Media{clipMP4, talkMP3, picPNG})
+	now(Toolbar{CanUndo: true}, false, true, "an import, which selects its last clip")
 	c.Seek(3 * sec)
-	now(Toolbar{CanUndo: true, CanSplit: true, CanDelete: true}, "the playhead inside a clip")
+	now(Toolbar{CanUndo: true}, true, true, "the playhead inside a clip")
 	told := len(h.toolbars)
 	c.Seek(4 * sec)
 	c.Zoom(2)
 	c.Say("nothing new")
 	c.SetVolume("audio-1", 0.5)
+	c.Select("")
 	if len(h.toolbars) != told {
 		t.Fatalf("told again with nothing new: %+v", h.toolbars[told:])
 	}
-	c.Select("")
-	now(Toolbar{CanUndo: true, CanSplit: true}, "nothing selected")
+	now(Toolbar{CanUndo: true}, true, false, "nothing selected")
 	// Too near the end of a clip for both parts to last: Split says so, and
-	// the toolbar does not offer it.
+	// is not on offer.
 	c.Seek(timeline.MinClip / 2)
-	now(Toolbar{CanUndo: true}, "the playhead at the very start of the clips")
+	now(Toolbar{CanUndo: true}, false, false, "the playhead at the very start of the clips")
 	c.SplitAtPlayhead()
 	if !strings.HasPrefix(c.Status(), "Too close to the clip's edge") {
 		t.Fatal(c.Status())
@@ -1409,21 +1415,21 @@ func TestToolbarSaysWhatCanBeDone(t *testing.T) {
 	c.Seek(3 * sec)
 	c.Undo()
 	c.Undo()
-	now(Toolbar{CanRedo: true}, "everything undone")
+	now(Toolbar{CanRedo: true}, false, false, "everything undone")
 	c.Redo()
 	c.Redo()
 	c.Select("c2")
-	now(Toolbar{CanUndo: true, CanDelete: true}, "redone: the playhead went to the start of the film that came back")
+	now(Toolbar{CanUndo: true}, false, true, "redone: the playhead went to the start of the film that came back")
 	c.Seek(3 * sec)
-	now(Toolbar{CanUndo: true, CanSplit: true, CanDelete: true}, "inside the selected clip")
+	now(Toolbar{CanUndo: true}, true, true, "inside the selected clip")
 	// While an export runs nothing can be done, and the buttons say so.
 	s, err := c.ExportBegin()
 	if err != nil {
 		t.Fatal(err)
 	}
-	now(Toolbar{}, "exporting")
+	now(Toolbar{}, false, false, "exporting")
 	c.ExportEnd(s.ID())
-	now(Toolbar{CanUndo: true, CanSplit: true, CanDelete: true}, "the export ended")
+	now(Toolbar{CanUndo: true}, true, true, "the export ended")
 	for i := 1; i < len(h.toolbars); i++ {
 		if h.toolbars[i] == h.toolbars[i-1] {
 			t.Fatalf("told the same twice in a row: %+v", h.toolbars)
@@ -1527,7 +1533,7 @@ func TestFitShowsTheWholeFilm(t *testing.T) {
 	// view; the zoom is never raised for them, and later clips leave it.
 	long, _, _ := fresh(t)
 	long.SetViewport(view)
-	long.ImportAssets([]Media{songMP3})
+	long.ImportAssets([]Media{talkMP3})
 	if g := long.Geometry(); g.PxPerSec != 30 {
 		t.Fatalf("a long first clip: %+v", g)
 	}
@@ -1537,7 +1543,7 @@ func TestFitShowsTheWholeFilm(t *testing.T) {
 	if g := short.Geometry(); g.PxPerSec != DefaultZoom {
 		t.Fatalf("a short first clip: %+v", g)
 	}
-	short.ImportAssets([]Media{songMP3})
+	short.ImportAssets([]Media{talkMP3})
 	if g := short.Geometry(); g.PxPerSec != DefaultZoom {
 		t.Fatalf("a later clip changed the zoom: %+v", g)
 	}
@@ -1645,19 +1651,19 @@ func TestSnapGuide(t *testing.T) {
 		t.Fatal("a drag before a press")
 	}
 	c.Seek(17 * sec)
-	c.Press(g.X(12*sec), laneMid(0)) // the image, 10 s to 15 s
+	c.Press(g.X(12*sec), laneMid(1)) // the image, 10 s to 15 s
 	guide(0, false, "pressed, not moved")
 	if kind, ok := c.Drag(); !ok || kind != HitClip {
 		t.Fatalf("drag %v, %v", kind, ok)
 	}
-	c.Move(g.X(14*sec)-3, laneMid(0)) // its end comes 3 units short of the playhead
+	c.Move(g.X(14*sec)-3, laneMid(1)) // its end comes 3 units short of the playhead
 	guide(17*sec, true, "the end at the playhead")
 	if got := clips(c, "video-1")[1].End(); got != 17*sec {
 		t.Fatalf("snapped to %s", got)
 	}
-	c.Move(g.X(13*sec), laneMid(0))
+	c.Move(g.X(13*sec), laneMid(1))
 	guide(0, false, "moved away")
-	c.Move(g.X(14*sec)+2, laneMid(0))
+	c.Move(g.X(14*sec)+2, laneMid(1))
 	guide(17*sec, true, "and back")
 	c.Release()
 	guide(0, false, "released")
@@ -1666,17 +1672,17 @@ func TestSnapGuide(t *testing.T) {
 	// Where it would snap to there is no room: no guide is shown, the clip
 	// stays where it last fitted, and the user is told why.
 	c.Say("")
-	c.Press(g.X(12*sec), laneMid(0))
-	c.Move(g.X(7*sec)+2, laneMid(0)) // its end 2 units from the end of the video before it
+	c.Press(g.X(12*sec), laneMid(1))
+	c.Move(g.X(7*sec)+2, laneMid(1)) // its end 2 units from the end of the video before it
 	guide(0, false, "snapped into another clip")
 	c.Release()
 	if got := clips(c, "video-1")[1].Start; got != 10*sec || c.Status() != "No room for the clip there: it stays where it last fitted." {
 		t.Fatalf("the image is at %s: %q", got, c.Status())
 	}
 	c.Say("")
-	c.Press(g.X(12*sec), laneMid(0))
-	c.Move(g.X(7*sec), laneMid(0))
-	c.Move(g.X(13*sec), laneMid(0)) // back to where there is room
+	c.Press(g.X(12*sec), laneMid(1))
+	c.Move(g.X(7*sec), laneMid(1))
+	c.Move(g.X(13*sec), laneMid(1)) // back to where there is room
 	c.Release()
 	if got := clips(c, "video-1")[1].Start; got != 11*sec || c.Status() != "" {
 		t.Fatalf("the image is at %s: %q", got, c.Status())
@@ -1685,11 +1691,11 @@ func TestSnapGuide(t *testing.T) {
 
 	// An edge that is trimmed snaps too: the head of the image to the playhead.
 	c.Seek(12 * sec)
-	c.Press(g.X(10*sec)+2, laneMid(0))
+	c.Press(g.X(10*sec)+2, laneMid(1))
 	if kind, _ := c.Drag(); kind != HitHead {
 		t.Fatalf("drag %v", kind)
 	}
-	c.Move(g.X(12*sec)+6, laneMid(0))
+	c.Move(g.X(12*sec)+6, laneMid(1))
 	guide(12*sec, true, "the head at the playhead")
 	c.Release()
 	if cl := clips(c, "video-1")[1]; cl.Start != 12*sec || cl.End() != 15*sec {
@@ -1704,26 +1710,26 @@ func TestTrimStopsAtItsLimit(t *testing.T) {
 	g := c.Geometry()
 	video := func() timeline.Clip { return clips(c, "video-1")[0] }
 	// The tail of the video back to 4 s, then far beyond its source in one move.
-	c.Press(g.X(10*sec)-2, laneMid(0))
-	c.Move(g.X(4*sec)-2, laneMid(0))
-	c.Move(g.X(40*sec), laneMid(0))
+	c.Press(g.X(10*sec)-2, laneMid(1))
+	c.Move(g.X(4*sec)-2, laneMid(1))
+	c.Move(g.X(40*sec), laneMid(1))
 	if v := video(); v.Duration != 10*sec {
 		t.Fatalf("the tail stopped at %s of a 10 s source", v.Duration)
 	}
 	// Short of nothing: the clip keeps its least length.
-	c.Move(g.X(-30*sec), laneMid(0))
+	c.Move(g.X(-30*sec), laneMid(1))
 	if v := video(); v.Duration != timeline.MinClip {
 		t.Fatalf("the tail stopped at %s", v.Duration)
 	}
-	c.Move(g.X(6*sec)-2, laneMid(0))
+	c.Move(g.X(6*sec)-2, laneMid(1))
 	c.Release()
 	if v := video(); v.Duration != 6*sec || c.Status() == "No room for the clip there: it stays where it last fitted." {
 		t.Fatalf("%+v %q", v, c.Status())
 	}
 	// The head of the image stops at the end of the video before it (6 s is
 	// free now, but an image has no neighbour nearer than that).
-	c.Press(g.X(10*sec)+2, laneMid(0))
-	c.Move(g.X(0), laneMid(0))
+	c.Press(g.X(10*sec)+2, laneMid(1))
+	c.Move(g.X(0), laneMid(1))
 	if im := clips(c, "video-1")[1]; im.Start != 6*sec || im.End() != 15*sec {
 		t.Fatalf("the head of the image: %+v", im)
 	}
@@ -1732,8 +1738,8 @@ func TestTrimStopsAtItsLimit(t *testing.T) {
 	// At its limit, an edge does not claim to have snapped to what lies
 	// beyond: the playhead is 3 units after the end of the video's source.
 	c.Seek(10*sec + 50*ms)
-	c.Press(g.X(6*sec)-2, laneMid(0))
-	c.Move(g.X(10*sec)+1, laneMid(0))
+	c.Press(g.X(6*sec)-2, laneMid(1))
+	c.Move(g.X(10*sec)+1, laneMid(1))
 	if _, ok := c.SnapGuide(); ok || video().Duration != 10*sec {
 		t.Fatalf("%+v", video())
 	}
@@ -1741,8 +1747,8 @@ func TestTrimStopsAtItsLimit(t *testing.T) {
 	// Text stops at the start of the film.
 	c.Seek(2 * sec)
 	c.AddText("x", 0, 0)
-	c.Press(g.X(2*sec)+2, laneMid(3))
-	c.Move(g.X(-9*sec), laneMid(3))
+	c.Press(g.X(2*sec)+2, laneMid(0))
+	c.Move(g.X(-9*sec), laneMid(0))
 	c.Release()
 	if tx := clips(c, "text-1")[0]; tx.Start != 0 || tx.End() != 5*sec {
 		t.Fatalf("the head of the text: %+v", tx)
@@ -1752,15 +1758,15 @@ func TestTrimStopsAtItsLimit(t *testing.T) {
 func TestEscape(t *testing.T) {
 	c, _, _ := loaded(t)
 	g := c.Geometry()
-	c.Press(g.X(12*sec), laneMid(0))
-	c.Move(g.X(14*sec), laneMid(0))
+	c.Press(g.X(12*sec), laneMid(1))
+	c.Move(g.X(14*sec), laneMid(1))
 	undo := c.CanRedo()
 	c.Escape()
 	if c.Dragging() || clips(c, "video-1")[1].Start != 10*sec || c.Selected() != "c6" {
 		t.Fatalf("escape of a drag: %+v, %q selected", clips(c, "video-1"), c.Selected())
 	}
 	// The pointer is still down: what it does until it is let go is nothing.
-	c.Move(g.X(16*sec), laneMid(0))
+	c.Move(g.X(16*sec), laneMid(1))
 	c.Release()
 	if clips(c, "video-1")[1].Start != 10*sec || c.CanRedo() != undo {
 		t.Fatal("a dropped drag still moved the clip")
@@ -1831,7 +1837,7 @@ func TestRemoveAsset(t *testing.T) {
 	}
 	c.DeleteSelected()
 	c.RemoveAsset("a3")
-	if c.Status() != "Removed song.mp3. Undo brings it back." {
+	if c.Status() != "Removed talk.mp3. Undo brings it back." {
 		t.Fatal(c.Status())
 	}
 	before := c.Project()

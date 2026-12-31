@@ -12,11 +12,13 @@ import (
 // has to report comes later, as its own event.
 type Host interface {
 	// Present shows a picture in the preview and, while it plays, makes its
-	// sound heard.
+	// sound heard. A picture that is being scrubbed is shown in silence.
 	Present(Picture)
 	// PlacePreview says where in the window the preview is, in window units.
 	PlacePreview(x, y, w, h float32)
 	// Bind says that the media the host holds under key is that of an asset.
+	// A host that can read the file tells what it finds in it, later, with
+	// Controller.SetWaveform and Controller.SetThumb.
 	Bind(assetID, key string)
 	// Reset drops every binding and the media behind it: another project
 	// was opened, whose assets know nothing of these files.
@@ -48,18 +50,22 @@ type Picture struct {
 	Height  int            `json:"height"`
 	Frame   timeline.Frame `json:"frame"`
 	Playing bool           `json:"playing"`
+	// Scrubbing says that the playhead is being dragged along the film:
+	// the frames follow it, and nothing sounds until it is let go, when a
+	// film that was playing plays on from there.
+	Scrubbing bool `json:"scrubbing"`
 	// Empty says that the film has no clip yet: there is nothing to show,
 	// and the view says what to do about it in the preview's place.
 	Empty bool `json:"empty"`
 }
 
 // Toolbar is which commands would do something now: what a host shows as
-// available on the buttons it has for them.
+// available on the buttons it has for them. Cutting and deleting are not
+// among them: they are done on the timeline, where the editor draws their
+// buttons itself.
 type Toolbar struct {
-	CanUndo   bool `json:"canUndo"`
-	CanRedo   bool `json:"canRedo"`
-	CanSplit  bool `json:"canSplit"`
-	CanDelete bool `json:"canDelete"`
+	CanUndo bool `json:"canUndo"`
+	CanRedo bool `json:"canRedo"`
 }
 
 // Media is a file the host holds and offers to the project.
@@ -73,6 +79,9 @@ type Media struct {
 	Height   int                `json:"height"`
 	Size     int64              `json:"size"`
 	Hash     string             `json:"hash"`
+	// Channels is how many channels the sound of a sound file has, 0 when
+	// the host did not find out: it helps to tell music from a voice.
+	Channels int `json:"channels,omitzero"`
 }
 
 // Imported is what became of one offered file: the asset it is now, or why

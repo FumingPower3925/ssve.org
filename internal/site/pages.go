@@ -8,16 +8,29 @@ import (
 	g "maragu.dev/gomponents"
 	. "maragu.dev/gomponents/html"
 
+	"github.com/FumingPower3925/ssve.org/internal/i18n"
 	"github.com/FumingPower3925/ssve.org/internal/palette"
 )
 
 const (
 	siteName = "SSVE – Super Simple Video Editor"
 
-	landingDesc  = "A free video editor that runs entirely in your browser. Cut, trim, add text and music, and export MP4 on your own device. Nothing is uploaded."
-	editorDesc   = "The SSVE editor: a four-track timeline with text overlays and MP4 export, running on your own device. Your media is never uploaded."
+	landingDesc  = "A free video editor that runs entirely in your browser. Cut, trim, layer and mix on a multi-track timeline, and export MP4 on your own device. Nothing is uploaded."
+	editorDesc   = "The SSVE editor: a multi-track timeline with waveforms, fades, text overlays and MP4 export, running on your own device. Your media is never uploaded."
 	notFoundDesc = "This page does not exist. SSVE is a free video editor that runs in your browser."
 )
+
+// The pages are written in English, and say what they say in the language
+// of the visitor: lang.js finds every element marked data-t and takes its
+// English words as the name of what to say in their place (internal/i18n:
+// Page). said marks an element, whose only child is then its words; saidIn
+// marks attributes of one, by their names.
+func said() g.Node { return g.Attr("data-t") }
+
+func saidIn(attrs ...string) g.Node { return Data("ta", strings.Join(attrs, " ")) }
+
+// words are an element's words, marked to be said in the visitor's language.
+func words(s string) g.Node { return g.Group{said(), g.Text(s)} }
 
 // shortcut is one line of the lists of shortcuts: what is pressed, or done
 // with the mouse, and what that does.
@@ -41,11 +54,14 @@ var shortcuts = []struct {
 		{keys: "Home End", does: "Go to the start or the end"},
 	}},
 	{"Editing", []shortcut{
+		{keys: "V", does: "Take the selection tool"},
+		{keys: "C", does: "Take the blade: a click cuts a clip right there"},
 		{keys: "S", does: "Split the clip at the playhead"},
+		{keys: "N", does: "Turn snapping on or off"},
 		{keys: "Delete or Backspace", does: "Delete the selected clip"},
 		{keys: "Ctrl/⌘ Z", does: "Undo"},
 		{keys: "Ctrl/⌘ Shift Z or Ctrl Y", does: "Redo"},
-		{keys: "Esc", does: "Cancel a drag, or deselect"},
+		{keys: "Esc", does: "Cancel a drag, put the blade down, or deselect"},
 	}},
 	{"Timeline", []shortcut{
 		{keys: "+ −", does: "Zoom in or out"},
@@ -55,7 +71,9 @@ var shortcuts = []struct {
 		{mouse: "Drag a clip", does: "Move it; it snaps to the playhead and to other clips"},
 		{mouse: "Drag a clip up or down", does: "Move it to another track of its kind"},
 		{mouse: "Drag an end of a clip", does: "Trim it"},
-		{mouse: "Click the ruler", does: "Move the playhead"},
+		{mouse: "Drag a top corner of a clip", does: "Fade it in or out"},
+		{mouse: "Right-click a clip or a track", does: "Open its menu: split, detach audio, mute, duplicate, add or delete tracks"},
+		{mouse: "Click or drag the ruler", does: "Move the playhead"},
 	}},
 	{"Project", []shortcut{
 		{keys: "Ctrl/⌘ S", does: "Save the project"},
@@ -63,6 +81,10 @@ var shortcuts = []struct {
 		{keys: "F6", does: "Move between toolbar and editor"},
 	}},
 }
+
+// namedKeys are the keys that have a name, which a keyboard writes in its
+// own language: their caps are said in the visitor's.
+var namedKeys = map[string]bool{"Space": true, "Shift": true, "Home": true, "End": true, "Delete": true, "Backspace": true, "Esc": true, "Ctrl": true, "Ctrl/⌘": true}
 
 // tool is a button of the editor's bar that runs a command of the editor
 // (internal/editor: Command). What a button shows is its name.
@@ -76,12 +98,12 @@ type tool struct {
 
 // The buttons of the bar, in the groups a thin line parts. Play is a button
 // too, for who cannot see the one under the preview: it shows when the
-// keyboard reaches it.
+// keyboard reaches it. Cutting and deleting are not here: they are done on
+// the timeline, where the editor draws their buttons itself.
 var (
 	toolsMedia   = []tool{{cmd: "open", label: "Open media", hint: "Add video, pictures or sound"}, {cmd: "text", label: "Add text", hint: "Add a text at the playhead"}}
 	toolPlay     = tool{cmd: "play", label: "Play", hint: "Play or pause (Space)"}
 	toolsHistory = []tool{{cmd: "undo", label: "Undo", hint: "Undo (Ctrl/⌘ Z)", idle: true}, {cmd: "redo", label: "Redo", hint: "Redo (Ctrl/⌘ Shift Z)", idle: true}}
-	toolsClip    = []tool{{cmd: "split", label: "Split", hint: "Split the clip at the playhead (S)", idle: true}, {cmd: "delete", label: "Delete", hint: "Delete the selected clip (Delete)", idle: true}}
 	toolsProject = []tool{{cmd: "save", label: "Save project", hint: "Save the project as a file (Ctrl/⌘ S)"}, {cmd: "load", label: "Load project", hint: "Open a project file"}}
 	toolExport   = tool{cmd: "export", label: "Export MP4", hint: "Make the film"}
 )
@@ -111,6 +133,9 @@ type page struct {
 	path        string // from the origin; "" for a page with no address of its own
 	css         string
 	listed      bool // whether search engines may list it
+	// named is a page whose title is the name of the site, which is the
+	// same in every language. Any other title is said in the visitor's.
+	named bool
 }
 
 func render(n g.Node) ([]byte, error) {
@@ -129,8 +154,8 @@ func head(p page, r refs) g.Node {
 	nodes := []g.Node{
 		Meta(Charset("utf-8")),
 		Meta(Name("viewport"), Content("width=device-width, initial-scale=1")),
-		TitleEl(g.Text(p.title)),
-		Meta(Name("description"), Content(p.desc)),
+		TitleEl(g.If(!p.named, said()), g.Text(p.title)),
+		Meta(Name("description"), Content(p.desc), saidIn("content")),
 		g.If(!p.listed, Meta(Name("robots"), Content("noindex"))),
 		// The browser's own bars take the colour of the page behind them.
 		Meta(Name("theme-color"), Content(palette.Light.Background), g.Attr("media", "(prefers-color-scheme: light)")),
@@ -153,7 +178,7 @@ func head(p page, r refs) g.Node {
 			property("og:image:type", "image/png"),
 			property("og:image:width", "1200"),
 			property("og:image:height", "630"),
-			property("og:image:alt", "SSVE, the Super Simple Video Editor: a timeline with video, audio, music and text tracks"),
+			property("og:image:alt", "SSVE, the Super Simple Video Editor: a timeline with text, video, audio and music tracks"),
 			Meta(Name("twitter:card"), Content("summary_large_image")),
 			Meta(Name("twitter:title"), Content(p.title)),
 			Meta(Name("twitter:description"), Content(p.desc)),
@@ -162,8 +187,10 @@ func head(p page, r refs) g.Node {
 	}
 	nodes = append(nodes,
 		StyleEl(g.Raw(p.css)),
-		// The look the visitor chose is set before the page is painted: this
-		// script is small, and waited for.
+		// The language and the look the visitor chose are set before the
+		// page is painted: these scripts are small, and waited for. The
+		// look asks the language for the name it shows, so it comes second.
+		Script(Src(r.lang)),
 		Script(Src(r.theme)),
 	)
 	return Head(nodes...)
@@ -177,21 +204,19 @@ func brand() g.Node {
 // themeButton changes the look of the site: as the system has it, light,
 // or dark (theme.js). What it shows after its mark is the look chosen.
 func themeButton() g.Node {
-	return Button(ID("btn-theme"), Type("button"), Title("Change the look: as the system, light or dark"),
-		g.Raw(themeArt), Span(Class("vh"), g.Text("Theme: ")), Span(ID("theme-name"), g.Text("Auto")))
+	return Button(ID("btn-theme"), Type("button"), Title("Change the look: as the system, light or dark"), saidIn("title"),
+		g.Raw(themeArt), Span(Class("vh"), words("Theme:")), g.Text(" "), Span(ID("theme-name"), g.Text("Auto")))
 }
 
-// license is the notice the pages end with: the site is AGPL software, so
-// whoever uses it is told where its source is.
-func license() g.Node {
-	return g.Group{
-		g.Text("SSVE is free software under the "),
-		A(Href(Repo+"/blob/main/LICENSE"), g.Text("AGPL-3.0")),
-		g.Text(" license: "),
-		A(Href(Repo), g.Text("source code")),
-		g.Text(" · "),
-		A(Href("/licenses.txt"), g.Text("third-party licenses")),
+// languagePicker chooses the language of the site (lang.js): each is
+// offered by its own name, which reads the same whatever language the page
+// is in.
+func languagePicker() g.Node {
+	options := make(g.Group, 0, len(i18n.Langs()))
+	for _, l := range i18n.Langs() {
+		options = append(options, Option(Value(string(l)), Lang(string(l)), g.If(l == i18n.EN, Selected()), g.Text(l.Name())))
 	}
+	return Label(Class("pick"), Span(Class("vh"), words("Language")), Select(ID("lang"), AutoComplete("off"), options))
 }
 
 func noScript() g.Node {
@@ -206,109 +231,162 @@ func pressed(s shortcut) g.Node {
 			out = append(out, g.Text(" "))
 		}
 		if k == "or" {
-			out = append(out, g.Text("or"))
+			out = append(out, Span(words("or")))
 			continue
 		}
-		out = append(out, Kbd(g.Text(k)))
+		out = append(out, Kbd(g.If(namedKeys[k], said()), g.Text(k)))
 	}
 	if s.keys != "" && s.mouse != "" {
 		out = append(out, g.Text(" + "))
 	}
-	return append(out, g.Text(s.mouse))
+	if s.mouse != "" {
+		if s.keys == "" {
+			return words(s.mouse) // the row's head is these words and nothing else
+		}
+		out = append(out, Span(words(s.mouse)))
+	}
+	return out
 }
 
-// shortcutLists is every group of shortcuts as a table under its name. On
-// the landing page each is a card.
-func shortcutLists(card bool) g.Node {
+// shortcutLists is every group of shortcuts as a table under its name.
+func shortcutLists() g.Node {
 	lists := make(g.Group, 0, len(shortcuts))
 	for _, group := range shortcuts {
 		rows := make(g.Group, 0, len(group.list))
 		for _, s := range group.list {
-			rows = append(rows, Tr(Th(Scope("row"), pressed(s)), Td(g.Text(s.does))))
+			rows = append(rows, Tr(Th(Scope("row"), pressed(s)), Td(words(s.does))))
 		}
-		lists = append(lists, Section(g.If(card, Class("card")), H3(g.Text(group.name)), Table(TBody(rows))))
+		lists = append(lists, Section(H3(words(group.name)), Table(TBody(rows))))
 	}
 	return Div(Class("keys"), lists)
 }
 
-// feature is one card of what the editor does.
-func feature(dot, title, text string) g.Node {
-	return Li(Class("card"), H3(Span(Class("dot "+dot)), g.Text(title)), P(g.Text(text)))
+// fact is one entry of the line of facts under the top of the landing
+// page: what is told, and what it is.
+func fact(name, value string) g.Node {
+	return Li(Span(words(name)), g.Text(" "), B(words(value)))
+}
+
+// feature is one row of what the editor does: its number, its name in a
+// word, what it is in a line, and the detail.
+func feature(n int, name, title, text string) g.Node {
+	return Li(
+		Span(Class("n"), g.Text(fmt.Sprintf("%02d", n))),
+		Span(Class("k"), words(name)),
+		H3(words(title)),
+		P(words(text)),
+	)
+}
+
+// principle is one of the things the site does not do.
+func principle(title, text string) g.Node {
+	return Li(H3(words(title)), P(words(text)))
 }
 
 // landingPage is / : what SSVE is, and the way into the editor.
 func landingPage(r refs) ([]byte, error) {
-	p := page{title: siteName, desc: landingDesc, path: "/", css: landingCSS, listed: true}
-	checks := make(g.Group, 0, 4)
-	for _, c := range []string{"No upload", "No account", "No analytics", "No third-party requests"} {
-		checks = append(checks, Li(g.Raw(checkArt), g.Text(c)))
-	}
+	p := page{title: siteName, desc: landingDesc, path: "/", css: landingCSS, listed: true, named: true}
 	return render(Doctype(HTML(Lang("en"),
 		head(p, r),
 		Body(
-			A(Href("#main"), Class("sr"), g.Text("Skip to content")),
+			A(Href("#main"), Class("sr"), words("Skip to content")),
 			noScript(),
-			Header(Class("wrap top"),
-				brand(),
-				Nav(Aria("label", "Site"),
-					A(Class("link"), Href("#features"), g.Text("Features")),
-					A(Class("link"), Href("#shortcuts"), g.Text("Shortcuts")),
-					A(Class("link"), Href(Repo), g.Text("Source")),
-					themeButton(),
-					A(Class("btn"), Href("/editor/"), g.Text("Open editor")),
+			Header(Class("head"),
+				Div(Class("wrap top"),
+					brand(),
+					Nav(Aria("label", "Site"), saidIn("aria-label"),
+						A(Class("link"), Href("#features"), words("Features")),
+						A(Class("link"), Href("#shortcuts"), words("Shortcuts")),
+						A(Class("link"), Href(Repo), words("Source")),
+						languagePicker(),
+						themeButton(),
+						A(Class("btn"), Href("/editor/"), words("Open editor")),
+					),
+				),
+				// The facts of the matter, as the slate of a take has them.
+				Div(Class("band"),
+					Ul(Class("wrap slate"),
+						fact("Runs", "In your browser"),
+						fact("Tracks", "Text · Video · Audio · Music"),
+						fact("Export", "MP4 · H.264"),
+						fact("Uploaded", "0 bytes"),
+						Li(Class("tc"), Aria("hidden", "true"), g.Text("TC 01:00:00:00")),
+					),
 				),
 			),
 			Main(ID("main"), Class("wrap"),
 				Div(Class("hero"),
 					Div(
-						P(Class("eyebrow"), g.Text("Free · private · no account")),
-						H1(g.Text("Super Simple Video Editor")),
-						P(Class("lead"), g.Text("Cut, trim, add text and background music, then export an MP4. It all happens on your device.")),
+						P(Class("kicker"), g.Text("Super Simple Video Editor")),
+						H1(words("A cutting room in your browser.")),
+						P(Class("lead"), words("Lay clips on a multi-track timeline, cut them with a blade, fade picture and sound, and export an MP4. Every frame is decoded, mixed and encoded on your device.")),
 						P(Class("cta"),
-							A(Class("btn primary big"), Href("/editor/"), g.Text("Open editor")),
+							A(Class("btn primary big"), Href("/editor/"), words("Open editor")),
 							Span(ID("engine"), Role("status")),
 						),
 						Label(ID("drop"), For("files"),
 							Span(Class("tile"), g.Raw(dropArt)),
 							Span(
-								Strong(g.Text("Drop video, audio or image files here")),
-								Small(g.Text("or browse for them. They open in the editor and never leave this device.")),
+								Strong(words("Drop video, audio or image files here")),
+								Small(words("or browse for them. They open in the editor and never leave this device.")),
 							),
 							Input(ID("files"), Type("file"), Multiple(), Accept("video/*,audio/*,image/*")),
 						),
 						P(ID("handoff"), Role("status")),
 					),
-					Figure(Class("art"), g.Raw(editorArt())),
-				),
-				Section(Class("card private"), Aria("labelledby", "private"),
-					Div(
-						H2(ID("private"), g.Text("Private by design")),
-						P(g.Text("Your videos never leave this device. The editor and the video encoder run locally in your browser, and projects are saved as files you keep.")),
+					Figure(Class("art"),
+						g.Raw(editorArt()),
+						FigCaption(B(words("Fig. 1")), g.Text(" "), Span(words("The editor: media, preview, a rail of tools, and as many tracks as the film needs."))),
 					),
-					Ul(Class("checks"), checks),
 				),
 				Section(ID("features"), Aria("labelledby", "features-title"),
-					H2(ID("features-title"), g.Text("What you can do")),
-					P(Class("sub"), g.Text("Everything a short film needs, and nothing to learn first.")),
-					Ul(Class("grid"),
-						feature("d1", "A four-track timeline", "Video, Audio, Music and Text: a track for each part of a film, with photos beside the video clips."),
-						feature("d2", "Trim, split and snap", "Drag a clip to move it, or one of its ends to trim it. A guide shows where it snaps, and undo takes back any step."),
-						feature("d3", "Clean titles", "Titles in three sizes, three positions and five colors, with a readable backdrop and soft fades."),
-						feature("d4", "Sound in balance", "Set the volume of the clips, the voice and the music one by one, or mute any of them."),
-						feature("d5", "MP4 in four formats", "1080p, 720p, vertical or square, in two qualities. WebCodecs H.264 + AAC/Opus, encoded on your device."),
-						feature("d6", "Projects are files", "Save a project as a small JSON file. Open it later, add the same media files, and they are linked again."),
+					P(Class("over"), words("The table")),
+					H2(ID("features-title"), words("Everything a film needs, and nothing to learn first.")),
+					Ol(Class("rows"),
+						feature(1, "Timeline", "As many tracks as the film needs",
+							"Video, Audio, Music and Text. Stack video tracks to lay one picture over another, add audio tracks for voices and effects, and keep the music on its own."),
+						feature(2, "Cut", "A blade, a selection tool, a snap",
+							"Take the blade and click: the clip is cut exactly there. Drag a clip to move it, or one of its ends to trim it. Edges snap to the playhead and to other clips, and undo takes back any step."),
+						feature(3, "Sound", "Waveforms and fades you can see",
+							"Every clip shows the waveform of its sound. Drag a top corner to fade it in or out, detach the sound of a video to edit it on its own, and balance the tracks in the mixer."),
+						feature(4, "Titles", "Clean text over the picture",
+							"Titles in three sizes, three positions and five colors, with a readable backdrop and soft fades."),
+						feature(5, "Export", "MP4 in four formats",
+							"1080p, 720p, vertical or square, in two qualities. WebCodecs H.264 + AAC/Opus, encoded on your device."),
+						feature(6, "Projects", "A project is a small file",
+							"Save a project as a JSON file and keep it. Open it later, add the same media files, and they are linked again."),
+					),
+				),
+				Section(Aria("labelledby", "principles-title"),
+					P(Class("over"), words("Principles")),
+					H2(ID("principles-title"), words("Your videos never leave this device.")),
+					P(Class("sub"), words("The editor and the video encoder run locally in your browser, and projects are saved as files you keep.")),
+					Ul(Class("creed"),
+						principle("No upload", "Your media is read where it lies. There is no server to send it to."),
+						principle("No account", "Nothing to sign up for, nothing to sign in to."),
+						principle("No analytics", "No trackers, no cookies, no telemetry."),
+						principle("No third-party requests", "Every file of this site comes from this site."),
 					),
 				),
 				Section(ID("shortcuts"), Aria("labelledby", "shortcuts-title"),
-					H2(ID("shortcuts-title"), g.Text("Keyboard shortcuts")),
-					P(Class("sub"), g.Text("Each of them is also a button, a drag or a click.")),
-					shortcutLists(true),
+					P(Class("over"), words("Reference")),
+					H2(ID("shortcuts-title"), words("Keyboard shortcuts")),
+					P(Class("sub"), words("Each of them is also a button, a drag or a click.")),
+					shortcutLists(),
 				),
 			),
 			Footer(Class("wrap"),
 				Div(Class("foot"),
-					P(g.Text("Exporting needs a browser with WebCodecs (a recent Chrome, Edge, Safari or Firefox). Editing works wherever WebAssembly and WebGL 2 do, on a screen at least 760 pixels wide.")),
-					P(license()),
+					P(words("Exporting needs a browser with WebCodecs (a recent Chrome, Edge, Safari or Firefox). Editing works wherever WebAssembly and WebGL 2 do, on a screen at least 760 pixels wide.")),
+					P(Class("lic"),
+						Span(words("Free software")),
+						g.Text(" · "),
+						A(Href(Repo+"/blob/main/LICENSE"), g.Text("AGPL-3.0")),
+						g.Text(" · "),
+						A(Href(Repo), words("Source code")),
+						g.Text(" · "),
+						A(Href("/licenses.txt"), words("Third-party licenses")),
+					),
 				),
 			),
 			Script(Src(r.landing), Data("wasm", r.wasm), Defer()),
@@ -321,7 +399,7 @@ func landingPage(r refs) ([]byte, error) {
 func barButton(t tool, more ...g.Node) g.Node {
 	nodes := []g.Node{Type("button")}
 	nodes = append(nodes, more...)
-	nodes = append(nodes, Title(t.hint), g.If(t.idle, Aria("disabled", "true")), Data("cmd", t.cmd), g.Text(t.label))
+	nodes = append(nodes, Title(t.hint), saidIn("title"), g.If(t.idle, Aria("disabled", "true")), Data("cmd", t.cmd), g.Text(t.label))
 	return Button(nodes...)
 }
 
@@ -343,34 +421,35 @@ func editorPage(r refs) ([]byte, error) {
 	buttons := func(tools []tool) g.Group {
 		out := make(g.Group, 0, len(tools))
 		for _, t := range tools {
-			out = append(out, barButton(t))
+			out = append(out, barButton(t, said()))
 		}
 		return out
 	}
 	// The bar has two halves: what makes the film, at its start, and what
 	// keeps and shows it, at its end. A window too narrow for both in one
-	// row has them in two.
+	// row has them in two. The button that plays says what it does now,
+	// which the script writes (bridge.js: playLabel).
 	making := Div(Class("grp"),
 		H1(brand()), sep(),
 		buttons(toolsMedia), barButton(toolPlay, ID("btn-play"), Class("sr")), sep(),
-		buttons(toolsHistory), sep(),
-		buttons(toolsClip),
+		buttons(toolsHistory),
 	)
 	keeping := Div(Class("grp grp-end"),
 		buttons(toolsProject), sep(),
-		Button(ID("btn-shortcuts"), Type("button"), Title("Keyboard shortcuts (?)"), g.Text("Shortcuts")),
+		Button(ID("btn-shortcuts"), Type("button"), Title("Keyboard shortcuts (?)"), saidIn("title"), words("Shortcuts")),
+		languagePicker(),
 		themeButton(), sep(),
-		barButton(toolExport, Class("primary")),
+		barButton(toolExport, Class("primary"), said()),
 	)
 
 	sizes := make(g.Group, 0, len(formats))
 	for _, f := range formats {
 		sizes = append(sizes, choice("export-format", fmt.Sprintf("%dx%d", f.width, f.height), "", false,
-			I(Class("ar "+f.shape)), B(g.Text(f.name)), Small(g.Text(fmt.Sprintf("%d × %d", f.width, f.height)))))
+			I(Class("ar "+f.shape)), B(words(f.name)), Small(g.Text(fmt.Sprintf("%d × %d", f.width, f.height)))))
 	}
 	grades := make(g.Group, 0, len(qualities))
 	for i, q := range qualities {
-		grades = append(grades, choice("export-quality", q.value, "plain", i == 0, B(g.Text(q.name)), Small(g.Text(q.hint))))
+		grades = append(grades, choice("export-quality", q.value, "plain", i == 0, B(words(q.name)), Small(words(q.hint))))
 	}
 
 	return render(Doctype(HTML(Lang("en"),
@@ -378,61 +457,61 @@ func editorPage(r refs) ([]byte, error) {
 		Body(
 			noScript(),
 			Header(ID("bar"), making, keeping),
-			P(ID("narrow"), Class("notice"), g.Text("The editor is made for a screen at least 760 pixels wide. On this one its panels overlap: turn the device sideways, or use a larger screen.")),
-			Div(ID("mygo"), Role("application"), Aria("label", "Video editor"),
-				Div(ID("loading"), g.Text("Loading the editor…")),
+			P(ID("narrow"), Class("notice"), words("The editor is made for a screen at least 760 pixels wide. On this one its panels overlap: turn the device sideways, or use a larger screen.")),
+			Div(ID("mygo"), Role("application"), Aria("label", "Video editor"), saidIn("aria-label"),
+				Div(ID("loading"), words("Loading the editor…")),
 			),
 			Canvas(ID("preview"), Aria("hidden", "true")),
 			Footer(ID("foot"),
 				Div(ID("status"), Role("status"), Aria("live", "polite")),
-				Nav(Aria("label", "About"),
+				Nav(Aria("label", "About"), saidIn("aria-label"),
 					A(Href(Repo+"/blob/main/LICENSE"), g.Text("AGPL-3.0")),
 					g.Text(" · "),
-					A(Href(Repo), g.Text("Source code")),
+					A(Href(Repo), words("Source code")),
 					g.Text(" · "),
-					A(Href("/licenses.txt"), g.Text("Third-party licenses")),
+					A(Href("/licenses.txt"), words("Third-party licenses")),
 				),
 			),
-			Input(ID("file-input"), Type("file"), Multiple(), Accept("video/*,audio/*,image/*"), g.Attr("hidden"), Aria("label", "Media files")),
-			Input(ID("project-input"), Type("file"), Accept(".json,.ssve,application/json"), g.Attr("hidden"), Aria("label", "Project file")),
+			Input(ID("file-input"), Type("file"), Multiple(), Accept("video/*,audio/*,image/*"), g.Attr("hidden"), Aria("label", "Media files"), saidIn("aria-label")),
+			Input(ID("project-input"), Type("file"), Accept(".json,.ssve,application/json"), g.Attr("hidden"), Aria("label", "Project file"), saidIn("aria-label")),
 			Dialog(ID("shortcuts"), Aria("labelledby", "shortcuts-title"),
-				H2(ID("shortcuts-title"), g.Text("Keyboard shortcuts")),
-				shortcutLists(false),
+				H2(ID("shortcuts-title"), words("Keyboard shortcuts")),
+				shortcutLists(),
 				P(Class("end"),
-					Span(Class("muted"), g.Text("Press "), Kbd(g.Text("?")), g.Text(" in the editor to see these again.")),
-					Button(ID("btn-shortcuts-close"), Type("button"), g.Text("Close")),
+					Span(Class("muted"), words("Press ? in the editor to see these again.")),
+					Button(ID("btn-shortcuts-close"), Type("button"), words("Close")),
 				),
 			),
 			// The export is one dialog in two steps: what film to make, then
 			// the making of it.
 			Dialog(ID("export-dialog"), Aria("labelledby", "export-title"),
-				H2(ID("export-title"), g.Text("Export MP4")),
+				H2(ID("export-title"), words("Export MP4")),
 				Div(ID("export-options"),
-					FieldSet(Class("opts"), Legend(g.Text("Format")), sizes),
-					FieldSet(Class("opts"), Legend(g.Text("Quality")), grades),
+					FieldSet(Class("opts"), Legend(words("Format")), sizes),
+					FieldSet(Class("opts"), Legend(words("Quality")), grades),
 					P(ID("export-summary"), Class("muted num")),
 					P(ID("export-plan"), Class("muted")),
 					P(Class("end"),
-						Button(ID("export-close"), Type("button"), g.Text("Close")),
-						Button(ID("export-start"), Type("button"), Class("primary"), AutoFocus(), g.Text("Export MP4")),
+						Button(ID("export-close"), Type("button"), words("Close")),
+						Button(ID("export-start"), Type("button"), Class("primary"), AutoFocus(), words("Export MP4")),
 					),
 				),
 				Div(ID("export-run"), TabIndex("-1"), g.Attr("hidden"),
-					P(Class("line"), Span(ID("export-step"), g.Text("Getting ready…")), Span(ID("export-percent"), Class("num"))),
+					P(Class("line"), Span(ID("export-step")), Span(ID("export-percent"), Class("num"))),
 					Progress(ID("export-progress"), Max("1"), Aria("labelledby", "export-title")),
 					Dl(Class("facts"),
-						Dt(g.Text("Elapsed")), Dd(ID("export-elapsed"), g.Text("0:00")),
-						Dt(g.Text("Remaining")), Dd(ID("export-eta"), g.Text("–")),
-						Dt(g.Text("Codec")), Dd(ID("export-codec"), g.Text("–")),
+						Dt(words("Elapsed")), Dd(ID("export-elapsed"), g.Text("0:00")),
+						Dt(words("Remaining")), Dd(ID("export-eta"), g.Text("–")),
+						Dt(words("Codec")), Dd(ID("export-codec"), g.Text("–")),
 					),
-					P(Class("muted"), g.Text("Keep this tab in front: a browser slows down the work of a tab in the background.")),
-					P(Class("end"), Button(ID("export-cancel"), Type("button"), g.Text("Cancel"))),
+					P(Class("muted"), words("Keep this tab in front: a browser slows down the work of a tab in the background.")),
+					P(Class("end"), Button(ID("export-cancel"), Type("button"), words("Cancel"))),
 				),
 			),
 			Div(ID("fatal"), Role("alert"), g.Attr("hidden"),
 				Div(
 					P(ID("fatal-text")),
-					P(Button(ID("fatal-reload"), Type("button"), Class("primary"), g.Text("Reload the page"))),
+					P(Button(ID("fatal-reload"), Type("button"), Class("primary"), words("Reload the page"))),
 				),
 			),
 			Script(Src(r.wasmExec), Defer()),
@@ -452,12 +531,12 @@ func notFoundPage(r refs) ([]byte, error) {
 				Div(Class("lost"),
 					brand(),
 					g.Raw(lostArt()),
-					P(Class("code"), g.Text("Error 404")),
-					H1(g.Text("Page not found")),
-					P(g.Text("There is nothing at this address. The editor is one step away.")),
+					P(Class("code"), words("Error 404")),
+					H1(words("Page not found")),
+					P(words("There is no clip at this address. The editor is one step away.")),
 					P(Class("cta"),
-						A(Class("btn primary"), Href("/editor/"), g.Text("Open editor")),
-						A(Class("btn"), Href("/"), g.Text("Go to the start page")),
+						A(Class("btn primary"), Href("/editor/"), words("Open editor")),
+						A(Class("btn"), Href("/"), words("Go to the start page")),
 					),
 				),
 			),

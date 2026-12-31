@@ -8,21 +8,36 @@ import (
 	"image/color"
 	"image/png"
 	"math"
+
+	"github.com/FumingPower3925/ssve.org/internal/palette"
 )
 
 // The pictures of the site are drawn here, so that building it needs no
 // image file and no tool: the icon at the sizes a browser asks for, and the
-// card shown where a link to the site is shared.
+// card shown where a link to the site is shared. Their colours are those of
+// internal/palette, in its dark look.
+
+// tone is a colour of the palette as a picture paints it.
+func tone(hex string) color.NRGBA {
+	r, g, b, err := palette.RGB(hex)
+	if err != nil {
+		return color.NRGBA{} // see-through, which the tests of the pictures do not let pass
+	}
+	return color.NRGBA{r, g, b, 0xff}
+}
 
 var (
-	blue  = color.NRGBA{0x25, 0x63, 0xeb, 0xff}
-	white = color.NRGBA{0xff, 0xff, 0xff, 0xff}
-	night = color.NRGBA{0x0f, 0x12, 0x18, 0xff}
-	slate = color.NRGBA{0x18, 0x1d, 0x27, 0xff}
-	mist  = color.NRGBA{0x9a, 0xa4, 0xb2, 0xff}
-	snow  = color.NRGBA{0xe8, 0xeb, 0xf0, 0xff}
-	// The colors of the four tracks, as the editor draws them.
-	lanes = []color.NRGBA{{0x25, 0x63, 0xeb, 0xff}, {0x15, 0x80, 0x3d, 0xff}, {0x7c, 0x3a, 0xed, 0xff}, {0xb4, 0x53, 0x09, 0xff}}
+	tile  = tone(palette.MarkTile)
+	ink   = tone(palette.MarkInk)
+	night = tone(palette.Dark.Background)
+	panel = tone(palette.Dark.Surface)
+	hair  = tone(palette.Dark.Border)
+	mist  = tone(palette.Dark.TextMuted)
+	snow  = tone(palette.Dark.Text)
+	flame = tone(palette.PlayheadDark)
+	// The colours of the four kinds of track, from the top one down, as the
+	// editor draws them.
+	lanes = []color.NRGBA{tone(palette.ClipText), tone(palette.ClipVideo), tone(palette.ClipAudio), tone(palette.ClipMusic)}
 )
 
 // shape is a figure: the box it lies in, and whether a point is inside it.
@@ -44,13 +59,27 @@ func roundRect(x0, y0, x1, y1, r float64) shape {
 	}}
 }
 
-// triangle is the figure between three points.
-func triangle(ax, ay, bx, by, cx, cy float64) shape {
-	side := func(px, py, qx, qy, x, y float64) float64 { return (qx-px)*(y-py) - (qy-py)*(x-px) }
-	return shape{min(ax, bx, cx), min(ay, by, cy), max(ax, bx, cx), max(ay, by, cy), func(x, y float64) bool {
-		d1, d2, d3 := side(ax, ay, bx, by, x, y), side(bx, by, cx, cy, x, y), side(cx, cy, ax, ay, x, y)
-		return (d1 >= 0 && d2 >= 0 && d3 >= 0) || (d1 <= 0 && d2 <= 0 && d3 <= 0)
-	}}
+// quad is the figure between four points that go around it one way, none of
+// its corners turned inwards.
+func quad(p [4][2]float64) shape {
+	s := shape{p[0][0], p[0][1], p[0][0], p[0][1], nil}
+	for _, q := range p[1:] {
+		s.x0, s.y0, s.x1, s.y1 = min(s.x0, q[0]), min(s.y0, q[1]), max(s.x1, q[0]), max(s.y1, q[1])
+	}
+	s.in = func(x, y float64) bool {
+		left, right := false, false
+		for i, a := range p {
+			b := p[(i+1)%len(p)]
+			switch d := (b[0]-a[0])*(y-a[1]) - (b[1]-a[1])*(x-a[0]); {
+			case d > 0:
+				left = true
+			case d < 0:
+				right = true
+			}
+		}
+		return !left || !right // on one side of every edge: inside
+	}
+	return s
 }
 
 // fill paints a figure over img in color c, smoothing its edge: each pixel
@@ -87,13 +116,26 @@ func over(img *image.NRGBA, x, y int, c color.NRGBA, a float64) {
 	img.SetNRGBA(x, y, color.NRGBA{mix(c.R, d.R), mix(c.G, d.G), mix(c.B, d.B), uint8(oa*255 + 0.5)})
 }
 
-// mark draws the site's mark, a play triangle on a blue tile, into the
-// square of side size at (x0, y0). The tile's corners are rounded by the
-// fraction round of its side: none for the icon a phone rounds itself.
+// markRound is how far the corners of the mark's tile are rounded, as a
+// fraction of its side.
+const markRound = 6.0 / 32
+
+// mark draws the site's mark, a strip of film cut in two at a slant on an
+// amber tile, into the square of side size at (x0, y0). The tile's corners
+// are rounded by the fraction round of its side: none for the icon a phone
+// rounds itself.
 func mark(img *image.NRGBA, x0, y0, size, round float64) {
 	u := size / 32 // the mark is designed on a grid of 32, as assets/icon.svg
-	fill(img, roundRect(x0, y0, x0+size, y0+size, round*size), blue)
-	fill(img, triangle(x0+12*u, y0+9*u, x0+24*u, y0+16*u, x0+12*u, y0+23*u), white)
+	fill(img, roundRect(x0, y0, x0+size, y0+size, round*size), tile)
+	for _, half := range [][4][2]float64{
+		{{6, 10}, {15.5, 10}, {12.5, 22}, {6, 22}},
+		{{19.5, 10}, {26, 10}, {26, 22}, {16.5, 22}},
+	} {
+		for i := range half {
+			half[i] = [2]float64{x0 + half[i][0]*u, y0 + half[i][1]*u}
+		}
+		fill(img, quad(half), ink)
+	}
 }
 
 func encode(img image.Image) ([]byte, error) {
@@ -120,7 +162,7 @@ var icoSizes = []int{16, 32, 48}
 func favicon() ([]byte, error) {
 	var images [][]byte
 	for _, size := range icoSizes {
-		b, err := iconPNG(size, 7.0/32)
+		b, err := iconPNG(size, markRound)
 		if err != nil {
 			return nil, err
 		}
@@ -198,23 +240,23 @@ const (
 )
 
 // card is og.png: the mark, the name, what the site is, and a timeline with
-// its four tracks.
+// the four kinds of track.
 func card() ([]byte, error) {
 	img := image.NewNRGBA(image.Rect(0, 0, cardW, cardH))
 	for i := range img.Pix {
 		img.Pix[i] = []uint8{night.R, night.G, night.B, 0xff}[i%4]
 	}
-	mark(img, 90, 110, 200, 7.0/32)
+	mark(img, 90, 104, 176, markRound)
 	for _, line := range []struct {
 		y, dot int
 		c      color.NRGBA
 		text   string
 	}{
-		{118, 16, white, "SSVE"},
-		{252, 5, snow, "SUPER SIMPLE VIDEO EDITOR"},
-		{310, 3, mist, "EDIT IN YOUR BROWSER. NOTHING IS UPLOADED."},
+		{104, 16, snow, "SSVE"},
+		{236, 5, snow, "SUPER SIMPLE VIDEO EDITOR"},
+		{290, 3, mist, "A CUTTING ROOM IN YOUR BROWSER. NO UPLOADS."},
 	} {
-		end, err := write(img, 340, line.y, line.dot, line.c, line.text)
+		end, err := write(img, 310, line.y, line.dot, line.c, line.text)
 		if err != nil {
 			return nil, err
 		}
@@ -222,18 +264,23 @@ func card() ([]byte, error) {
 			return nil, fmt.Errorf("site: %q does not fit the card", line.text)
 		}
 	}
-	// A timeline: a panel, and on each of the four tracks its clips, as
-	// [start, end) in sixtieths of the panel's width.
-	const left, top, width, lane, gap = 90.0, 392.0, 1020.0, 30.0, 12.0
-	fill(img, roundRect(left-24, top-24, left+width+24, top+4*lane+3*gap+24, 18), slate)
-	clips := [][][2]float64{{{0, 22}, {23, 41}, {42, 60}}, {{0, 22}, {30, 52}}, {{4, 58}}, {{8, 20}, {44, 56}}}
+	// A timeline: a panel with a hairline around it and, on each of the
+	// four tracks, its clips as [start, end) in sixtieths of its width.
+	const left, top, width, lane, gap, pad = 114.0, 394.0, 972.0, 30.0, 10.0, 24.0
+	bottom := top + 4*lane + 3*gap
+	fill(img, roundRect(left-pad-1, top-pad-1, left+width+pad+1, bottom+pad+1, 9), hair)
+	fill(img, roundRect(left-pad, top-pad, left+width+pad, bottom+pad, 8), panel)
+	clips := [][][2]float64{{{8, 20}, {44, 56}}, {{0, 22}, {23, 41}, {42, 60}}, {{0, 22}, {30, 52}}, {{4, 58}}}
 	for i, track := range clips {
 		y := top + float64(i)*(lane+gap)
 		for _, c := range track {
-			fill(img, roundRect(left+c[0]*width/60, y, left+c[1]*width/60, y+lane, 6), lanes[i])
+			fill(img, roundRect(left+c[0]*width/60, y, left+c[1]*width/60, y+lane, 4), lanes[i])
 		}
 	}
-	fill(img, roundRect(left+26*width/60-2, top-14, left+26*width/60+2, top+4*lane+3*gap+14, 2), white) // the playhead
+	at := left + 26*width/60 // the playhead, with its handle above the tracks
+	fill(img, roundRect(at-1.5, top-pad+6, at+1.5, bottom+pad-6, 0), flame)
+	fill(img, quad([4][2]float64{{at - 8, top - pad + 2}, {at + 8, top - pad + 2}, {at + 8, top - pad + 10}, {at, top - pad + 20}}), flame)
+	fill(img, quad([4][2]float64{{at - 8, top - pad + 2}, {at, top - pad + 2}, {at, top - pad + 20}, {at - 8, top - pad + 10}}), flame)
 	return encode(img)
 }
 

@@ -181,7 +181,9 @@ func (p Project) Validate() error {
 			}
 		}
 	}
-	for _, k := range TrackKinds() {
+	// A film has a picture and a place for its titles; its sound tracks may
+	// all have been removed.
+	for _, k := range []TrackKind{TrackVideo, TrackText} {
 		if !kinds[k] {
 			return fmt.Errorf("%w: no %s track", ErrInvalidValue, k)
 		}
@@ -201,10 +203,16 @@ func (p Project) checkClip(t Track, c Clip, assets map[string]Asset) error {
 		if c.Overlay == nil || c.AssetID != "" || c.In != 0 {
 			return fmt.Errorf("%w: a text clip has an overlay and no media", ErrInvalidValue)
 		}
+		if c.FadeIn != 0 || c.FadeOut != 0 || c.Muted {
+			return fmt.Errorf("%w: a text clip keeps its fades in its overlay, and has no sound to mute", ErrInvalidValue)
+		}
 		return validOverlay(*c.Overlay, c.Duration)
 	}
 	if c.Overlay != nil {
 		return fmt.Errorf("%w: an overlay on a %s track", ErrWrongTrack, t.Kind)
+	}
+	if c.FadeIn < 0 || c.FadeOut < 0 || c.FadeIn > c.Duration || c.FadeOut > c.Duration || c.FadeIn+c.FadeOut > c.Duration {
+		return fmt.Errorf("%w: fades longer than the clip", ErrInvalidValue)
 	}
 	a, ok := assets[c.AssetID]
 	if !ok {

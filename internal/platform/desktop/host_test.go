@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/FumingPower3925/ssve.org/internal/editor"
+	"github.com/FumingPower3925/ssve.org/internal/i18n"
 	"github.com/FumingPower3925/ssve.org/internal/project"
 	"github.com/FumingPower3925/ssve.org/internal/timeline"
 )
@@ -25,6 +26,7 @@ func open(t *testing.T) (*Host, *editor.Controller, *[]func()) {
 	var posted []func()
 	h := NewHost()
 	h.dir, h.post = t.TempDir(), func(fn func()) { posted = append(posted, fn) }
+	h.env = func(string) string { return "" } // whatever the machine of the test is set to
 	c := editor.NewController(h, clock{}, timeline.New("Desk"))
 	h.Attach(c)
 	h.Ready()
@@ -60,7 +62,7 @@ func TestSaveAndOpenAProject(t *testing.T) {
 		t.Fatalf("the host called the editor back inside its own call (%d posted)", len(*posted))
 	}
 	(*posted)[0]()
-	if c.Project().ClipCount() != 1 || c.Dirty() || c.Status() != `Opened "Desk".` {
+	if c.Project().ClipCount() != 1 || c.Dirty() || c.Status() != "Opened “Desk”." {
 		t.Fatalf("%d clips, %q", c.Project().ClipCount(), c.Status())
 	}
 }
@@ -130,5 +132,32 @@ func TestWhatADesktopCannotDo(t *testing.T) {
 	c.Help()
 	if h.Help() || !strings.HasPrefix(c.Status(), "Space plays.") {
 		t.Fatalf("help: %q", c.Status())
+	}
+}
+
+func TestLanguageOfTheSystem(t *testing.T) {
+	for _, tc := range []struct {
+		env  map[string]string
+		want i18n.Lang
+	}{
+		{nil, i18n.EN},
+		{map[string]string{"LANG": "es_ES.UTF-8"}, i18n.ES},
+		{map[string]string{"LANG": "pt_BR"}, i18n.PT},
+		{map[string]string{"LANG": "ja_JP.UTF-8"}, i18n.EN},
+		{map[string]string{"LANG": "de_DE.UTF-8", "LC_MESSAGES": "fr_FR.UTF-8"}, i18n.FR},
+		// what is set first decides, also when it is no language of the editor
+		{map[string]string{"LANG": "it_IT.UTF-8", "LC_ALL": "C"}, i18n.EN},
+	} {
+		if got := language(func(name string) string { return tc.env[name] }); got != tc.want {
+			t.Errorf("%v: %s, want %s", tc.env, got, tc.want)
+		}
+	}
+	// the editor starts in it, and says nothing about that
+	h := NewHost()
+	h.dir, h.env = t.TempDir(), func(name string) string { return map[string]string{"LANG": "it_IT.UTF-8"}[name] }
+	c := editor.NewController(h, clock{}, timeline.New("Desk"))
+	h.Attach(c)
+	if c.Language() != i18n.IT || c.Status() != "" {
+		t.Fatalf("%s %q", c.Language(), c.Status())
 	}
 }

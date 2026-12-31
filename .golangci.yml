@@ -80,6 +80,11 @@ linters:
         linters:
           - staticcheck
         text: "ST1005:"
+      # What SSVE says in Spanish, French, German, Portuguese and Italian
+      # is not misspelt English.
+      - path: internal/i18n/(es|fr|de|pt|it)\.go
+        linters:
+          - misspell
       # The redirect adds a slash to a folder found in the site; its
       # target is always a path of the same origin.
       - path: internal/site/serve\.go

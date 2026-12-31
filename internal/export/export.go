@@ -32,13 +32,16 @@ var (
 )
 
 // AudioClip is one stretch of sound in the film's mix: Duration of an
-// asset's sound from In, heard at Start, at Gain.
+// asset's sound from In, heard at Start, at Gain. It rises to that over
+// FadeIn and falls from it over FadeOut, along the curve of timeline.Ease.
 type AudioClip struct {
 	AssetID  string      `json:"assetId"`
 	Start    timeline.Us `json:"start"`
 	In       timeline.Us `json:"in"`
 	Duration timeline.Us `json:"duration"`
 	Gain     float64     `json:"gain"`
+	FadeIn   timeline.Us `json:"fadeIn"`
+	FadeOut  timeline.Us `json:"fadeOut"`
 }
 
 // Video is the encoded video as its encoder describes it.
@@ -132,7 +135,8 @@ func (s *Session) Compose(t timeline.Us) timeline.Frame {
 }
 
 // AudioPlan lists every stretch of sound in the film, in track order: the
-// clips of unmuted video, audio and music tracks that have sound.
+// clips of unmuted video, audio and music tracks that have sound and are
+// not muted themselves.
 func (s *Session) AudioPlan() []AudioClip {
 	p := s.comp.Project()
 	plan := []AudioClip{}
@@ -141,10 +145,10 @@ func (s *Session) AudioPlan() []AudioClip {
 			continue
 		}
 		for _, c := range t.Clips {
-			if a, ok := p.Asset(c.AssetID); !ok || a.Kind == timeline.AssetImage {
+			if a, ok := p.Asset(c.AssetID); !ok || a.Kind == timeline.AssetImage || c.Muted {
 				continue
 			}
-			plan = append(plan, AudioClip{AssetID: c.AssetID, Start: c.Start, In: c.In, Duration: c.Duration, Gain: t.Volume})
+			plan = append(plan, AudioClip{AssetID: c.AssetID, Start: c.Start, In: c.In, Duration: c.Duration, Gain: t.Volume, FadeIn: c.FadeIn, FadeOut: c.FadeOut})
 		}
 	}
 	return plan

@@ -21,7 +21,7 @@ func micros(sec float64) timeline.Us {
 // What the sliders reach, and the steps they move in: a fade in seconds, a
 // volume as a factor, where 1 is the sound as it was recorded.
 const (
-	maxFade    = 2
+	maxFade    = 5
 	fadeStep   = 0.1
 	maxVolume  = 2
 	volumeStep = 0.05
@@ -58,7 +58,8 @@ func (v *view) selectedClip() (timeline.Track, timeline.Clip) {
 func (v *view) inspector(place s.Attr) {
 	gui.ScrollView().Style(s.Of(panel, s.Padding(0), s.Width(s.Fill), place)).Children(func() {
 		gui.DynamicOn(v.subject, func(subject string) {
-			gui.Column().Style(s.Of(s.Width(s.Fill), s.Padding(12), s.Gap(8))).Children(func() {
+			v.nameW = v.nameColumn()
+			gui.Column().Style(s.Of(s.Width(s.Fill), s.Padding(panelPad), s.Gap(6))).Children(func() {
 				switch {
 				case subject == "":
 					v.inspectFilm()
@@ -72,34 +73,98 @@ func (v *view) inspector(place s.Attr) {
 	})
 }
 
+// The measures of the inspector's rows, in window units.
+const (
+	// The column the names of the rows stand in is as wide as the longest
+	// of them needs in the language spoken, between these two.
+	nameMin = 64
+	nameMax = 104
+	// segPad is the room either side of the word of a segment.
+	segPad = 2
+)
+
+// nameColumn is the width of the column of the names of the inspector's
+// rows: a name that is short in one language is long in another, and none
+// is to be cut.
+func (v *view) nameColumn() float32 {
+	w := float32(nameMin)
+	for _, name := range []string{v.t("Track"), v.t("Start"), v.t("Mute"), v.t("In"), v.t("Out"),
+		v.t("Size"), v.t("Position"), v.t("Color"), v.t("Backdrop")} {
+		w = max(w, v.wide(name, 12, s.Regular)+2)
+	}
+	return min(w, nameMax)
+}
+
+// wide is the width a word takes at a size and a weight, in whole units.
+func (v *view) wide(word string, size float32, weight s.Weight) float32 {
+	return float32(math.Ceil(float64(v.shaped(word, size, weight, 0, false).Width)))
+}
+
 // field is a row of the inspector: a name, and the control it names. The
 // rows are of one height at least, so that they follow each other evenly
 // whatever control each holds.
-func field(name string, control func()) {
+func (v *view) field(name string, control func()) {
 	gui.Row().Style(s.Of(rowStyle, s.Width(s.Fill), s.MinHeight(24))).Children(func() {
-		gui.Text(name).Style(s.Of(muted, s.Width(64), s.NoShrink(true)))
+		gui.Text(name).Style(s.Of(muted, s.Width(v.nameW), s.NoShrink(true), s.SingleLine(true))).TooltipTruncated()
 		control()
 	})
 }
 
 // fact is a row of the inspector that only says something.
-func fact(name string, value func() string) {
-	field(name, func() {
+func (v *view) fact(name string, value func() string) {
+	v.field(name, func() {
 		gui.Text(value).Style(s.Of(s.FontSize(12), s.Width(0), s.Grow(1), s.SingleLine(true)))
 	})
 }
 
+// needs is the width each word of a segmented control needs at a size, its
+// own when it is the one chosen, and so heavier, with the room around it,
+// and the width the control needs for them all.
+func (v *view) needs(size float32, labels []string) (each []float32, all float32) {
+	each = make([]float32, len(labels))
+	for i, l := range labels {
+		each[i] = v.wide(l, size, s.Semibold) + 2*segPad + 2
+		all += each[i]
+	}
+	// The control has an edge and a little room inside it, and a gap
+	// between two segments.
+	return each, all + 2*(1+2) + 2*float32(max(0, len(labels)-1))
+}
+
 // segmented is a segmented control as wide as the room it is given, with
-// little enough around the words of its segments that they fit whole in the
-// inspector, beside the name of their row. The segment chosen is darker
-// than the others in both looks, and its word heavier.
-func segmented(chosen *gui.Signal[int], labels ...string) *gui.ChoiceElement {
+// little enough around the words of its segments that they fit whole in a
+// panel. Where room has width for all the words the segments share it
+// equally, but for a word longer than its share, which has what it needs;
+// where it has not, each word is cut as much as the others. The segment
+// chosen is darker than the others in both looks, and its word heavier.
+func (v *view) segmented(chosen *gui.Signal[int], size, room float32, labels ...string) *gui.ChoiceElement {
 	ch := gui.Segmented(chosen, labels...).FillEqually()
-	ch.Style(s.FontSize(12))
+	ch.Style(s.FontSize(size))
+	each, all := v.needs(size, labels)
 	for i := range labels {
-		ch.Choice(i).Style(s.Padding(4, 2), s.Checked(s.Background(s.Palette.SurfacePressed), s.FontWeight(s.Semibold)))
+		share := s.MinWidth(each[i])
+		if all > room {
+			share = s.Grow(each[i])
+		}
+		ch.Choice(i).Style(s.Padding(4, segPad), share, s.Checked(s.Background(s.Palette.SurfacePressed), s.FontWeight(s.Semibold)))
 	}
 	return ch
+}
+
+// choice is a row of the inspector whose control is a segmented one. It
+// stands beside its name where the words of its segments fit there, and
+// under it, as wide as the panel, where they do not: in a narrow window,
+// or in a language of long words.
+func (v *view) choice(name, label string, chosen *gui.Signal[int], labels []string, change func()) {
+	_, all := v.needs(12, labels)
+	if room := v.sideIn - v.nameW - 8; all <= room {
+		v.field(name, func() {
+			v.segmented(chosen, 12, room, labels...).Label(label).Style(s.Of(s.Width(0), s.Grow(1))).OnChange(change)
+		})
+		return
+	}
+	gui.Text(name).Style(muted)
+	v.segmented(chosen, 12, v.sideIn, labels...).Label(label).OnChange(change)
 }
 
 // The measures of a slider, in window units.
@@ -136,11 +201,11 @@ func slider(value *gui.Signal[float64], lo, hi, step float64) gui.Element {
 // inspectFilm is the inspector with no clip selected: the size of the film.
 func (v *view) inspectFilm() {
 	c := v.c
-	gui.Text("Inspector").Style(heading)
+	gui.Text(caps(v.t("Inspector"))).Style(heading)
 	format := gui.NewSignal(c.Format())
 	gui.Watch(func() int { v.projectRev.Get(); return c.Format() }, func(i, _ int) { format.Set(i) })
-	gui.Text("Film size").Style(muted)
-	segmented(format, "1080p", "720p", "9:16", "1:1").Label("Film size").
+	gui.Text(v.t("Film size")).Style(muted)
+	v.segmented(format, 12, v.sideIn, "1080p", "720p", "9:16", "1:1").Label(v.t("Film size")).
 		OnChange(func() {
 			if all := editor.Formats(); format.Peek() >= 0 && format.Peek() < len(all) {
 				f := all[format.Peek()]
@@ -151,53 +216,105 @@ func (v *view) inspectFilm() {
 	gui.Text(func() string {
 		v.projectRev.Get()
 		p := c.Project()
-		name := "Custom size"
+		name := v.t("Custom size")
 		if i := c.Format(); i >= 0 {
-			name = editor.Formats()[i].Name
+			name = v.t(editor.Formats()[i].Name)
 		}
 		rate := fmt.Sprintf("%.4g", float64(p.FPSNum)/float64(max(p.FPSDen, 1)))
-		return fmt.Sprintf("%s · %d × %d · %s fps", name, p.Width, p.Height, rate)
-	}).Style(small)
-	gui.Box().Style(s.Of(s.Width(s.Fill), s.Height(1), s.Background(s.Palette.Border)))
-	gui.Text("Select a clip on the timeline to trim it, split it or change its text here.").Style(s.Of(muted, s.LineHeight(1.5)))
-}
-
-// clipActions are the two things done to any selected clip.
-func (v *view) clipActions() {
-	c := v.c
-	gui.Row().Style(s.Of(rowStyle, s.Width(s.Fill), s.Gap(6))).Children(func() {
-		canSplit := v.can(func(t editor.Toolbar) bool { return t.CanSplit })
-		gui.Button("Split").Label("Split the clip at the playhead").Tooltip("Cut it in two at the playhead (S)").
-			Style(s.Of(compact, s.Grow(1))).
-			Disabled(func() bool { return !canSplit() }).
-			OnClick(c.SplitAtPlayhead)
-		canDelete := v.can(func(t editor.Toolbar) bool { return t.CanDelete })
-		gui.Button("Delete").Label("Delete the clip").Tooltip("Remove it from the timeline (Delete)").
-			Style(s.Of(compact, s.Grow(1), s.TextColor(s.Palette.Danger))).
-			Disabled(func() bool { return !canDelete() }).
-			OnClick(c.DeleteSelected)
-	})
+		return fmt.Sprintf("%s · %d×%d · %s fps", name, p.Width, p.Height, rate)
+	}).Style(s.Of(small, mono, s.FontSize(10.5)))
+	gui.Box().Style(hairline)
+	gui.Text(v.t("Select a clip on the timeline to change it here. Right-click a clip or a track for everything that can be done with it.")).Style(s.Of(muted, s.LineHeight(1.5)))
 }
 
 // when says where on the timeline the selected clip is, and how long.
 func (v *view) when() {
-	fact("Start", func() string {
+	v.fact(v.t("Start"), func() string {
 		_, cl := v.selectedClip()
-		return editor.FormatTime(cl.Start) + " · " + editor.FormatLength(cl.Duration) + " long"
+		return editor.FormatTime(cl.Start) + " · " + v.t("%s long", v.c.Length(cl.Duration))
 	})
 }
 
-// inspectClip is the inspector of a clip of media: what it is and where.
+// legend is the name of a part of the inspector, with a line drawn from it
+// to the edge of the panel.
+func legend(name string) {
+	gui.Row().Style(s.Of(rowStyle, s.Width(s.Fill), s.MinHeight(16))).Children(func() {
+		gui.Text(caps(name)).Style(s.Of(heading, s.FontSize(9.5), s.NoShrink(true)))
+		gui.Box().Style(s.Of(hairline, s.Width(0), s.Grow(1), s.NoShrink(false)))
+	})
+}
+
+// fades are the two rows that set how long the selected clip takes to
+// appear and to go, under a legend of their own: named by it, each row
+// needs one short word, which fits beside its slider in every language.
+// Each slider changes the project as it is moved, and follows the project
+// when undo, redo or a handle drawn out on the timeline change the clip
+// underneath.
+func (v *view) fades() {
+	c := v.c
+	now := func() (in, out timeline.Us) {
+		_, cl, _ := c.SelectedClip()
+		return cl.Fades()
+	}
+	in, out := now()
+	fadeIn, fadeOut := gui.NewSignal(seconds(in)), gui.NewSignal(seconds(out))
+	gui.Watch(func() timeline.Us { v.projectRev.Get(); in, _ := now(); return in }, func(t, _ timeline.Us) { fadeIn.Set(seconds(t)) })
+	gui.Watch(func() timeline.Us { v.projectRev.Get(); _, out := now(); return out }, func(t, _ timeline.Us) { fadeOut.Set(seconds(t)) })
+	fade := func(name, label string, value *gui.Signal[float64]) {
+		v.field(name, func() {
+			slider(value, 0, maxFade, fadeStep).Label(label).Style(s.Of(s.Width(0), s.Grow(1))).
+				OnChange(func() {
+					c.SetFades(micros(fadeIn.Peek()), micros(fadeOut.Peek()))
+					in, out := now() // what the project took: a fade never outlasts its clip
+					fadeIn.Set(seconds(in))
+					fadeOut.Set(seconds(out))
+				}).
+				OnPress(v.hold).
+				OnFocus(func(in bool) {
+					if !in {
+						c.EndEdit()
+					}
+				})
+			gui.Text(func() string { return c.Length(micros(value.Get())) }).Style(s.Of(small, mono, s.Width(34), s.TextAlign(s.End), s.NoShrink(true)))
+		})
+	}
+	legend(v.t("Fades"))
+	fade(v.t("In"), v.t("Fade in time"), fadeIn)
+	fade(v.t("Out"), v.t("Fade out time"), fadeOut)
+}
+
+// inspectClip is the inspector of a clip of media: what it is and where,
+// for one that sounds whether it is heard, and its fades.
 func (v *view) inspectClip() {
-	gui.Text("Clip").Style(heading)
+	c := v.c
+	gui.Text(caps(v.t("Clip"))).Style(heading)
 	gui.Text(func() string {
 		_, cl := v.selectedClip()
-		return clipName(v.c.Project(), cl)
+		return v.clipName(c.Project(), cl)
 	}).Style(s.Of(s.FontSize(13), s.FontWeight(s.Semibold), s.SingleLine(true), s.Width(s.Fill))).TooltipTruncated()
-	fact("Track", func() string { tr, _ := v.selectedClip(); return trackTitle(tr) })
+	v.fact(v.t("Track"), func() string { tr, _ := v.selectedClip(); return c.TrackLabel(c.Project(), tr.ID) })
 	v.when()
-	v.clipActions()
-	gui.Text("Drag the clip to move it, or one of its ends to trim it.").Style(s.Of(small, s.LineHeight(1.5)))
+	if _, cl, _ := c.SelectedClip(); c.Sounds(cl) {
+		muted := func() bool { _, cl, _ := c.SelectedClip(); return cl.Muted }
+		mute := gui.NewSignal(muted())
+		gui.Watch(func() bool { v.projectRev.Get(); return muted() }, func(on, _ bool) { mute.Set(on) })
+		v.field(v.t("Mute"), func() {
+			gui.Switch(mute, "").Label(v.t("Mute clip")).Tooltip(v.t("Silence this clip alone, whatever its track plays")).
+				OnChange(func() {
+					c.SetClipMute(c.Selected(), mute.Peek())
+					mute.Set(muted())
+				})
+			gui.Text(func() string {
+				if mute.Get() {
+					return v.t("On")
+				}
+				return v.t("Off")
+			}).Style(small)
+		})
+	}
+	v.fades()
+	gui.Box().Style(hairline)
+	gui.Text(v.t("Drag the clip to move it, an end to trim it, a top corner to fade it. Right-click it to split, duplicate or delete it.")).Style(s.Of(small, s.LineHeight(1.5)))
 }
 
 // inspectText is the inspector of a text overlay: its words and its look.
@@ -218,13 +335,13 @@ func (v *view) inspectText() {
 	first := now()
 	chosen := editor.LookOf(first)
 
-	gui.Text("Text").Style(heading)
+	gui.Text(caps(v.t("Text"))).Style(heading)
 
 	words := gui.NewSignal(first.Text)
 	gui.Watch(func() string { return overlay().Text }, func(now, _ string) { words.Set(now) })
-	gui.TextInput(words).Placeholder(editor.DefaultText).MaxLength(1000).
+	gui.TextInput(words).Placeholder(v.t(editor.DefaultText)).MaxLength(1000).
 		OnChange(func() { c.SetText(words.Peek()) }).
-		Label("Overlay text").Style(s.Of(s.Width(s.Fill), s.FontSize(13))).
+		Label(v.t("Overlay text")).Style(s.Of(s.Width(s.Fill), s.FontSize(13))).
 		OnFocus(func(in bool) {
 			if !in { // the typing is one step of history, and blank words are not kept
 				c.EndEdit()
@@ -234,29 +351,27 @@ func (v *view) inspectText() {
 
 	size := gui.NewSignal(chosen.Size)
 	gui.Watch(func() int { return look().Size }, func(i, _ int) { size.Set(i) })
-	field("Size", func() {
-		segmented(size, editor.TextSizes()...).Label("Text size").Style(s.Of(s.Width(0), s.Grow(1))).
-			OnChange(func() {
-				c.SetTextSize(size.Peek())
-				size.Set(editor.LookOf(now()).Size)
-			})
+	v.choice(v.t("Size"), v.t("Text size"), size, editor.TextSizes(), func() {
+		c.SetTextSize(size.Peek())
+		size.Set(editor.LookOf(now()).Size)
 	})
 
 	place := gui.NewSignal(chosen.Position)
 	gui.Watch(func() int { return look().Position }, func(i, _ int) { place.Set(i) })
-	field("Position", func() {
-		segmented(place, editor.TextPositions()...).Label("Text position").Style(s.Of(s.Width(0), s.Grow(1))).
-			OnChange(func() {
-				c.SetTextPosition(place.Peek())
-				place.Set(editor.LookOf(now()).Position)
-			})
+	places := editor.TextPositions()
+	for i, n := range places {
+		places[i] = v.t(n)
+	}
+	v.choice(v.t("Position"), v.t("Text position"), place, places, func() {
+		c.SetTextPosition(place.Peek())
+		place.Set(editor.LookOf(now()).Position)
 	})
 
 	colour := gui.NewSignal(chosen.Color)
 	gui.Watch(func() int { return look().Color }, func(i, _ int) { colour.Set(i) })
-	field("Color", func() {
+	v.field(v.t("Color"), func() {
 		swatches := gui.SegmentedBase(colour)
-		swatches.Group.Label("Text color").Style(s.Of(s.Direction(s.Horizontal), s.Gap(8), s.Align(s.Center))).
+		swatches.Group.Label(v.t("Text color")).Style(s.Of(s.Direction(s.Horizontal), s.Gap(8), s.Align(s.Center))).
 			OnChange(func() {
 				c.SetTextColor(colour.Peek())
 				colour.Set(editor.LookOf(now()).Color)
@@ -264,7 +379,8 @@ func (v *view) inspectText() {
 			Children(func() {
 				for _, sw := range editor.TextColors() {
 					// The one chosen has a ring around it, in the page's ink.
-					swatches.Segment().Label(sw.Name).Tooltip(sw.Name).Style(s.Of(s.Width(24), s.Height(24), s.Radius(12), s.Padding(3),
+					name := v.t(sw.Name)
+					swatches.Segment().Label(name).Tooltip(name).Style(s.Of(s.Width(24), s.Height(24), s.Radius(12), s.Padding(3),
 						s.BorderWidth(2), s.BorderColor(s.Transparent), s.Checked(s.BorderColor(s.Palette.Text)),
 						s.Cursor(s.CursorPointer))).Children(func() {
 						gui.Box().Style(s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Radius(7), s.Background(s.Hex(sw.Color)),
@@ -276,54 +392,34 @@ func (v *view) inspectText() {
 
 	plate := gui.NewSignal(first.Backdrop)
 	gui.Watch(func() bool { return overlay().Backdrop }, func(on, _ bool) { plate.Set(on) })
-	field("Backdrop", func() {
-		gui.Switch(plate, "").Label("Readable backdrop").Tooltip("A dark plate behind the words, to read them over any picture").
+	v.field(v.t("Backdrop"), func() {
+		gui.Switch(plate, "").Label(v.t("Readable backdrop")).Tooltip(v.t("A dark plate behind the words, to read them over any picture")).
 			OnChange(func() {
 				c.SetTextBackdrop(plate.Peek())
 				plate.Set(now().Backdrop)
 			})
 		gui.Text(func() string {
 			if plate.Get() {
-				return "On"
+				return v.t("On")
 			}
-			return "Off"
+			return v.t("Off")
 		}).Style(small)
 	})
 
-	fadeIn, fadeOut := gui.NewSignal(seconds(first.FadeIn)), gui.NewSignal(seconds(first.FadeOut))
-	gui.Watch(func() timeline.Us { return overlay().FadeIn }, func(t, _ timeline.Us) { fadeIn.Set(seconds(t)) })
-	gui.Watch(func() timeline.Us { return overlay().FadeOut }, func(t, _ timeline.Us) { fadeOut.Set(seconds(t)) })
-	fade := func(name string, value *gui.Signal[float64]) {
-		field(name, func() {
-			slider(value, 0, maxFade, fadeStep).Label(name + " time").Style(s.Of(s.Width(0), s.Grow(1))).
-				OnChange(func() {
-					c.SetTextFades(micros(fadeIn.Peek()), micros(fadeOut.Peek()))
-					o := now() // what the project took: a fade never outlasts its clip
-					fadeIn.Set(seconds(o.FadeIn))
-					fadeOut.Set(seconds(o.FadeOut))
-				}).
-				// One drag of the slider is one step of history.
-				OnPress(func(down bool) {
-					if !down {
-						c.EndEdit()
-					}
-				}).
-				OnFocus(func(in bool) {
-					if !in {
-						c.EndEdit()
-					}
-				})
-			gui.Text(func() string { return fmt.Sprintf("%.1fs", value.Get()) }).Style(s.Of(small, s.Width(30), s.TextAlign(s.End), s.NoShrink(true)))
-		})
-	}
-	fade("Fade in", fadeIn)
-	fade("Fade out", fadeOut)
-
 	v.when()
-	v.clipActions()
+	v.fades()
 }
 
 // ---- mixer ----
+
+// mixerRows is how many rows of the mixer show without scrolling. The
+// names of its tracks have a column between mixerNameMin and mixerNameMax
+// wide.
+const (
+	mixerRows    = 4
+	mixerNameMin = 30
+	mixerNameMax = 84
+)
 
 // mixerKey changes when the tracks the mixer has a row for change.
 func (v *view) mixerKey() string {
@@ -331,31 +427,50 @@ func (v *view) mixerKey() string {
 	var b strings.Builder
 	for _, t := range v.c.Project().Tracks {
 		if t.Kind != timeline.TrackText {
-			fmt.Fprintf(&b, "%s\x00%s\x00%s\x01", t.ID, t.Kind, t.Name)
+			fmt.Fprintf(&b, "%s\x00%s\x01", t.ID, v.c.TrackLabel(v.c.Project(), t.ID))
 		}
 	}
 	return b.String()
 }
 
+// mixerPanel has the volume and the mute of every track that sounds: the
+// video tracks, for the sound of their clips, and the audio and music
+// tracks. More tracks than it has room for scroll.
 func (v *view) mixerPanel() {
-	gui.Column().Style(s.Of(panel, s.Width(s.Fill))).Children(func() {
-		gui.Text("Audio mixer").Style(heading)
+	const rowH, rowGap = 24, 6
+	gui.Column().Style(s.Of(panel, s.Width(s.Fill), s.NoShrink(true))).Children(func() {
+		gui.Text(caps(v.t("Audio mixer"))).Style(heading)
 		gui.DynamicOn(v.mixerKey, func(string) {
-			gui.Column().Style(s.Of(s.Gap(8), s.Width(s.Fill))).Children(func() {
-				for _, t := range v.c.Project().Tracks {
-					if t.Kind != timeline.TrackText {
-						v.mixerRow(t)
-					}
+			var rows []timeline.Track
+			for _, t := range v.c.Project().Tracks {
+				if t.Kind != timeline.TrackText {
+					rows = append(rows, t)
 				}
+			}
+			// The names of the tracks stand in a column as wide as the
+			// longest of them needs.
+			names := float32(mixerNameMin)
+			for _, t := range rows {
+				names = max(names, v.wide(v.c.TrackLabel(v.c.Project(), t.ID), trackNameSize, s.Semibold)+2)
+			}
+			names = min(names, mixerNameMax)
+			n := float32(min(len(rows), mixerRows))
+			gui.ScrollView().Style(s.Of(s.Width(s.Fill), s.Height(n*rowH+max(0, n-1)*rowGap))).Children(func() {
+				gui.Column().Style(s.Of(s.Gap(rowGap), s.Width(s.Fill))).Children(func() {
+					for _, t := range rows {
+						v.mixerRow(t, rowH, names)
+					}
+				})
 			})
 		})
 	})
 }
 
-// mixerRow is the volume and the mute of one track. The slider and the
-// toggle change the project as the user moves them, and follow the project
-// when undo, redo or another project change it underneath.
-func (v *view) mixerRow(t timeline.Track) {
+// mixerRow is the volume and the mute of one track, its name in a column
+// names wide. The slider and the toggle change the project as the user
+// moves them, and follow the project when undo, redo or another project
+// change it underneath.
+func (v *view) mixerRow(t timeline.Track, height, names float32) {
 	c, id := v.c, t.ID
 	now := func() timeline.Track {
 		tr, _ := c.Project().Track(id)
@@ -365,13 +480,11 @@ func (v *view) mixerRow(t timeline.Track) {
 	mute := gui.NewSignal(t.Muted)
 	gui.Watch(func() float64 { v.projectRev.Get(); return now().Volume }, func(x, _ float64) { vol.Set(x) })
 	gui.Watch(func() bool { v.projectRev.Get(); return now().Muted }, func(m, _ bool) { mute.Set(m) })
-	name := trackTitle(t)
-	if t.Kind == timeline.TrackVideo {
-		name = "Clip audio"
-	}
-	gui.Row().Style(s.Of(rowStyle, s.Width(s.Fill), s.Gap(6))).Children(func() {
-		gui.Text(name).Style(s.Of(s.FontSize(12), s.Width(62), s.NoShrink(true), s.SingleLine(true)))
-		slider(vol, 0, maxVolume, volumeStep).Label(name + " volume").Style(s.Of(s.Width(0), s.Grow(1), s.Dynamic(func() s.Attr {
+	name := c.TrackLabel(c.Project(), id)
+	gui.Row().Style(s.Of(rowStyle, s.Width(s.Fill), s.Height(height), s.Gap(6))).Children(func() {
+		gui.Box().Style(s.Of(s.Width(3), s.Height(12), s.Radius(1.5), s.Background(trackColor(t.Kind)), s.NoShrink(true)))
+		gui.Text(name).Style(s.Of(s.FontSize(trackNameSize), s.FontWeight(s.Semibold), s.Width(names), s.NoShrink(true), s.SingleLine(true))).TooltipTruncated()
+		slider(vol, 0, maxVolume, volumeStep).Label(v.t("Volume of %s", name)).Style(s.Of(s.Width(0), s.Grow(1), s.Dynamic(func() s.Attr {
 			if mute.Get() {
 				return s.Opacity(0.45)
 			}
@@ -382,22 +495,26 @@ func (v *view) mixerRow(t timeline.Track) {
 				c.SetVolume(id, math.Round(vol.Peek()*100)/100)
 				vol.Set(now().Volume) // what the project took, if it took it
 			}).
-			// One drag of the slider is one step of history.
-			OnPress(func(down bool) {
-				if !down {
-					c.EndEdit()
-				}
-			}).
+			OnPress(v.hold).
 			OnFocus(func(in bool) {
 				if !in {
 					c.EndEdit()
 				}
 			})
 		gui.Text(func() string { return fmt.Sprintf("%d%%", int(math.Round(vol.Get()*100))) }).
-			Style(s.Of(small, s.Width(34), s.TextAlign(s.End), s.NoShrink(true)))
-		gui.Toggle(mute, "Mute").Label("Mute " + name).Style(s.Of(tiny, pressedOn)).OnChange(func() {
-			c.SetMute(id, mute.Peek())
-			mute.Set(now().Muted)
-		})
+			Style(s.Of(small, mono, s.Width(38), s.TextAlign(s.End), s.NoShrink(true)))
+		gui.Toggle(mute, "").Label(v.t("Mute %s", name)).Tooltip(v.t("Mute %s", name)).Style(s.Of(tiny, s.Padding(4, 5), pressedOn)).
+			OnChange(func() {
+				c.SetMute(id, mute.Peek())
+				mute.Set(now().Muted)
+			}).
+			Children(func() {
+				gui.Icon(func() *gui.SVG {
+					if mute.Get() {
+						return iconQuiet
+					}
+					return iconSound
+				}).Style(s.Of(s.Width(13), s.Height(13)))
+			})
 	})
 }

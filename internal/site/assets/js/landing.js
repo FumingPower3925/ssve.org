@@ -8,11 +8,17 @@
   const engine = $('engine'), note = $('handoff'), zone = $('drop');
   const HOUR = 3600000;
   const LIMIT = 200 * 1048576; // files above this, together, are not copied between the pages
+  // What this script says, it says in the language of the page (lang.js),
+  // and says again when the visitor chooses another.
+  const L = window.SSVELang;
+  const said = new Map(); // element -> what it says, in English
   const tell = (el, msg, state) => {
     if (!el) return;
-    el.textContent = msg;
+    said.set(el, msg);
+    el.textContent = L ? L.t(msg) : msg;
     if (state) el.dataset.state = state;
   };
+  if (L) L.on(() => { for (const [el, msg] of said) el.textContent = L.t(msg); });
 
   /* ---------- the editor, ahead of time ---------- */
 

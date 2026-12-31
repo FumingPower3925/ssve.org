@@ -6,7 +6,8 @@
  * it from the same attribute of the page.
  *
  * This script is loaded in the head of a page and is waited for, so that
- * the page is never painted in a look it then leaves.
+ * the page is never painted in a look it then leaves. It comes after
+ * lang.js, which says the name of the look in the language of the page.
  * A plain script: no build step, no dependencies. */
 (() => {
   'use strict';
@@ -14,6 +15,7 @@
   const NAMES = { '': 'Auto', light: 'Light', dark: 'Dark' };
   const ORDER = ['', 'light', 'dark'];
   const root = document.documentElement;
+  const L = window.SSVELang;
 
   const read = () => {
     try {
@@ -31,9 +33,10 @@
   function apply() {
     if (theme) { root.dataset.theme = theme; root.dataset.mygoTheme = theme; } else { delete root.dataset.theme; delete root.dataset.mygoTheme; }
     const name = document.getElementById('theme-name');
-    if (name) name.textContent = NAMES[theme];
+    if (name) name.textContent = L ? L.t(NAMES[theme]) : NAMES[theme];
   }
   apply();
+  if (L) L.on(apply);
 
   function wire() {
     apply();

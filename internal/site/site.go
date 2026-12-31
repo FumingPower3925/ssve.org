@@ -12,9 +12,12 @@ import (
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/FumingPower3925/ssve.org/internal/i18n"
 )
 
 //go:embed all:assets
@@ -39,8 +42,8 @@ type Parts struct {
 // changes from build to build has the hash of its content in its name, or
 // after it where the name is one that others ask for (/favicon.ico).
 type refs struct {
-	wasm, wasmExec, bridge, landing, theme string
-	favicon, icon, touch, og, manifest     string
+	wasm, wasmExec, bridge, landing, theme, lang string
+	favicon, icon, touch, og, manifest           string
 }
 
 // hash8 is what tells one version of a file from the next.
@@ -60,6 +63,52 @@ func asset(name string) ([]byte, error) {
 	return b, nil
 }
 
+// The places in js/lang.js where the site writes what it speaks: the names
+// of the languages, and what the pages say in each.
+const (
+	langNames  = "/*NAMES*/{ en: 'English' }"
+	langTables = "/*TABLES*/{}"
+)
+
+// script writes v as a JavaScript value: JSON is one. The keys of a map come
+// in order, so the same catalog gives the same script.
+func script(v any) (string, error) {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return "", fmt.Errorf("site: %w", err)
+	}
+	return strings.TrimSuffix(b.String(), "\n"), nil
+}
+
+// langScript is js/lang.js with the languages and what the pages say in
+// them (i18n.Page) written into it.
+func langScript(src []byte) ([]byte, error) {
+	names, tables := map[string]string{}, map[string]map[string]string{}
+	for _, l := range i18n.Langs() {
+		names[string(l)] = l.Name()
+		if t := i18n.Page.Table(l); t != nil {
+			tables[string(l)] = t
+		}
+	}
+	out := string(src)
+	for _, part := range []struct {
+		mark string
+		v    any
+	}{{langNames, names}, {langTables, tables}} {
+		if strings.Count(out, part.mark) != 1 {
+			return nil, fmt.Errorf("site: js/lang.js must have %q once", part.mark)
+		}
+		js, err := script(part.v)
+		if err != nil {
+			return nil, err
+		}
+		out = strings.Replace(out, part.mark, js, 1)
+	}
+	return []byte(out), nil
+}
+
 // Files returns every file of the site by its path from the site's root:
 // "index.html", "editor/index.html", "_headers" and so on. The same input
 // gives the same files, byte for byte.
@@ -68,12 +117,16 @@ func Files(in Parts) (map[string][]byte, error) {
 		return nil, errors.New("site: the editor, its wasm_exec.js and the license notices are all needed")
 	}
 	static := map[string][]byte{}
-	for _, name := range []string{"js/bridge.js", "js/landing.js", "js/theme.js", "_headers", "robots.txt", "sitemap.xml", "icon.svg", "manifest.webmanifest"} {
+	for _, name := range []string{"js/bridge.js", "js/landing.js", "js/theme.js", "js/lang.js", "_headers", "robots.txt", "sitemap.xml", "icon.svg", "manifest.webmanifest"} {
 		b, err := asset(name)
 		if err != nil {
 			return nil, err
 		}
 		static[name] = b
+	}
+	lang, err := langScript(static["js/lang.js"])
+	if err != nil {
+		return nil, err
 	}
 	ico, touch, og, err := pictures()
 	if err != nil {
@@ -86,6 +139,7 @@ func Files(in Parts) (map[string][]byte, error) {
 		bridge:   "/editor/" + hashed("bridge", ".js", static["js/bridge.js"]),
 		landing:  "/" + hashed("landing", ".js", static["js/landing.js"]),
 		theme:    "/" + hashed("theme", ".js", static["js/theme.js"]),
+		lang:     "/" + hashed("lang", ".js", lang),
 		favicon:  "/favicon.ico?v=" + hash8(ico),
 		icon:     "/icon.svg?v=" + hash8(static["icon.svg"]),
 		touch:    "/apple-touch-icon.png?v=" + hash8(touch),
@@ -117,6 +171,7 @@ func Files(in Parts) (map[string][]byte, error) {
 		r.bridge[1:]:           static["js/bridge.js"],
 		r.landing[1:]:          static["js/landing.js"],
 		r.theme[1:]:            static["js/theme.js"],
+		r.lang[1:]:             lang,
 	}
 	for name, page := range map[string]func(refs) ([]byte, error){"index.html": landingPage, "editor/index.html": editorPage, "404.html": notFoundPage} {
 		b, err := page(r)

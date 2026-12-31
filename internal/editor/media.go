@@ -21,7 +21,7 @@ func (c *Controller) OpenMedia() {
 		return
 	}
 	if err := c.host.PickMedia(); err != nil {
-		c.say(sentence(err))
+		c.tell(c.sentence(err))
 	}
 }
 
@@ -41,9 +41,10 @@ func same(a timeline.Asset, m Media) bool {
 // ImportAssets takes the files the host offers. A file that is the media of
 // an asset whose file is missing, as every asset of an opened project is, is
 // bound to that asset: nothing is added, the clips that use it show again.
-// Any other file becomes a new asset, with a clip at the end of its track.
-// The whole batch is one step of history. The result says, file by file,
-// which asset it is now, or why it was not taken.
+// Any other file becomes a new asset, with a clip at the end of its track:
+// a picture on the first video track, music on the music track, any other
+// sound on the audio track. The whole batch is one step of history. The
+// result says, file by file, which asset it is now, or why it was not taken.
 func (c *Controller) ImportAssets(list []Media) []Imported {
 	defer c.flush()
 	out := make([]Imported, len(list))
@@ -72,9 +73,9 @@ func (c *Controller) ImportAssets(list []Media) []Imported {
 		}
 		next, id, clip, err := place(q, m)
 		if err != nil {
-			out[i].Error = whyNot(err)
+			out[i].Error = c.whyNot(err)
 			if firstErr == "" {
-				firstErr = fmt.Sprintf("%s: %s", m.Name, whyNot(err))
+				firstErr = fmt.Sprintf("%s: %s", m.Name, c.whyNot(err))
 			}
 			continue
 		}
@@ -109,31 +110,31 @@ func (c *Controller) ImportAssets(list []Media) []Imported {
 	var msg string
 	switch {
 	case relinked > 0:
-		msg = fmt.Sprintf("Relinked %d file(s), added %d file(s).", relinked, added)
+		msg = c.T("Relinked %d file(s), added %d file(s).", relinked, added)
 	case added > 0:
-		msg = fmt.Sprintf("Added %d file(s).", added)
+		msg = c.T("Added %d file(s).", added)
 	default:
-		msg = "No file was added."
+		msg = c.T("No file was added.")
 	}
 	if failed > 0 {
-		msg += fmt.Sprintf(" %d could not be used (%s).", failed, firstErr)
+		msg += " " + c.T("%d could not be used (%s).", failed, firstErr)
 	}
 	if left := len(c.Missing()); relinked > 0 && left > 0 {
-		msg += fmt.Sprintf(" %d file(s) are still missing.", left)
+		msg += " " + c.T("%d file(s) are still missing.", left)
 	}
-	c.say(msg)
+	c.tell(msg)
 	return out
 }
 
 // whyNot says in a few words why a file could not become an asset.
-func whyNot(err error) string {
+func (c *Controller) whyNot(err error) string {
 	switch {
 	case errors.Is(err, timeline.ErrTooMany):
-		return "the project is full"
+		return c.T("the project is full")
 	case errors.Is(err, timeline.ErrOutOfRange):
-		return "too short, too long or too large"
+		return c.T("too short, too long or too large")
 	}
-	return "not media this editor can use"
+	return c.T("not media this editor can use")
 }
 
 // missingAsset finds the asset of p that file m is the media of, among
@@ -152,66 +153,131 @@ func (c *Controller) missingAsset(p timeline.Project, m Media, taken map[string]
 	return ""
 }
 
-// place adds file m to p as an asset, with a clip at the end of the first
-// track that takes it. It returns the asset and the clip ("" if no clip
-// could be placed: the asset is in the project all the same).
+// homeKind is the kind of track an asset goes to when nobody says where:
+// a video track for a picture, a music track for music, an audio track for
+// any other sound.
+func homeKind(a timeline.Asset) timeline.TrackKind {
+	switch {
+	case a.Kind != timeline.AssetAudio:
+		return timeline.TrackVideo
+	case a.Music:
+		return timeline.TrackMusic
+	}
+	return timeline.TrackAudio
+}
+
+// homeTrack is the track of a kind that takes what is added to the film
+// without saying where: the lowest video track, which everything above
+// draws over, and the first track of any other kind.
+func homeTrack(p timeline.Project, kind timeline.TrackKind) (timeline.Track, bool) {
+	var found timeline.Track
+	ok := false
+	for _, t := range p.Tracks {
+		if t.Kind == kind && (!ok || kind == timeline.TrackVideo) {
+			found, ok = t, true
+		}
+	}
+	return found, ok
+}
+
+// withHome is p with a track of a kind to add to, and that track: the home
+// track of the kind, or a new one where the project has none left.
+func withHome(p timeline.Project, kind timeline.TrackKind) (timeline.Project, timeline.Track, error) {
+	if tr, ok := homeTrack(p, kind); ok {
+		return p, tr, nil
+	}
+	q, id, err := p.AddTrack(kind)
+	if err != nil {
+		return p, timeline.Track{}, err
+	}
+	tr, _ := q.Track(id)
+	return q, tr, nil
+}
+
+// place adds file m to p as an asset, with a clip at the end of the track
+// its kind goes to. It returns the asset and the clip ("" if no clip could
+// be placed: the asset is in the project all the same).
 func place(p timeline.Project, m Media) (q timeline.Project, asset, clip string, err error) {
-	q, asset, err = p.AddAsset(timeline.Asset{Name: m.Name, Kind: m.Kind, Duration: m.Duration,
-		Width: m.Width, Height: m.Height, Size: m.Size, Hash: m.Hash})
+	a := timeline.Asset{Name: m.Name, Kind: m.Kind, Duration: m.Duration,
+		Width: m.Width, Height: m.Height, Size: m.Size, Hash: m.Hash}
+	a.Music = m.Kind == timeline.AssetAudio && IsMusic(m.Name, m.Duration, m.Channels)
+	q, asset, err = p.AddAsset(a)
 	if err != nil {
 		return p, "", "", err
 	}
-	kind := timeline.TrackVideo
-	if m.Kind == timeline.AssetAudio {
-		kind = timeline.TrackAudio
+	r, tr, err := withHome(q, homeKind(a))
+	if err != nil {
+		return q, asset, "", nil //nolint:nilerr // no track for a clip: the asset is added all the same, as documented
 	}
-	tr, ok := q.TrackByKind(kind)
-	if !ok {
-		return q, asset, "", nil
-	}
-	r, clip, err := q.AddClip(tr.ID, asset, tr.End())
+	r, clip, err = r.AddClip(tr.ID, asset, tr.End())
 	if err != nil {
 		return q, asset, "", nil //nolint:nilerr // no room for a clip: the asset is added all the same, as documented
 	}
 	return r, asset, clip, nil
 }
 
-// AddToTimeline puts an asset on the first track of a kind, at the playhead
-// or, when there is no room for it there, at the end of the track.
+// AddToTimeline puts an asset on the track of a kind that takes what is
+// added, at the playhead or, when there is no room for it there, at the end
+// of the track. A project that has no track of the kind left gets one.
 func (c *Controller) AddToTimeline(assetID string, kind timeline.TrackKind) {
 	defer c.flush()
 	if !c.editable() {
 		return
 	}
-	tr, ok := c.ed.Project().TrackByKind(kind)
-	if !ok {
-		c.sayf("This project has no %s track.", kind)
+	var id, track string
+	atEnd := false
+	if !c.apply(func(p timeline.Project) (timeline.Project, error) {
+		p, tr, err := withHome(p, kind)
+		if err != nil {
+			return p, err
+		}
+		track = tr.ID
+		q, cid, err := p.AddClip(tr.ID, assetID, c.playhead)
+		if atEnd = errors.Is(err, timeline.ErrOverlap); atEnd {
+			q, cid, err = p.AddClip(tr.ID, assetID, tr.End())
+		}
+		id = cid
+		return q, err
+	}) {
 		return
+	}
+	c.selectClip(id)
+	label := c.TrackLabel(c.ed.Project(), track)
+	if atEnd {
+		c.say("No room at the playhead: added at the end of %s.", label)
+	} else {
+		c.say("Added to %s at the playhead.", label)
+	}
+}
+
+// DropAsset puts an asset where it was dropped on the timeline: on the
+// track of that lane, at that time. It reports whether a clip was added.
+func (c *Controller) DropAsset(assetID string, x, y float32) bool {
+	defer c.flush()
+	if !c.editable() {
+		return false
+	}
+	p := c.ed.Project()
+	i := LaneAt(y, len(p.Tracks))
+	if i < 0 || x < HeaderW {
+		c.say("Drop it on a track of the timeline.")
+		return false
+	}
+	tr, at := p.Tracks[i], max(0, c.geo.T(x))
+	if d := c.geo.X(c.playhead) - x; c.Snap() && d <= SnapPx && d >= -SnapPx {
+		at = c.playhead
 	}
 	var id string
-	put := func(at timeline.Us) error {
-		return c.ed.Apply(func(p timeline.Project) (timeline.Project, error) {
-			q, cid, err := p.AddClip(tr.ID, assetID, at)
-			id = cid
-			return q, err
-		})
+	if !c.apply(func(p timeline.Project) (timeline.Project, error) {
+		q, cid, err := p.AddClip(tr.ID, assetID, at)
+		id = cid
+		return q, err
+	}) {
+		return false
 	}
-	err := put(c.playhead)
-	atEnd := errors.Is(err, timeline.ErrOverlap)
-	if atEnd {
-		err = put(tr.End())
-	}
-	if err != nil {
-		c.say(friendly(err))
-		return
-	}
-	c.touch(ChangedProject)
 	c.selectClip(id)
-	if atEnd {
-		c.sayf("No room at the playhead: added at the end of the %s track.", tr.Name)
-	} else {
-		c.sayf("Added to the %s track at the playhead.", tr.Name)
-	}
+	c.say("Added to %s at %s.", c.TrackLabel(c.ed.Project(), tr.ID), FormatTime(at))
+	return true
 }
 
 // RemoveAsset takes a media file out of the project, with every clip that
@@ -225,7 +291,7 @@ func (c *Controller) RemoveAsset(assetID string) {
 	p := c.ed.Project()
 	a, ok := p.Asset(assetID)
 	if !ok {
-		c.say(friendly(timeline.ErrNotFound))
+		c.tell(c.friendly(timeline.ErrNotFound))
 		return
 	}
 	clips := 0
@@ -242,11 +308,11 @@ func (c *Controller) RemoveAsset(assetID string) {
 	c.afterHistory()
 	switch clips {
 	case 0:
-		c.sayf("Removed %s. Undo brings it back.", a.Name)
+		c.say("Removed %s. Undo brings it back.", a.Name)
 	case 1:
-		c.sayf("Removed %s and its clip. Undo brings them back.", a.Name)
+		c.say("Removed %s and its clip. Undo brings them back.", a.Name)
 	default:
-		c.sayf("Removed %s and its %d clips. Undo brings them back.", a.Name, clips)
+		c.say("Removed %s and its %d clips. Undo brings them back.", a.Name, clips)
 	}
 }
 
@@ -259,7 +325,7 @@ var ErrNoExport = errors.New("editor: that export is not running")
 // exportable says why the film cannot be made now, or "" when it can.
 func (c *Controller) exportable() string {
 	if c.ed.Project().Duration() == 0 {
-		return "Nothing to export yet: add a clip first."
+		return c.T("Nothing to export yet: add a clip first.")
 	}
 	missing := c.Missing()
 	if len(missing) == 0 {
@@ -271,9 +337,9 @@ func (c *Controller) exportable() string {
 	}
 	list := strings.Join(names, ", ")
 	if more := len(missing) - len(names); more > 0 {
-		list += fmt.Sprintf(" and %d more", more)
+		list += c.T(" and %d more", more)
 	}
-	return fmt.Sprintf("Cannot export: %d media file(s) are missing (%s). Add them again (Open media) to relink them.", len(missing), list)
+	return c.T("Cannot export: %d media file(s) are missing (%s). Add them again (Open media) to relink them.", len(missing), list)
 }
 
 // Export asks the host to make the film.
@@ -284,11 +350,11 @@ func (c *Controller) Export() {
 		return
 	}
 	if msg := c.exportable(); msg != "" {
-		c.say(msg)
+		c.tell(msg)
 		return
 	}
 	if err := c.host.Export(); err != nil {
-		c.say(sentence(err))
+		c.tell(c.sentence(err))
 	}
 }
 
@@ -301,17 +367,17 @@ func (c *Controller) ExportBegin() (*export.Session, error) {
 		return nil, errors.New("an export is already running")
 	}
 	if msg := c.exportable(); msg != "" {
-		c.say(msg)
+		c.tell(msg)
 		return nil, errors.New(msg)
 	}
-	c.scrub = false
+	c.endScrub()
 	c.dropDrag()
 	c.pause()
 	c.ed.Seal()
 	c.sessions++
 	s, err := export.Begin(fmt.Sprintf("export-%d", c.sessions), c.ed.Project())
 	if err != nil {
-		c.say(sentence(err))
+		c.tell(c.sentence(err))
 		return nil, err
 	}
 	c.session = s

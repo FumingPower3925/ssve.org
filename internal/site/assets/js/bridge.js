@@ -4,8 +4,9 @@
  * script as window.SSVEGo by internal/platform/web). This script gives it
  * what only a page has: the media files and the elements that play them, the
  * preview canvas, file pickers and downloads, the bar of buttons above it with
- * its dialogs, and the WebCodecs encoders of the export. It offers those as
- * window.SSVE.
+ * its dialogs, and the WebCodecs encoders of the export. It also reads from
+ * each file what the editor draws of it: the waveform of its sound and a
+ * small picture. It offers all of that as window.SSVE.
  *
  * One rule holds the two together: a function the editor calls (SSVE.*)
  * never calls the editor back (SSVEGo.*) before it has returned. The editor
@@ -21,9 +22,22 @@
   const US = 1e6; // microseconds in a second
   const MIB = 1 << 20;
 
-  const media = new Map(); // key -> {file, url, kind}: every file the page holds
+  // What the page says, it says in the language of the site (lang.js). A
+  // page without that script speaks English.
+  const fill = (text, args) => String(text).replace(/\{(\d)\}/g, (m, i) => (i < args.length ? args[i] : m));
+  const L = window.SSVELang || { lang: 'en', t: (key, ...args) => fill(key, args), on() {} };
+  const t = (key, ...args) => L.t(key, ...args);
+  // decimal writes a number with digits after its mark, which is a comma
+  // in every language of the site but English.
+  const mark = () => (L.lang === 'en' ? '.' : ',');
+  const decimal = (n, digits) => n.toFixed(digits).replace('.', mark());
+  // The editor starts in the language of the page: it reads this once, as
+  // it starts (internal/platform/web: Attach).
+  SSVE.lang = L.lang;
+
+  const media = new Map(); // key -> {file, url, kind, seconds, sound}: every file the page holds
   const bound = new Map(); // asset id -> key of its file
-  const pool = new Map(); // "key|track" -> {el, node, gain, at}: what the preview plays
+  const pool = new Map(); // "key|track" -> {el, node, gain, at, level}: what the preview plays, and how loud
   let queued = []; // imports that came before the editor was ready
   let goReady = false; // the editor takes calls
   let dead = false; // the editor stopped
@@ -44,9 +58,9 @@
   function go(name, ...args) {
     if (depth > 0) throw new Error('SSVEGo.' + name + ' was called from inside a call of the editor');
     const api = window.SSVEGo;
-    if (!goReady || dead || !api || typeof api[name] !== 'function') throw new Error('The editor is not running.');
+    if (!goReady || dead || !api || typeof api[name] !== 'function') throw new Error(t('The editor is not running.'));
     const r = api[name](...args);
-    if (!r || typeof r !== 'object') throw new Error('The editor did not answer.');
+    if (!r || typeof r !== 'object') throw new Error(t('The editor did not answer.'));
     if (typeof r.error === 'string') throw new Error(r.error);
     return r.value;
   }
@@ -82,11 +96,12 @@
 
   SSVE.status = entry((msg) => showStatus(String(msg)));
 
-  // toolbar is told by the editor which of its commands would do something
-  // now. A button whose command would not says so and stays in reach of the
-  // keyboard (aria-disabled): pressed, it has the editor say why not.
-  SSVE.toolbar = entry((canUndo, canRedo, canSplit, canDelete) => {
-    const can = { undo: canUndo, redo: canRedo, split: canSplit, delete: canDelete };
+  // toolbar is told by the editor which of the commands on the bar would
+  // do something now. A button whose command would not says so and stays in
+  // reach of the keyboard (aria-disabled): pressed, it has the editor say
+  // why not.
+  SSVE.toolbar = entry((canUndo, canRedo) => {
+    const can = { undo: canUndo, redo: canRedo };
     for (const b of document.querySelectorAll('#bar button[data-cmd]')) {
       if (!(b.dataset.cmd in can)) continue;
       if (can[b.dataset.cmd]) b.removeAttribute('aria-disabled'); else b.setAttribute('aria-disabled', 'true');
@@ -97,19 +112,33 @@
   // and answers that the page has such a list.
   SSVE.help = entry(() => { later(() => openShortcuts(true)); return true; });
 
-  // READY is what the status line says when the editor has started, unless
-  // the page has already said something that matters more.
-  const READY = 'Ready. Press ? for the keyboard shortcuts.';
-
+  // When the editor has started the status line says that it is ready,
+  // unless the page has already said something that matters more.
   SSVE.ready = entry(() => {
     goReady = true;
     const l = $('loading');
     if (l) l.hidden = true;
     later(() => {
-      if (!$('status').textContent) say(READY);
+      if (!$('status').textContent) say(t('Ready. Press ? for the keyboard shortcuts.'));
       const waiting = queued; queued = []; waiting.forEach(offer);
     });
   });
+
+  // Another language was chosen, on this page or on another one of the
+  // site: the editor is told, and what the page itself wrote is written
+  // again. The project is not touched.
+  L.on((lang) => {
+    SSVE.lang = lang;
+    try { if (goReady && !dead) go('setLanguage', lang, true); } catch (e) { /* the editor is busy: it keeps its language until the next change */ }
+    playLabel();
+    const l = $('loading');
+    if (l && !l.hasAttribute('data-t')) l.textContent = t('Starting the editor…');
+    if ($('export-dialog').open && !exporting) summarize();
+  });
+  // The button that plays is named by this script, by what it does: the
+  // page, said in its language before this script ran, left it as it was
+  // written.
+  playLabel();
 
   /* ---------- media files ---------- */
 
@@ -145,7 +174,7 @@
   // length and size. It lets go of the file's decoder when it is done.
   function probe(file) {
     let kind = kindOf(file);
-    if (!kind) return Promise.reject(new Error('not video, audio or an image'));
+    if (!kind) return Promise.reject(new Error(t('not video, audio or an image')));
     const url = URL.createObjectURL(file);
     const el = kind === 'image' ? new Image() : document.createElement(kind);
     return new Promise((resolve, reject) => {
@@ -156,18 +185,18 @@
         if (el.load) el.load();
         if (err) { URL.revokeObjectURL(url); reject(err); } else resolve({ url, kind, duration: 0, width: 0, height: 0, ...info });
       };
-      const timer = setTimeout(() => done(new Error('it took too long to read')), 15000);
-      el.onerror = () => done(new Error('this browser cannot read it'));
+      const timer = setTimeout(() => done(new Error(t('it took too long to read'))), 15000);
+      el.onerror = () => done(new Error(t('this browser cannot read it')));
       if (kind === 'image') {
         el.onload = () => {
           const w = el.naturalWidth, h = el.naturalHeight;
-          if (w > 0 && h > 0) done(null, { width: w, height: h }); else done(new Error('it has no size'));
+          if (w > 0 && h > 0) done(null, { width: w, height: h }); else done(new Error(t('it has no size')));
         };
       } else {
         el.preload = 'metadata';
         el.onloadedmetadata = () => {
           const d = el.duration, w = el.videoWidth || 0, h = el.videoHeight || 0;
-          if (!(d > 0) || !Number.isFinite(d)) return done(new Error('its length is unknown'));
+          if (!(d > 0) || !Number.isFinite(d)) return done(new Error(t('its length is unknown')));
           if (kind === 'video' && !(w > 0 && h > 0)) kind = 'audio'; // a video file that holds only sound
           done(null, { kind, duration: Math.round(d * US), width: w, height: h });
         };
@@ -176,18 +205,129 @@
     });
   }
 
+  /* ---------- what is read from a file: its sound, a picture of it ---------- */
+
+  const PEAKS = 50; // loudnesses of a waveform to the second (internal/editor: Extra)
+  const LISTEN_RATE = 8000; // the rate a file's sound is decoded at to be looked at, in hertz
+  const LISTEN_BYTES = 256 * MIB; // a file larger than this is not decoded for its waveform
+  const LISTEN_SECONDS = 1800; // nor is one longer than this
+  const QUIET = 0.001; // a file never louder than this, of 1, is silent
+  const THUMB = 160; // the longer side of a small picture, in pixels (internal/editor: MaxThumb)
+
+  // listen decodes the sound of a file and answers its waveform and how
+  // many channels it has: {peaks, channels}, with no peaks for a file that
+  // holds no sound, or null for a file too large or too long to look into.
+  // The sound is decoded at a low rate, which is all a waveform needs and
+  // takes a sixth of the memory. The waveform is drawn to the measure of
+  // the file: its loudest moment is as tall as a waveform gets, so that a
+  // quiet recording shows its shape as a loud one does.
+  async function listen(file, seconds) {
+    if (file.size > LISTEN_BYTES || seconds > LISTEN_SECONDS) return null;
+    const Offline = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+    if (!Offline) return null;
+    let buffer;
+    try {
+      buffer = await new Offline(1, 1, LISTEN_RATE).decodeAudioData(await file.arrayBuffer());
+    } catch (e) {
+      return { peaks: new Uint8Array(0), channels: 0 }; // no sound in it, as in many videos
+    }
+    const step = buffer.sampleRate / PEAKS, n = Math.min(1 << 20, Math.ceil(buffer.length / step)), tops = new Float32Array(n);
+    let loudest = 0;
+    for (let c = 0; c < buffer.numberOfChannels; c++) {
+      const data = buffer.getChannelData(c);
+      for (let i = 0; i < n; i++) {
+        let top = tops[i];
+        for (let j = Math.floor(i * step), end = Math.min(data.length, Math.floor((i + 1) * step)); j < end; j++) {
+          const v = data[j] < 0 ? -data[j] : data[j];
+          if (v > top) top = v;
+        }
+        tops[i] = top;
+        if (top > loudest) loudest = top;
+      }
+    }
+    const peaks = new Uint8Array(n), scale = loudest > QUIET ? 255 / loudest : 0; // a silence stays flat
+    for (let i = 0; i < n; i++) peaks[i] = Math.min(255, Math.round(tops[i] * scale));
+    return { peaks, channels: buffer.numberOfChannels };
+  }
+
+  // small draws a picture, or the frame a video shows, into a small one and
+  // answers its pixels: {w, h, rgba}, or null when there is nothing to draw.
+  function small(source, sw, sh) {
+    if (!(sw > 0 && sh > 0)) return null;
+    const k = Math.min(1, THUMB / Math.max(sw, sh)), w = Math.max(1, Math.round(sw * k)), h = Math.max(1, Math.round(sh * k));
+    const c = Object.assign(document.createElement('canvas'), { width: w, height: h });
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(source, 0, 0, w, h);
+    const d = ctx.getImageData(0, 0, w, h).data;
+    return { w, h, rgba: new Uint8Array(d.buffer, d.byteOffset, d.byteLength) };
+  }
+
+  // poster makes the small picture of a file: an image as it is, a video
+  // by a frame a little way into it, where a film has more to show than at
+  // its very start.
+  async function poster(m, seconds, signal) {
+    if (m.kind === 'image') {
+      const img = new Image();
+      img.src = m.url;
+      await img.decode();
+      return small(img, img.naturalWidth, img.naturalHeight);
+    }
+    if (m.kind !== 'video') return null;
+    const el = opened(m.url);
+    try {
+      await seek(el, Math.min(1, seconds / 4), signal);
+      return small(el, el.videoWidth, el.videoHeight);
+    } finally {
+      el.removeAttribute('src');
+      el.load();
+    }
+  }
+
+  // The files are looked into one at a time, after the editor has taken
+  // them: a film is on the timeline at once, and its waveform and picture
+  // follow. study is given every asset that got a file.
+  const studied = new Map(); // asset id -> key of the file that was looked into for it
+  let studying = Promise.resolve();
+  let epoch = 0; // counts the projects opened: what was found for an earlier one is dropped
+
+  function study(id, key) {
+    if (studied.get(id) === key) return;
+    studied.set(id, key);
+    const mine = epoch, current = () => mine === epoch && bound.get(id) === key && !dead;
+    const tell = (name, ...args) => { try { if (current()) go(name, id, ...args); } catch (e) { /* the asset is gone, or the editor is */ } };
+    studying = studying.then(async () => {
+      const m = media.get(key);
+      if (!m || !current()) return;
+      const abort = new AbortController();
+      try {
+        const pic = await poster(m, m.seconds, abort.signal);
+        if (pic) tell('setThumb', pic.w, pic.h, pic.rgba);
+      } catch (e) { /* no picture of it: the list shows its kind */ }
+      if (m.kind === 'image' || !current()) return;
+      try {
+        if (m.sound === undefined) m.sound = await listen(m.file, m.seconds);
+        if (m.sound) tell('setWaveform', m.sound.peaks, PEAKS);
+      } catch (e) { /* no waveform of it */ }
+    });
+  }
+
   // importFiles offers files to the editor, wherever they come from: a
-  // picker, a drop, a paste or the landing page.
+  // picker, a drop, a paste or the landing page. A sound file is listened
+  // to first: how many channels it has helps the editor to tell music from
+  // a voice.
   async function importFiles(list) {
     const found = [], bad = [];
     for (const file of Array.from(list || [])) {
       try {
         const [info, hash] = await Promise.all([probe(file), fingerprint(file)]);
-        const key = 'f' + nextKey++;
-        media.set(key, { file, url: info.url, kind: info.kind });
-        found.push({ key, name: file.name || 'untitled', kind: info.kind, duration: info.duration, width: info.width, height: info.height, size: file.size, hash });
+        const key = 'f' + nextKey++, m = { file, url: info.url, kind: info.kind, seconds: info.duration / US, sound: undefined };
+        if (info.kind === 'audio') m.sound = await listen(file, m.seconds).catch(() => null);
+        media.set(key, m);
+        const item = { key, name: file.name || t('untitled'), kind: info.kind, duration: info.duration, width: info.width, height: info.height, size: file.size, hash };
+        if (m.sound && m.sound.channels > 0) item.channels = m.sound.channels;
+        found.push(item);
       } catch (e) {
-        bad.push((file.name || 'a file') + ' (' + reason(e) + ')');
+        bad.push((file.name || t('a file')) + ' (' + reason(e) + ')');
       }
     }
     if (found.length || bad.length) offer({ found, bad });
@@ -198,7 +338,7 @@
   // missing its file. A file the editor does not take is let go.
   function offer(batch) {
     if (!goReady) { queued.push(batch); return; }
-    let note = batch.bad.length ? 'Could not read ' + batch.bad.join(', ') + '.' : '';
+    let note = batch.bad.length ? t('Could not read {0}.', batch.bad.join(', ')) : '';
     try {
       if (batch.found.length) {
         for (const taken of go('addAssets', JSON.stringify(batch.found))) if (!taken.id) forget(taken.key);
@@ -208,7 +348,7 @@
     } catch (e) {
       const used = new Set(bound.values());
       for (const f of batch.found) if (!used.has(f.key)) forget(f.key);
-      showStatus('The files could not be added: ' + reason(e));
+      showStatus(t('The files could not be added: {0}', reason(e)));
     }
   }
 
@@ -225,6 +365,7 @@
     bound.set(id, key);
     if (old && old !== key && !Array.from(bound.values()).includes(old)) forget(old);
     redraw();
+    later(() => study(id, key));
   });
 
   // reset lets go of everything of the project that was open: another one
@@ -234,6 +375,8 @@
     for (const [k, p] of Array.from(pool)) release(k, p);
     for (const key of Array.from(media.keys())) forget(key);
     bound.clear();
+    studied.clear();
+    epoch++;
     picture = null;
     place();
   });
@@ -289,7 +432,7 @@
   // editor gets only the start, from which it says what the file is.
   async function openProject(file) {
     try {
-      if (go('state').dirty && !window.confirm('Open "' + file.name + '"? The changes to this project that were not saved will be lost.')) return;
+      if (go('state').dirty && !window.confirm(t('Open “{0}”? The changes to this project that were not saved will be lost.', file.name))) return;
       if (file.size > PROJECT_MAX) go('refuseProject', new Uint8Array(await file.slice(0, 65536).arrayBuffer()), file.size);
       else go('loadProject', new Uint8Array(await file.arrayBuffer()));
     } catch (e) {
@@ -360,21 +503,24 @@
     setTimeout(redraw, 250);
   }
 
-  // element is what plays a file on a track in the preview.
-  function element(key, track) {
+  // element is what plays a file on a track in the preview. On a track of
+  // sound a video is only heard: there its element is one for sound, which
+  // decodes no picture.
+  function element(key, track, heard) {
     const k = key + '|' + track;
     let p = pool.get(k);
     if (!p) {
       const m = media.get(key);
       if (!m) return null;
-      const el = m.kind === 'image' ? new Image() : document.createElement(m.kind);
-      p = { el, node: null, gain: null, at: 0 };
-      if (m.kind === 'image') el.onload = redraw;
+      const kind = heard && m.kind === 'video' ? 'audio' : m.kind;
+      const el = kind === 'image' ? new Image() : document.createElement(kind);
+      p = { el, node: null, gain: null, at: 0, level: 0 };
+      if (kind === 'image') el.onload = redraw;
       else {
         el.preload = 'auto';
         el.playsInline = true;
       }
-      if (m.kind === 'video') {
+      if (kind === 'video') {
         el.addEventListener('loadeddata', soon);
         el.addEventListener('seeked', soon);
         // Where the browser tells of every picture a video shows, the
@@ -420,40 +566,71 @@
     if (p.node) {
       p.el.muted = false;
       p.el.volume = 1;
-      p.gain.gain.value = Math.max(0, gain);
+      // A fade comes as a new loudness thirty times a second: each is
+      // glided to, so that no step of it is heard. Silence is at once.
+      const g = p.gain.gain, to = Math.max(0, gain);
+      if (playing && to > 0 && g.setTargetAtTime) {
+        g.setTargetAtTime(to, sound.currentTime, 0.012);
+      } else {
+        if (g.cancelScheduledValues) g.cancelScheduledValues(sound.currentTime);
+        g.value = to;
+      }
+      p.level = to;
       if (playing && sound.state !== 'running') sound.resume().catch(() => {});
     } else {
       p.el.muted = !(gain > 0);
       p.el.volume = Math.max(0, Math.min(1, gain));
+      p.level = p.el.muted ? 0 : p.el.volume;
     }
   }
 
-  // drive brings an element to where the film is, playing or still.
+  // drive brings an element to where the film is, playing or still. While
+  // the playhead is dragged the film stands still under it: every element
+  // is paused and silent, and only follows with its picture. A sound that
+  // is sought again and again while it plays is heard as a screech.
   function drive(p, seconds, playing, gain) {
     const el = p.el;
     if (el.tagName === 'IMG') return;
-    loud(p, gain, playing);
+    loud(p, playing ? gain : 0, playing);
     const drift = Math.abs(el.currentTime - seconds);
     if (playing) {
       if (el.paused || drift > 0.3) el.currentTime = seconds;
       if (el.paused) el.play().catch(() => {});
     } else {
       if (!el.paused) el.pause();
-      if (drift > 0.02) el.currentTime = seconds;
+      // A sound that stands still is heard by nobody: only a picture is
+      // sought while the playhead is dragged, a sound when it has come to rest.
+      if (drift > 0.02 && !(picture && picture.scrubbing && el.tagName === 'AUDIO')) el.currentTime = seconds;
     }
   }
 
+  // playLabel names the button that plays the film by what it does now.
+  function playLabel() {
+    const b = $('btn-play');
+    if (b) b.textContent = picture && picture.playing ? t('Pause') : t('Play');
+  }
+
+  // probe says what the preview does at this moment: whether the playhead
+  // is being dragged, whether the film plays, how many elements it keeps
+  // and how many of them sound. A test reads it; the editor never does.
+  SSVE.probe = () => {
+    let sounding = 0;
+    for (const p of pool.values()) if (p.el.pause && !p.el.paused && p.level > 0) sounding++;
+    return { scrubbing: !!(picture && picture.scrubbing), playing: !!(picture && picture.playing), elements: pool.size, sounding };
+  };
+
   // present shows what the editor composed for the playhead: a picture of
-  // {width, height, frame, playing, empty}, the frame as internal/timeline:
-  // Frame.
+  // {width, height, frame, playing, scrubbing, empty}, the frame as
+  // internal/timeline: Frame. While the playhead is dragged (scrubbing) the
+  // film is sent as not playing, and nothing sounds.
   SSVE.present = entry((json) => {
     const was = blank();
     picture = JSON.parse(json);
     if (was !== blank()) place();
     const f = picture.frame, active = new Set();
-    const play = (layer, gain) => {
+    const play = (layer, gain, heard) => {
       const key = bound.get(layer.assetId);
-      const p = key ? element(key, layer.trackId) : null;
+      const p = key ? element(key, layer.trackId, heard) : null;
       if (!p) return;
       active.add(key + '|' + layer.trackId);
       drive(p, layer.sourceTime / US, picture.playing, gain);
@@ -461,20 +638,25 @@
     // A video clip that is heard is one element, for its picture and sound.
     for (const v of f.videos) {
       const a = f.audio.find((x) => x.clipId === v.clipId);
-      play(v, a ? a.gain : 0);
+      play(v, a ? a.gain : 0, false);
     }
-    for (const a of f.audio) if (!f.videos.some((v) => v.clipId === a.clipId)) play(a, a.gain);
-    for (const [k, p] of pool) if (!active.has(k) && p.el.pause && !p.el.paused) p.el.pause();
+    for (const a of f.audio) if (!f.videos.some((v) => v.clipId === a.clipId)) play(a, a.gain, true);
+    for (const [k, p] of pool) {
+      if (active.has(k) || !p.el.pause) continue;
+      if (!p.el.paused) p.el.pause();
+      p.level = 0;
+    }
     trim(active);
-    const b = $('btn-play');
-    if (b) b.textContent = picture.playing ? 'Pause' : 'Play';
+    playLabel();
     redraw();
   });
 
   // drawFrame draws what the editor composed for one moment of a film of
-  // W by H: black, the pictures from the bottom track up, then the texts.
-  // source gives the element of a picture, or null when the page does not
-  // have its file; with hint, that is said in the picture.
+  // W by H: black, the pictures from the bottom track up, each as much as
+  // its fade lets through (a clip alone fades from and to black, one over
+  // another fades over it), then the texts. source gives the element of a
+  // picture, or null when the page does not have its file; with hint, that
+  // is said in the picture.
   function drawFrame(ctx, W, H, f, source, hint) {
     ctx.globalAlpha = 1;
     ctx.fillStyle = '#000';
@@ -482,19 +664,22 @@
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     for (const v of f.videos) {
+      if (!(v.alpha > 0)) continue;
       const s = source(v);
       const sw = s ? s.videoWidth || s.naturalWidth || 0 : 0, sh = s ? s.videoHeight || s.naturalHeight || 0 : 0;
+      ctx.globalAlpha = Math.min(1, v.alpha);
       if (sw && sh) {
         const k = Math.min(W / sw, H / sh);
         ctx.drawImage(s, (W - sw * k) / 2, (H - sh * k) / 2, sw * k, sh * k);
       } else if (hint && !s) {
-        ctx.fillStyle = '#1f2937';
+        ctx.fillStyle = MISSING;
         ctx.fillRect(0, 0, W, H);
-        ctx.fillStyle = '#e5e7eb';
+        ctx.fillStyle = MISSING_TEXT;
         ctx.font = '600 ' + Math.round(H * 0.06) + 'px system-ui, sans-serif';
-        ctx.fillText('Media missing: add the file again', W / 2, H / 2, W * 0.9);
+        ctx.fillText(t('Media missing: add the file again'), W / 2, H / 2, W * 0.9);
       }
     }
+    ctx.globalAlpha = 1;
     for (const t of f.texts) {
       if (!(t.alpha > 0)) continue;
       const px = Math.max(1, Math.round(t.size * H)), lines = String(t.text).split('\n');
@@ -523,6 +708,9 @@
   // The plate behind a text with a backdrop: internal/palette: Plate, as
   // much of it as PlateAlpha.
   const PLATE = 'rgba(8, 9, 12, 0.85)';
+  // Where a file is missing the preview says so, in the colours of the
+  // dark look (internal/palette: Dark.Surface, Dark.Text).
+  const MISSING = '#16171a', MISSING_TEXT = '#ecebe6';
 
   // rounded makes the path of a rectangle with corners of radius r.
   function rounded(ctx, x, y, w, h, r) {
@@ -570,10 +758,10 @@
   const QUALITY = { standard: { bpp: 0.12, sound: 128000 }, high: { bpp: 0.2, sound: 192000 } };
 
   const cancelled = () => new DOMException('The export was cancelled.', 'AbortError');
-  const megabytes = (n) => (n / 1048576).toFixed(1) + ' MB';
+  const megabytes = (n) => decimal(n / 1048576, 1) + ' MB';
   // span writes a length of time, in milliseconds, as minutes and seconds.
   const span = (ms) => { const s = Math.max(0, Math.round(ms / 1000)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
-  const rate = (fps) => Math.round(fps * 100) / 100 + ' fps';
+  const rate = (fps) => String(Math.round(fps * 100) / 100).replace('.', mark()) + ' fps';
   const soundName = (cfg) => (cfg.codec === 'opus' ? 'Opus' : 'AAC');
   const videoBits = (W, H, fps, q) => Math.max(300000, Math.round(W * H * fps * q.bpp));
   const copyOf = (d) => (d instanceof ArrayBuffer ? new Uint8Array(d) : new Uint8Array(d.buffer, d.byteOffset, d.byteLength)).slice();
@@ -709,9 +897,9 @@
         if (err) reject(err); else resolve();
       };
       const ok = () => done(null);
-      const bad = () => done(new Error(what + ' failed'));
+      const bad = () => done(new Error(t('{0} failed', what)));
       const stop = () => done(cancelled());
-      const timer = setTimeout(() => done(new Error(what + ' took too long')), ms);
+      const timer = setTimeout(() => done(new Error(t('{0} took too long', what))), ms);
       for (const e of events) el.addEventListener(e, ok);
       el.addEventListener('error', bad);
       signal.addEventListener('abort', stop);
@@ -753,7 +941,7 @@
       if (!el.complete || el.naturalWidth === 0) await el.decode();
       return;
     }
-    if (el.readyState < 2) await waitFor(el, ['loadeddata'], 15000, 'loading the video', signal);
+    if (el.readyState < 2) await waitFor(el, ['loadeddata'], 15000, t('loading the video'), signal);
     if (pictured.has(el)) {
       await pictured.get(el);
       pictured.delete(el);
@@ -787,9 +975,9 @@
         grace = setTimeout(show, 250);
         settle();
       };
-      const onError = () => done(new Error('seeking the video failed'));
+      const onError = () => done(new Error(t('{0} failed', t('seeking the video'))));
       const onAbort = () => done(cancelled());
-      const timer = setTimeout(() => done(new Error('seeking the video took too long')), 10000);
+      const timer = setTimeout(() => done(new Error(t('{0} took too long', t('seeking the video')))), 10000);
       el.addEventListener('seeked', onSeeked);
       el.addEventListener('error', onError);
       signal.addEventListener('abort', onAbort);
@@ -797,6 +985,20 @@
       el.currentTime = target;
     });
   }
+
+  // ease is the curve of a fade (internal/timeline: Ease), and level how
+  // much of a clip of the plan sounds u seconds into it (Clip.Level): the
+  // film is mixed along the same curve the preview plays and the timeline
+  // draws.
+  const ease = (x) => { x = Math.max(0, Math.min(1, x)); return x * x * (3 - 2 * x); };
+  function level(clip, u) {
+    const d = clip.duration / US, fi = clip.fadeIn / US, fo = clip.fadeOut / US;
+    let a = 1;
+    if (fi > 0 && u < fi) a = u / fi;
+    if (fo > 0 && d - u < fo) a = Math.min(a, (d - u) / fo);
+    return ease(a);
+  }
+  const CURVE = 200; // points of a fade's curve to the second
 
   // encodeSound mixes the sound of the film as the editor planned it, a
   // slice at a time, and encodes it. It answers the chunks and what a
@@ -847,11 +1049,19 @@
         for (const clip of plan.audio) {
           const buffer = sources.get(clip.assetId), start = clip.start / US, end = (clip.start + clip.duration) / US;
           if (!buffer || end <= t0 || start >= t1) continue;
-          const node = ctx.createBufferSource(), gain = ctx.createGain(), at = Math.max(start, t0);
+          const node = ctx.createBufferSource(), gain = ctx.createGain(), at = Math.max(start, t0), until = Math.min(end, t1);
           node.buffer = buffer;
-          gain.gain.value = clip.gain;
+          // The loudness of its track, along its fades where this slice has
+          // part of one: the curve is drawn point by point.
+          const fades = (clip.fadeIn > 0 && at - start < clip.fadeIn / US) || (clip.fadeOut > 0 && end - until < clip.fadeOut / US);
+          const points = Math.ceil((until - at) * CURVE) + 1;
+          if (fades && points >= 2 && until - at > 0.001) {
+            const curve = new Float32Array(points);
+            for (let i = 0; i < points; i++) curve[i] = clip.gain * level(clip, at - start + ((until - at) * i) / (points - 1));
+            gain.gain.setValueCurveAtTime(curve, at - t0, until - at);
+          } else gain.gain.value = clip.gain * level(clip, (at + until) / 2 - start);
           node.connect(gain).connect(ctx.destination);
-          node.start(at - t0, clip.in / US + (at - start), Math.min(end, t1) - at);
+          node.start(at - t0, clip.in / US + (at - start), until - at);
         }
         const mix = await ctx.startRendering();
         const left = mix.getChannelData(0), right = mix.numberOfChannels > 1 ? mix.getChannelData(1) : left;
@@ -869,7 +1079,7 @@
       await enc.flush();
       check();
       if (!store.count) return null;
-      if (cfg.codec !== 'opus' && !description) throw new Error('the encoder did not describe its sound');
+      if (cfg.codec !== 'opus' && !description) throw new Error(t('the encoder did not describe its sound'));
       return { store, description };
     } finally {
       if (enc.state !== 'closed') enc.close();
@@ -890,7 +1100,7 @@
 
   function cannotExport() {
     if (typeof VideoEncoder === 'undefined' || typeof VideoFrame === 'undefined') {
-      return 'MP4 export needs WebCodecs, which this browser does not have. Use a recent Chrome, Edge, Safari or Firefox; you can still edit and save the project here.';
+      return t('MP4 export needs WebCodecs, which this browser does not have. Use a recent Chrome, Edge, Safari or Firefox; you can still edit and save the project here.');
     }
     return '';
   }
@@ -899,7 +1109,7 @@
   // It answers why the film cannot be made here, or nothing, and asks what
   // film to make.
   SSVE.startExport = entry(() => {
-    const why = exporting ? 'An export is already running.' : cannotExport();
+    const why = exporting ? t('An export is already running.') : cannotExport();
     if (!why) later(askExport);
     return why;
   });
@@ -942,12 +1152,12 @@
     try { s = go('state'); } catch (e) { return; }
     for (const r of document.querySelectorAll('input[name="export-format"]')) r.checked = r.value === s.width + 'x' + s.height;
     const q = quality(), bytes = ((s.duration / US) * (videoBits(s.width, s.height, s.fps, q) + q.sound)) / 8;
-    $('export-summary').textContent = s.width + ' × ' + s.height + ' · ' + rate(s.fps) + ' · ' + span(s.duration / 1000) + ' · about ' + megabytes(bytes);
+    $('export-summary').textContent = s.width + ' × ' + s.height + ' · ' + rate(s.fps) + ' · ' + span(s.duration / 1000) + ' · ' + t('about {0}', megabytes(bytes));
     const [cfg, acfg] = await Promise.all([pickVideo(s.width, s.height, s.fps, q), pickAudio(q)]);
     if (mine !== summaries) return;
     $('export-plan').textContent = !cfg
-      ? 'This browser has no H.264 encoder for a film of ' + s.width + ' by ' + s.height + '.'
-      : 'H.264 video' + (acfg ? ' with ' + soundName(acfg) + ' sound' : ', without sound: this browser cannot encode it') + ', made on this device.';
+      ? t('This browser has no H.264 encoder for a film of {0} by {1}.', s.width, s.height)
+      : acfg ? t('H.264 video with {0} sound, made on this device.', soundName(acfg)) : t('H.264 video, without sound: this browser cannot encode it. Made on this device.');
     $('export-start').disabled = !cfg;
   }
 
@@ -966,7 +1176,7 @@
     const times = () => {
       const now = performance.now();
       $('export-elapsed').textContent = span(now - began);
-      $('export-eta').textContent = part > 0.02 && part < 1 ? 'about ' + span(((now - framesBegan) * (1 - part)) / part) : '–';
+      $('export-eta').textContent = part > 0.02 && part < 1 ? t('about {0}', span(((now - framesBegan) * (1 - part)) / part)) : '–';
     };
     const progress = (text, done) => {
       part = done;
@@ -975,7 +1185,7 @@
       if (done === undefined) bar.removeAttribute('value'); else bar.value = done;
       times();
     };
-    exporting = () => { progress('Cancelling…'); abort.abort(); };
+    exporting = () => { progress(t('Cancelling…')); abort.abort(); };
     const clock = setInterval(times, 500);
     const video = { failure: null, wake: null };
     const elements = new Map(); // "key|track" -> {el, at}
@@ -983,7 +1193,7 @@
     try {
       step('run');
       $('export-codec').textContent = '–';
-      progress('Getting ready…');
+      progress(t('Getting ready…'));
       if (!dialog.open) dialog.showModal();
       $('export-run').focus(); // off the button that started it: Enter again must not cancel
       const plan = go('exportBegin');
@@ -991,7 +1201,7 @@
       lock(true);
       const W = plan.width, H = plan.height, fps = plan.fpsNum / plan.fpsDen;
       const cfg = await pickVideo(W, H, fps, q);
-      if (!cfg) throw new Error('this browser has no H.264 encoder for a film of ' + W + ' by ' + H);
+      if (!cfg) throw new Error(t('this browser has no H.264 encoder for a film of {0} by {1}', W, H));
       const encodes = (sound) => { $('export-codec').textContent = 'H.264' + (sound ? ' + ' + soundName(sound) : '') + ' · ' + W + ' × ' + H + ' · ' + rate(fps); };
 
       // What the film will lack, or cost, is asked before the work starts.
@@ -999,23 +1209,23 @@
       let acfg = null, silent = '';
       if (plan.audio.length) {
         acfg = await pickAudio(q);
-        if (!acfg) silent = 'this browser cannot encode sound (AAC or Opus)';
-        else if (soundBytes(plan) > SOUND_BUDGET) { acfg = null; silent = 'its sound is too long to mix in memory'; }
-        if (silent) doubts.push('The film will have no sound: ' + silent + '.');
+        if (!acfg) silent = t('this browser cannot encode sound (AAC or Opus)');
+        else if (soundBytes(plan) > SOUND_BUDGET) { acfg = null; silent = t('its sound is too long to mix in memory'); }
+        if (silent) doubts.push(t('The film will have no sound: {0}.', silent));
       }
       const size = ((plan.durationUs / US) * (cfg.bitrate + (acfg ? acfg.bitrate : 0))) / 8;
-      if (size > BIG_FILM) doubts.push('The film will be about ' + megabytes(size) + ', kept in memory until it is saved.');
-      if (doubts.length && !window.confirm(doubts.join('\n') + '\n\nExport anyway?')) { abort.abort(); throw cancelled(); }
+      if (size > BIG_FILM) doubts.push(t('The film will be about {0}, kept in memory until it is saved.', megabytes(size)));
+      if (doubts.length && !window.confirm(doubts.join('\n') + '\n\n' + t('Export anyway?'))) { abort.abort(); throw cancelled(); }
       encodes(acfg);
 
       let audio = null;
       if (acfg) {
-        progress('Mixing the sound…');
+        progress(t('Mixing the sound…'));
         try {
           audio = await encodeSound(plan, acfg, signal);
         } catch (e) {
           if (signal.aborted) throw e;
-          silent = 'the sound could not be encoded (' + reason(e) + ')';
+          silent = t('the sound could not be encoded ({0})', reason(e));
         }
         if (!audio) encodes(null);
       }
@@ -1031,7 +1241,7 @@
               const c = dc.colorSpace;
               color = { primaries: c.primaries, transfer: c.transfer, matrix: c.matrix, fullRange: c.fullRange };
             }
-            if (chunk.timestamp <= last) throw new Error('the encoder put the frames out of order (B-frames), which this export does not write');
+            if (chunk.timestamp <= last) throw new Error(t('the encoder put the frames out of order (B-frames), which this export does not write'));
             last = chunk.timestamp;
             frames.add(chunk, chunk.type === 'key' ? 1 : 0);
           } catch (e) {
@@ -1069,7 +1279,7 @@
       const stamp = (i) => Math.round((i * US * plan.fpsDen) / plan.fpsNum);
       const keyEvery = Math.max(1, Math.round(2 * fps));
       let breath = (framesBegan = performance.now());
-      progress('Encoding the video…', 0);
+      progress(t('Encoding the video…'), 0);
       for (let i = 0; i < plan.frames; i++) {
         check();
         // What shows in the middle of the frame: a time safely inside it, in the film and in every source.
@@ -1087,16 +1297,16 @@
         try { venc.encode(shot, { keyFrame: i % keyEvery === 0 }); } finally { shot.close(); }
         if (venc.encodeQueueSize > 4) await drained(venc, 2, video, signal);
         if (performance.now() - breath > 40) {
-          progress('Encoding the video…', (i + 1) / plan.frames);
+          progress(t('Encoding the video…'), (i + 1) / plan.frames);
           await breathe();
           breath = performance.now();
         }
       }
       check();
-      progress('Writing the file…');
+      progress(t('Writing the file…'));
       await venc.flush();
       check();
-      if (!avcc || frames.count !== plan.frames) throw new Error('the encoder gave ' + frames.count + ' of ' + plan.frames + ' frames');
+      if (!avcc || frames.count !== plan.frames) throw new Error(t('the encoder gave {0} of {1} frames', frames.count, plan.frames));
 
       go('muxBegin', id, avcc, color, audio ? { codec: acfg.codec, sampleRate: RATE, channels: CHANNELS, description: audio.description || undefined } : null);
       const tell = (name, store) => {
@@ -1113,12 +1323,12 @@
       }
       const film = new Blob(parts, { type: 'video/mp4' });
       save('ssve-export.mp4', film);
-      const lacks = plan.audio.length && !audio ? silent || 'its media holds no sound' : '';
+      const lacks = plan.audio.length && !audio ? silent || t('its media holds no sound') : '';
       outcome = lacks
-        ? 'Exported without audio: ssve-export.mp4 (' + megabytes(film.size) + '). ' + lacks.charAt(0).toUpperCase() + lacks.slice(1) + '.'
-        : 'Exported ssve-export.mp4 (' + megabytes(film.size) + ').';
+        ? t('Exported without audio: {0} ({1}). {2}.', 'ssve-export.mp4', megabytes(film.size), lacks.charAt(0).toUpperCase() + lacks.slice(1))
+        : t('Exported {0} ({1}).', 'ssve-export.mp4', megabytes(film.size));
     } catch (e) {
-      outcome = signal.aborted ? 'Export cancelled.' : 'Export failed: ' + reason(e).replace(/[.\s]+$/, '') + '.';
+      outcome = signal.aborted ? t('Export cancelled.') : t('Export failed: {0}.', reason(e).replace(/[.\s]+$/, ''));
     } finally {
       clearInterval(clock);
       if (venc && venc.state !== 'closed') venc.close();
@@ -1178,12 +1388,15 @@
         if (e.detail > 0) focusEditor();
       });
     }
-    // theme.js changes the look; the keyboard goes back as above.
+    // theme.js changes the look, and lang.js the language; the keyboard
+    // goes back as above.
     $('btn-theme').addEventListener('click', (e) => { if (e.detail > 0) focusEditor(); });
+    const picker = $('lang');
+    if (picker) picker.addEventListener('change', () => focusEditor());
     // A press on the bar that hits no button leaves the keyboard where it
     // is, and a click on the status line gives it back, unless it selected
     // some of the words there.
-    $('bar').addEventListener('mousedown', (e) => { if (!e.target.closest('button, a')) e.preventDefault(); });
+    $('bar').addEventListener('mousedown', (e) => { if (!e.target.closest('button, a, select')) e.preventDefault(); });
     $('foot').addEventListener('click', (e) => { if (!e.target.closest('a') && String(getSelection()) === '') focusEditor(); });
 
     const shortcuts = $('shortcuts');
@@ -1210,7 +1423,14 @@
     dialog.addEventListener('cancel', (e) => { if (exporting) { e.preventDefault(); exporting(); } });
     // A browser may close a dialog without asking (a second Escape in a
     // row): an export never runs on without the dialog that can cancel it.
-    dialog.addEventListener('close', () => { if (exporting) exporting(); focusEditor(); });
+    // The browser tells of a closing a moment after it, with its next
+    // frame: by then the dialog may be open again for another film, which
+    // is not this closing's to cancel.
+    dialog.addEventListener('close', () => {
+      if (dialog.open) return;
+      if (exporting) exporting();
+      focusEditor();
+    });
 
     // The keys the page takes itself. The editor has its own for when the
     // keyboard is inside it; these work from the bar as well.
@@ -1280,21 +1500,24 @@
     wire();
     takePending().then((files) => { if (files.length) importFiles(files); });
     try {
-      if (typeof WebAssembly !== 'object' || typeof Go !== 'function') throw new Error('this browser does not run WebAssembly');
+      if (typeof WebAssembly !== 'object' || typeof Go !== 'function') throw new Error(t('this browser does not run WebAssembly'));
       const program = new Go();
       const res = await fetch(WASM);
-      if (!res.ok) throw new Error('the download answered ' + res.status);
+      if (!res.ok) throw new Error(t('the download answered {0}', res.status));
       const streamed = typeof WebAssembly.instantiateStreaming === 'function' && (res.headers.get('Content-Type') || '').startsWith('application/wasm');
       const { instance } = streamed
         ? await WebAssembly.instantiateStreaming(res, program.importObject)
         : await WebAssembly.instantiate(await res.arrayBuffer(), program.importObject);
       const l = $('loading');
-      if (l) l.textContent = 'Starting the editor…';
+      if (l) {
+        l.removeAttribute('data-t'); // from here on this script says what the notice says
+        l.textContent = t('Starting the editor…');
+      }
       await program.run(instance);
       // The program runs for as long as the page: it has ended only if it crashed.
-      fatal('The editor stopped unexpectedly. Reload the page to start it again; what was not saved is lost.');
+      fatal(t('The editor stopped unexpectedly. Reload the page to start it again; what was not saved is lost.'));
     } catch (e) {
-      fatal('The editor could not start: ' + reason(e) + '. Reload the page to try again.');
+      fatal(t('The editor could not start: {0}. Reload the page to try again.', reason(e)));
     }
   }
 

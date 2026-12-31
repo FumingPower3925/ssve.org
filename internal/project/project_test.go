@@ -58,7 +58,7 @@ func TestSaveLoadRoundTrip(t *testing.T) {
 	}
 	s := string(data)
 	for _, want := range []string{
-		"{\n  \"version\": 1,", `"fpsNum": 30`, `"fpsDen": 1`, `"id": "video-1"`, `"name": "Video"`, `"kind": "music"`,
+		"{\n  \"version\": 2,", `"fpsNum": 30`, `"fpsDen": 1`, `"id": "video-1"`, `"name": "Video"`, `"kind": "music"`,
 		`"size": 123456`, `"hash": "s1:00ff"`, `"duration": 10000000`, `"text": "héllo \"q\" <b>"`, `"color": "#ff000080"`,
 	} {
 		if !strings.Contains(s, want) {
@@ -95,7 +95,7 @@ func TestSaveNeverWritesNull(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if q.Assets == nil || q.Tracks[0].Clips == nil {
+	if q.Assets == nil || q.Tracks[1].Clips == nil {
 		t.Fatal("loaded slices are nil")
 	}
 }
@@ -143,7 +143,7 @@ func TestLoadSortsClips(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unsorted text clips refused: %v", err)
 	}
-	clips := q.Tracks[3].Clips
+	clips := q.Tracks[0].Clips
 	if len(clips) != 2 || clips[0].ID != "t8" || clips[0].Start > clips[1].Start {
 		t.Fatalf("not sorted: %+v", clips)
 	}
@@ -157,9 +157,9 @@ func TestLoadSortsClips(t *testing.T) {
 // swapClips exchanges the two text clips of a saved sample project.
 func swapClips(t *testing.T, s string) string {
 	t.Helper()
-	open := strings.LastIndex(s, `"clips": [`)
+	open := strings.Index(s, `"clips": [`) // of the first track, which holds the texts
 	body := s[open+len(`"clips": [`):]
-	end := strings.LastIndex(body, "]\n    }\n  ]")
+	end := strings.Index(body, "]\n    }")
 	if end < 0 {
 		t.Fatalf("setup: text track not found in\n%s", s)
 	}
@@ -248,7 +248,7 @@ func TestLoadTellsFilesApart(t *testing.T) {
 	}{
 		{"legacy .ssve", legacy, ErrLegacy},
 		{"legacy, minimal", `{"tracks":[],"assets":[]}`, ErrLegacy},
-		{"newer format", `{"version": 2, "name": "x", "scenes": []}`, ErrNewer},
+		{"newer format", `{"version": 3, "name": "x", "scenes": []}`, ErrNewer},
 		{"version zero", `{"version": 0, "tracks": []}`, ErrNotProject},
 		{"negative version", `{"version": -1}`, ErrNotProject},
 		{"version as text", `{"version": "1"}`, ErrNotProject},
@@ -269,7 +269,7 @@ func TestLoadTellsFilesApart(t *testing.T) {
 	if !strings.HasPrefix(ErrLegacy.Error(), "This project was created with an older version of SSVE") {
 		t.Errorf("legacy message: %q", ErrLegacy)
 	}
-	if _, err := Load([]byte(`{"version": 3}`)); err == nil || !strings.Contains(err.Error(), "file format 3") {
+	if _, err := Load([]byte(`{"version": 4}`)); err == nil || !strings.Contains(err.Error(), "file format 4") {
 		t.Errorf("newer version not named: %v", err)
 	}
 	// A byte order mark in front does not hide a good file.
@@ -293,7 +293,7 @@ func TestBackdropIsOptional(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a file without backdrops: %v", err)
 	}
-	texts := p.Tracks[3].Clips
+	texts := p.Tracks[0].Clips
 	if len(texts) != 2 || texts[0].Overlay.Backdrop || texts[1].Overlay.Backdrop {
 		t.Fatalf("%+v", texts)
 	}
@@ -370,7 +370,7 @@ func TestSizeLimits(t *testing.T) {
 	p := timeline.New("big")
 	text := strings.Repeat("x", timeline.MaxText)
 	for i := range 2200 {
-		p.Tracks[3].Clips = append(p.Tracks[3].Clips, timeline.Clip{ID: "t" + string(rune('a'+i%26)) + strings.Repeat("9", i/26+1), Duration: sec,
+		p.Tracks[0].Clips = append(p.Tracks[0].Clips, timeline.Clip{ID: "t" + string(rune('a'+i%26)) + strings.Repeat("9", i/26+1), Duration: sec,
 			Overlay: &timeline.Overlay{Text: text, X: 0.5, Y: 0.5, Size: 0.1, Color: "#fff"}})
 	}
 	if _, err := Save(p); !errors.Is(err, ErrTooLarge) {
@@ -419,8 +419,13 @@ func FuzzLoad(f *testing.F) {
 		`{"id":"music-1","name":"M","kind":"music","volume":1,"muted":false,"clips":[]},{"id":"text-1","name":"T","kind":"text","volume":1,"muted":false,"clips":[` +
 		`{"id":"t1","start":0,"in":0,"duration":2000000,"overlay":{"text":"a","fadeIn":0,"fadeOut":0,"x":0.5,"y":0.15,"size":0.05,"color":"#38bdf8","backdrop":true}}]}]}`))
 	f.Add([]byte(`{"name":"old","created":"x","tracks":[],"textOverlays":[],"assets":[]}`))
+	f.Add([]byte(`{"version":3}`))
 	f.Add([]byte(`{"version":2}`))
 	f.Add([]byte(`{"version":1}`))
+	f.Add([]byte(formatOne))
+	if two, err := Save(layered(f)); err == nil {
+		f.Add(two)
+	}
 	f.Add([]byte(`[]`))
 	f.Add([]byte("\xef\xbb\xbf{}"))
 	f.Fuzz(func(t *testing.T, data []byte) {
@@ -452,4 +457,141 @@ func FuzzLoad(f *testing.F) {
 		}
 		p.FrameCount()
 	})
+}
+
+// formatOne is a project file as the first format wrote it: version 1, one
+// track of each kind, no fade and no mute on a clip of media.
+const formatOne = `{
+  "version": 1,
+  "name": "holiday",
+  "width": 1920,
+  "height": 1080,
+  "fpsNum": 30,
+  "fpsDen": 1,
+  "nextId": 7,
+  "assets": [
+    {"id": "a1", "name": "beach.mp4", "kind": "video", "duration": 10000000, "width": 1920, "height": 1080, "size": 4096, "hash": "s1:00ff"},
+    {"id": "a2", "name": "voice.wav", "kind": "audio", "duration": 4000000}
+  ],
+  "tracks": [
+    {"id": "video-1", "name": "Video", "kind": "video", "volume": 1, "muted": false, "clips": [
+      {"id": "c3", "assetId": "a1", "start": 0, "in": 0, "duration": 6000000},
+      {"id": "c4", "assetId": "a1", "start": 6000000, "in": 6000000, "duration": 4000000}]},
+    {"id": "audio-1", "name": "Audio", "kind": "audio", "volume": 0.8, "muted": false, "clips": [
+      {"id": "c5", "assetId": "a2", "start": 1000000, "in": 0, "duration": 4000000}]},
+    {"id": "music-1", "name": "Music", "kind": "music", "volume": 1, "muted": true, "clips": []},
+    {"id": "text-1", "name": "Text", "kind": "text", "volume": 1, "muted": false, "clips": [
+      {"id": "t6", "start": 0, "in": 0, "duration": 3000000, "overlay": {"text": "Title", "fadeIn": 500000, "fadeOut": 500000, "x": 0.5, "y": 0.85, "size": 0.08, "color": "#ffffff", "backdrop": true}}]}
+  ]
+}`
+
+// A file of the first format still opens, as the project it always was. It
+// becomes a project of this format, and is saved as one.
+func TestOlderFormatStillOpens(t *testing.T) {
+	p, err := Load([]byte(formatOne))
+	if err != nil {
+		t.Fatalf("a version 1 file: %v", err)
+	}
+	if p.Version != timeline.SchemaVersion || timeline.SchemaVersion != 2 || timeline.OldestVersion != 1 {
+		t.Fatalf("opened as version %d (this format is %d, the oldest read %d)", p.Version, timeline.SchemaVersion, timeline.OldestVersion)
+	}
+	if p.Name != "holiday" || p.Width != 1920 || len(p.Assets) != 2 || len(p.Tracks) != 4 || p.ClipCount() != 4 {
+		t.Fatalf("%+v", p)
+	}
+	_, cut, _ := p.FindClip("c4")
+	_, title, _ := p.FindClip("t6")
+	if cut.In != 6*sec || cut.FadeIn != 0 || cut.FadeOut != 0 || cut.Muted || !title.Overlay.Backdrop || title.Overlay.FadeIn != sec/2 {
+		t.Fatalf("clips %+v %+v", cut, title.Overlay)
+	}
+	if tr, _ := p.Track("music-1"); !tr.Muted {
+		t.Fatal("the music track was muted")
+	}
+	// Its tracks lie as this format lays them: the titles on top, then the
+	// picture and the sound in the order they had.
+	var order []string
+	for _, tr := range p.Tracks {
+		order = append(order, tr.ID)
+	}
+	if strings.Join(order, " ") != "text-1 video-1 audio-1 music-1" {
+		t.Fatalf("tracks in the order %v", order)
+	}
+	// It plays as it did: the video with its sound, the voice at its volume.
+	f := p.Compose(2 * sec)
+	if len(f.Videos) != 1 || f.Videos[0].Alpha != 1 || len(f.Audio) != 2 || len(f.Texts) != 1 {
+		t.Fatalf("frame %+v", f)
+	}
+	data, err := Save(p)
+	if err != nil || !strings.HasPrefix(string(data), "{\n  \"version\": 2,") {
+		t.Fatalf("%v: saved as:\n%.60s", err, data)
+	}
+	// Nothing of this format is written for a project that uses none of
+	// it: the one fade is the title's, the one mute the music track's.
+	s := string(data)
+	if strings.Count(s, `"fadeIn"`) != 1 || strings.Count(s, `"fadeOut"`) != 1 || strings.Count(s, `"muted": true`) != 1 || strings.Contains(s, `"music":`) {
+		t.Errorf("the saved file names what the project does not use:\n%s", s)
+	}
+	q, err := Load(data)
+	if err != nil || !reflect.DeepEqual(p, q) {
+		t.Fatalf("round trip: %v", err)
+	}
+	// The same file, said to be of a format not yet made, is not read.
+	if _, err := Load([]byte(strings.Replace(formatOne, `"version": 1`, `"version": 3`, 1))); !errors.Is(err, ErrNewer) {
+		t.Fatalf("version 3: %v", err)
+	}
+}
+
+// layered is a project that uses what the second format added: two video
+// tracks, fades, a muted clip, the sound of a video on an audio track, a
+// file marked as music, and no music track.
+func layered(t testing.TB) timeline.Project {
+	t.Helper()
+	p := timeline.New("layers")
+	step := func(q timeline.Project, _ string, err error) timeline.Project {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return q
+	}
+	must := func(q timeline.Project, err error) timeline.Project { return step(q, "", err) }
+	p = step(p.AddAsset(timeline.Asset{Name: "v.mp4", Kind: timeline.AssetVideo, Duration: 10 * sec}))
+	p = step(p.AddAsset(timeline.Asset{Name: "song.mp3", Kind: timeline.AssetAudio, Duration: 60 * sec, Music: true}))
+	p = step(p.AddAsset(timeline.Asset{Name: "i.png", Kind: timeline.AssetImage}))
+	p = step(p.AddClip("video-1", "a1", 0))
+	p = step(p.AddTrack(timeline.TrackVideo))
+	p = step(p.AddClip(p.Tracks[1].ID, "a3", 2*sec))
+	p = must(p.SetFades(p.Tracks[1].Clips[0].ID, sec, 2*sec))
+	p = step(p.DetachAudio(p.Tracks[2].Clips[0].ID))
+	p = must(p.RemoveTrack("music-1"))
+	return p
+}
+
+func TestSecondFormatRoundTrip(t *testing.T) {
+	p := layered(t)
+	data, err := Save(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(data)
+	for _, want := range []string{`"version": 2`, `"fadeIn": 1000000`, `"fadeOut": 2000000`, `"muted": true`, `"music": true`} {
+		if !strings.Contains(s, want) {
+			t.Errorf("saved project lacks %s:\n%s", want, s)
+		}
+	}
+	if strings.Count(s, `"music": true`) != 1 || strings.Contains(s, `"music": false`) || strings.Contains(s, `"kind": "music"`) {
+		t.Errorf("what is music:\n%s", s)
+	}
+	q, err := Load(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(p, q) {
+		t.Fatalf("round trip changed the project:\n%+v\n%+v", p, q)
+	}
+	// The sound of the video is on the audio track, and the film has no
+	// music track: neither is a project of the first format.
+	tr, _ := q.Track("audio-1")
+	if len(tr.Clips) != 1 || tr.Clips[0].AssetID != "a1" || len(q.Tracks) != 4 {
+		t.Fatalf("%+v", q.Tracks)
+	}
 }

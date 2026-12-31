@@ -4,6 +4,15 @@
 // the two cannot drift apart: the bar above the editor and a panel drawn
 // inside it are the same grey because both read the same line of this file.
 //
+// The colours are those of a cutting room. The dark appearance is the
+// room with the lights down: charcoal, not black, and never blue. The
+// light one is the paper of the notes kept beside the table. What acts is
+// lit amber, as a safelight is; what marks a place on the film, the
+// playhead and the cut of the blade, is the vermilion of the grease
+// pencil a cut was once marked with. The clips are muted, as the leaders
+// of reels are, so that the picture in the preview stays the brightest
+// thing in the window.
+//
 // Every pair of colours that carries text is checked against WCAG AA
 // (4.5:1) by this package's test.
 package palette
@@ -43,38 +52,47 @@ type Colors struct {
 // Light and Dark are the two appearances.
 var (
 	Light = Colors{
-		Background: "#f3f4f7", Surface: "#ffffff", SurfaceHover: "#eef0f4", SurfacePressed: "#e2e5eb",
-		Border: "#dde1e8", BorderStrong: "#c2c8d3",
-		Text: "#14171c", TextMuted: "#566070",
-		Accent: "#2563eb", AccentHover: "#1d4ed8", AccentPressed: "#1e40af", AccentText: "#ffffff",
-		Link:   "#1d4ed8",
-		Danger: "#b91c1c", Warning: "#b45309", Success: "#15803d",
-		Focus: "#2563eb",
-		Matte: "#1b1e24", MatteText: "#aab2c0",
+		Background: "#f5f3ee", Surface: "#ffffff", SurfaceHover: "#efece5", SurfacePressed: "#e4e0d6",
+		Border: "#dcd8ce", BorderStrong: "#b9b4a8",
+		Text: "#1a1916", TextMuted: "#5e5b53",
+		Accent: "#d4902a", AccentHover: "#dea041", AccentPressed: "#bd7f22", AccentText: "#16130c",
+		Link:   "#8a5a0b",
+		Danger: "#b3361a", Warning: "#8a5a0b", Success: "#2f6b4c",
+		Focus: "#a86a10",
+		Matte: "#1c1d20", MatteText: "#a9a8a2",
 	}
 	Dark = Colors{
-		Background: "#0e1014", Surface: "#16191f", SurfaceHover: "#1e222a", SurfacePressed: "#272c36",
-		Border: "#252a33", BorderStrong: "#3a4150",
-		Text: "#e6e9ef", TextMuted: "#9aa3b2",
-		Accent: "#2563eb", AccentHover: "#2f6cf0", AccentPressed: "#1d4ed8", AccentText: "#ffffff",
-		Link:   "#8ab4ff",
-		Danger: "#f87171", Warning: "#fbbf24", Success: "#4ade80",
-		Focus: "#6ea0ff",
-		Matte: "#08090c", MatteText: "#9aa3b2",
+		Background: "#0f1012", Surface: "#16171a", SurfaceHover: "#1e2024", SurfacePressed: "#27292e",
+		Border: "#2a2c31", BorderStrong: "#44474e",
+		Text: "#ecebe6", TextMuted: "#9d9c96",
+		Accent: "#d4902a", AccentHover: "#e0a03c", AccentPressed: "#bd7f22", AccentText: "#16130c",
+		Link:   "#e6aa4f",
+		Danger: "#f0714c", Warning: "#e0b040", Success: "#7fbf9a",
+		Focus: "#e6aa4f",
+		Matte: "#0b0c0e", MatteText: "#9d9c96",
 	}
 )
 
 // The colours of the clips of each kind of track, the same in both
-// appearances, and of the text on them. The playhead is a pair of its own.
+// appearances, and of the text on them: steel for the picture, sage for a
+// voice, plum for music, sand for a title. The playhead is a pair of its
+// own, and what the blade marks is drawn in it too.
 const (
-	ClipVideo = "#2563eb"
-	ClipAudio = "#15803d"
-	ClipMusic = "#7c3aed"
-	ClipText  = "#b45309"
+	ClipVideo = "#48596b"
+	ClipAudio = "#3d6b63"
+	ClipMusic = "#6b4e71"
+	ClipText  = "#8a6a3b"
 	OnClip    = "#ffffff"
 
-	PlayheadLight = "#dc2626"
-	PlayheadDark  = "#ef4444"
+	PlayheadLight = "#d94826"
+	PlayheadDark  = "#ef5a34"
+)
+
+// The site's mark is a strip of film on a tile, cut in two: the tile is
+// the accent, and the film the ink that is written on it.
+const (
+	MarkTile = "#d4902a"
+	MarkInk  = "#16130c"
 )
 
 // Plate is the dark plate a text of the film can stand on, and PlateAlpha
@@ -88,11 +106,14 @@ const (
 // What the pages and the editor's interface share besides colours.
 const (
 	// Radius rounds the corners of controls, Panel those of panels and
-	// dialogs.
-	Radius = 6
-	Panel  = 10
+	// dialogs: barely, as the edges of milled metal are.
+	Radius = 4
+	Panel  = 6
 	// FontSize is the size of interface text.
 	FontSize = 13
+	// Mono is the type of what is measured: times, sizes, the names of
+	// tracks. The first of these fonts that a system has is used.
+	Mono = "ui-monospace, SFMono-Regular, Menlo, Consolas, Liberation Mono, DejaVu Sans Mono, monospace"
 )
 
 // RGB reads a colour written as "#rrggbb".
