@@ -60,7 +60,7 @@ Most web video editors upload your footage to remote servers, require accounts, 
 - **Text overlays** — Titles in 3 sizes (`S`, `M`, `L`), 3 vertical positions (`Bottom`, `Center`, `Top`), and 5 colors, with an optional dark backdrop and independent fade-in/fade-out curves.
 - **Hardware-accelerated MP4 export** — Renders frames locally and encodes H.264 video with AAC (or Opus fallback) via WebCodecs, muxed into standard ISO-BMFF MP4 by a pure-Go muxer (`internal/mp4mux`). Supports `1080p 16:9`, `720p 16:9`, `Vertical 9:16`, and `Square 1:1` in Standard or High quality, with live progress and cancellation.
 - **Portable JSON projects** — Saves edits as compact `project.ssve.json` files (format v2, strictly parsed with `encoding/json/v2` and backwards-compatible with v1). Media files are matched by content hash when relinked, so project files stay small and never embed raw video.
-- **Six languages** — English, Español, Français, Deutsch, Português, and Italiano, auto-detected from browser preferences with a live switcher that preserves the open project. Test suites verify translation parity across both `App` and `Page` catalogs.
+- **Eleven languages** — English, Català, Español, Français, Deutsch, Português, Italiano, 简体中文, 繁體中文, 日本語, and 한국어, auto-detected from browser preferences (`zh-TW`, `zh-HK`, and `zh-MO` get Traditional Chinese; `zh`, `zh-CN`, and `zh-SG` Simplified) with a live switcher that preserves the open project. Text is drawn with the system's own fonts, so no font ships with the site. Test suites verify translation parity across both `App` and `Page` catalogs.
 
 ### Keyboard Shortcuts
 
@@ -116,7 +116,7 @@ internal/
   mp4mux/            pure-Go ISO-BMFF MP4 muxer (H.264 + AAC/Opus; never holds media payloads)
   export/            export planning, frame schedule, and muxer chunk sizing
   project/           strict JSON project serialization (encoding/json/v2) with v1 -> v2 upgrade
-  i18n/              complete App & Page string catalogs in six languages
+  i18n/              complete App & Page string catalogs in eleven languages
   palette/           shared light/dark color system (tested to >= 4.5:1 text contrast)
   platform/          browser (web) and native (desktop) host adapters
   site/              gomponents pages, inline CSS/SVG art, icons, dev server, and static assets/

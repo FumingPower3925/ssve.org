@@ -83,6 +83,11 @@ kbd{display:inline-block;min-width:1.8em;padding:0 .45em;font:500 .75em/1.75 MON
 @media(max-width:36rem){.keys tr,.keys th,.keys td{display:block;width:auto}.keys tr{padding:.3rem 0}.keys th,.keys td{padding:0}.keys th{white-space:normal}}
 .keys h3{margin:0 0 .4rem;padding-bottom:.4rem;border-bottom:1px solid var(--line);font:500 .6875rem/1.6 MONO;letter-spacing:.1em;text-transform:uppercase;color:var(--mut)}
 .keys section{break-inside:avoid}
+:lang(zh),:lang(ja),:lang(ko){line-break:strict}
+:lang(zh),:lang(ja){word-break:auto-phrase}:lang(ko){word-break:keep-all}
+:lang(zh) h1,:lang(ja) h1,:lang(ko) h1{font-size:clamp(2rem,4.4vw,3.2rem);line-height:1.2;letter-spacing:0}
+:lang(zh) h2,:lang(ja) h2,:lang(ko) h2,:lang(zh) .creed h3,:lang(ja) .creed h3,:lang(ko) .creed h3{line-height:1.3;letter-spacing:0}
+:lang(zh) :is(.kicker,.over,.n,.k,.slate,.keys h3,.opts legend,.code,.art b),:lang(ja) :is(.kicker,.over,.n,.k,.slate,.keys h3,.opts legend,.code,.art b),:lang(ko) :is(.kicker,.over,.n,.k,.slate,.keys h3,.opts legend,.code,.art b){letter-spacing:.03em}
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}`
 
 const landingRules = `.wrap{max-width:72rem;margin:0 auto;padding:0 1.5rem}

@@ -232,12 +232,17 @@ func TestNoSentenceOfTheCatalogIsLeftOver(t *testing.T) {
 // with something filled in comes out whole.
 func TestTheEditorSpeaksEachLanguage(t *testing.T) {
 	for l, want := range map[i18n.Lang]string{
-		i18n.EN: "Language: English.",
-		i18n.ES: "Idioma: Español.",
-		i18n.FR: "Langue : Français.",
-		i18n.DE: "Sprache: Deutsch.",
-		i18n.PT: "Idioma: Português.",
-		i18n.IT: "Lingua: Italiano.",
+		i18n.EN:     "Language: English.",
+		i18n.ES:     "Idioma: Español.",
+		i18n.FR:     "Langue : Français.",
+		i18n.DE:     "Sprache: Deutsch.",
+		i18n.PT:     "Idioma: Português.",
+		i18n.IT:     "Lingua: Italiano.",
+		i18n.CA:     "Idioma: Català.",
+		i18n.ZHHans: "语言：简体中文。",
+		i18n.ZHHant: "語言：繁體中文。",
+		i18n.JA:     "言語：日本語。",
+		i18n.KO:     "언어: 한국어.",
 	} {
 		if got := i18n.App.Sprintf(l, "Language: %s.", l.Name()); got != want {
 			t.Errorf("%s: %q, want %q", l, got, want)

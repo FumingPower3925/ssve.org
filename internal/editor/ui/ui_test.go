@@ -2072,6 +2072,11 @@ func TestLanguageChangesWhatIsWritten(t *testing.T) {
 		{i18n.DE, []string{"MEDIEN", "Medien öffnen…", "Auswahl", "Klinge", "Einrasten", "Löschen", "Entf", "SPUREN", "AUDIOMIXER", "Musik", "MUSIK", "DE"}},
 		{i18n.PT, []string{"MÍDIA", "Abrir mídia…", "Seleção", "Lâmina", "Encaixe", "Excluir", "FAIXAS", "+ Vídeo", "+ Áudio", "MIXER DE ÁUDIO", "Música", "VÍDEO", "ÁUDIO", "PT"}},
 		{i18n.IT, []string{"MEDIA", "Apri media…", "Selezione", "Lama", "Aggancio", "Elimina", "Canc", "TRACCE", "MIXER AUDIO", "Musica", "MUSICA", "IT"}},
+		{i18n.CA, []string{"FITXERS", "Obre multimèdia…", "Selecciona", "Fulla", "Imant", "Elimina", "Supr", "PISTES", "+ Àudio", "MESCLADOR D’ÀUDIO", "Música", "VÍDEO", "MÚSICA", "Afegeix text", "CA"}},
+		{i18n.ZHHans, []string{"素材", "打开素材…", "选择", "刀片", "吸附", "删除", "Del", "轨道", "混音器", "+ 视频", "音乐", "视频", "添加文字", "简"}},
+		{i18n.ZHHant, []string{"媒體", "開啟媒體…", "選取", "刀片", "吸附", "刪除", "Del", "軌道", "混音器", "+ 影片", "音樂", "影片", "新增文字", "繁"}},
+		{i18n.JA, []string{"メディア", "メディアを開く…", "選択", "ブレード", "スナップ", "削除", "Del", "トラック", "オーディオミキサー", "+ ビデオ", "音楽", "ビデオ", "テキストを追加", "日"}},
+		{i18n.KO, []string{"미디어", "미디어 열기…", "선택", "블레이드", "스냅", "삭제", "Del", "트랙", "오디오 믹서", "+ 비디오", "음악", "비디오", "텍스트 추가", "한"}},
 	} {
 		c.SetLanguage(tc.lang, false)
 		tt.Frame()
@@ -2093,6 +2098,8 @@ func TestLanguageChangesWhatIsWritten(t *testing.T) {
 	}
 	// The menu of the bar lists each language by its own name, and
 	// choosing one says so in it.
+	c.SetLanguage(i18n.IT, false)
+	tt.Frame()
 	if err := tt.Click("IT"); err != nil {
 		t.Fatal(err)
 	}

@@ -24,9 +24,17 @@
   const root = document.documentElement;
   const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 
-  // The first part of a tag decides: es-MX is Spanish.
+  // The first part of a tag decides: es-MX is Spanish. Chinese is
+  // Traditional (zh-Hant) where the tag says that script, or none and the
+  // region of Taiwan, Hong Kong or Macao, and Simplified (zh-Hans) otherwise.
+  // This is what i18n.Parse does.
   const parse = (tag) => {
-    const v = String(tag || '').toLowerCase().split(/[-_]/)[0];
+    const parts = String(tag || '').trim().toLowerCase().split(/[-_]/);
+    let v = parts[0];
+    if (v === 'zh') {
+      const rest = parts.slice(1);
+      v = rest.includes('hant') ? 'zh-Hant' : rest.includes('hans') ? 'zh-Hans' : rest.some((p) => p === 'tw' || p === 'hk' || p === 'mo') ? 'zh-Hant' : 'zh-Hans';
+    }
     return own(NAMES, v) ? v : '';
   };
   const chosen = () => {
