@@ -1,121 +1,173 @@
-# Super Simple Video Editor (SSVE)
+<div align="center">
+  <img src="docs/assets/logo.svg" width="56" height="56" alt="SSVE logo" />
+  <h1>SSVE — Super Simple Video Editor</h1>
+  <p><em>Multi-track video editing right in your browser — 100% local, zero uploads, powered by Go, WebAssembly, WebGL 2, and WebCodecs.</em></p>
 
-A private video editor that runs in the browser, written in Go. Nothing is
-uploaded: editing, preview and MP4 export all happen on your device, and the
-site makes no third-party requests. It is served at <https://ssve.org>.
+  <p>
+    <a href="https://github.com/FumingPower3925/ssve.org/actions/workflows/ci.yml"><img src="https://github.com/FumingPower3925/ssve.org/actions/workflows/ci.yml/badge.svg" alt="CI status" /></a>
+    <a href="go.mod"><img src="https://img.shields.io/badge/Go-1.27.5-00ADD8?logo=go&logoColor=white" alt="Go 1.27.5" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0-blue" alt="License: AGPL-3.0" /></a>
+    <a href="https://ssve.org"><img src="https://img.shields.io/badge/Live-ssve.org-d4902a" alt="Live App: ssve.org" /></a>
+  </p>
 
-| Part | Made with |
+  <p>
+    <a href="https://ssve.org">Try Live</a> ·
+    <a href="#features">Features</a> ·
+    <a href="#architecture">Architecture</a> ·
+    <a href="#quick-start">Quick Start</a> ·
+    <a href="#self-hosting">Self-Hosting</a> ·
+    <a href="#contributing">Contributing</a> ·
+    <a href="#license">License</a>
+  </p>
+</div>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/editor-dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/editor-light.png" />
+  <img alt="SSVE multi-track browser video editor" src="docs/assets/editor-dark.png" width="100%" />
+</picture>
+
+<p align="center"><sub>Multi-track timeline (<code>Text</code>, <code>V2</code>, <code>V1</code>, <code>A1</code>, <code>Music</code>) with live waveforms, corner fade curves, real-time preview, and audio mixer — running locally in WebAssembly and WebGL 2.</sub></p>
+
+<details>
+<summary>Preview the landing page (light &amp; dark)</summary>
+<br />
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/landing-dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/landing-light.png" />
+  <img alt="SSVE landing page" src="docs/assets/landing-dark.png" width="100%" />
+</picture>
+</details>
+
+---
+
+## Why SSVE
+
+Most web video editors upload your footage to remote servers, require accounts, or ship heavy JavaScript bundles with third-party trackers. SSVE takes the opposite approach:
+
+- **0 bytes uploaded** — Verifiable in your browser's DevTools Network tab. Media is read locally from disk, decoded and mixed in the browser, and encoded on your own device. Even the Go/WASM core never holds raw media bytes.
+- **No accounts, watermarks, or tracking** — No sign-up, no cookies, no analytics, and no telemetry.
+- **Zero external CDNs and strict CSP** — Every page, script, and WebAssembly binary is self-hosted and content-hashed. [`_headers`](internal/site/assets/_headers) enforces `default-src 'self'`, `require-trusted-types-for 'script'`, `frame-ancestors 'none'`, and `Referrer-Policy: no-referrer`.
+- **Two direct Go dependencies, zero npm packages** — Built strictly on [`maragu.dev/gomponents`](https://maragu.dev/gomponents) and [`github.com/egoist/mygo`](https://github.com/egoist/mygo), with a plain JavaScript browser bridge and no bundler.
+- **Deterministic static output** — Compiled with `-trimpath -buildvcs=false`. Rebuilding from the same commit produces byte-for-byte identical files in `dist/`.
+
+## Features
+
+- **Multi-track timeline** — Starts with `Text`, `V1`, `A1`, and `Music`, with arbitrary additional video, audio, and music tracks. Higher video tracks composite over lower ones; all audio tracks and unmuted video sound mix together through the per-track Audio Mixer (0–200% gain and mute).
+- **Direct timeline editing** — Tool rail with Selection (`V`), Blade (`C`, with live cut-line preview under the pointer), Snap (`N`), Delete (`Del`), `+ Video`, and `+ Audio`. Right-click any clip to split here, split at playhead, detach audio onto its own track, mute, duplicate, reset fades, or delete; right-click any track header to add, mute, or remove tracks.
+- **Live waveforms and fade curves** — Decoded Web Audio waveforms draw across audio, music, and the lower edge of video clips. Drag top-corner fade handles directly on clips (or use Inspector sliders) to fade picture and sound identically in preview and export.
+- **Smart media library** — Import via picker, drag-and-drop, paste, or directly from the landing page. Displays decoded video/image thumbnails and audio waveforms with search and kind filters (`All`, `Video`, `Image`, `Audio`), and automatically distinguishes `AUDIO` from `MUSIC` using filename cues or stereo duration (≥ 30 s).
+- **Text overlays** — Titles in 3 sizes (`S`, `M`, `L`), 3 vertical positions (`Bottom`, `Center`, `Top`), and 5 colors, with an optional dark backdrop and independent fade-in/fade-out curves.
+- **Hardware-accelerated MP4 export** — Renders frames locally and encodes H.264 video with AAC (or Opus fallback) via WebCodecs, muxed into standard ISO-BMFF MP4 by a pure-Go muxer (`internal/mp4mux`). Supports `1080p 16:9`, `720p 16:9`, `Vertical 9:16`, and `Square 1:1` in Standard or High quality, with live progress and cancellation.
+- **Portable JSON projects** — Saves edits as compact `project.ssve.json` files (format v2, strictly parsed with `encoding/json/v2` and backwards-compatible with v1). Media files are matched by content hash when relinked, so project files stay small and never embed raw video.
+- **Six languages** — English, Español, Français, Deutsch, Português, and Italiano, auto-detected from browser preferences with a live switcher that preserves the open project. Test suites verify translation parity across both `App` and `Page` catalogs.
+
+### Keyboard Shortcuts
+
+| Shortcut | Action |
 | --- | --- |
-| Landing page, editor page and 404 page (static, accessible HTML) | Go + [gomponents](https://maragu.dev/gomponents), `internal/site` |
-| The editor: media, preview, transport, timeline, inspector, mixer | Go + [MyGo](https://github.com/egoist/mygo), drawn with WebGL 2 from WebAssembly, `internal/editor` |
-| Timeline model: clips, tracks, fades, undo and redo, frame composition | pure Go, `internal/timeline` |
-| What the pages and the editor say, in six languages | pure Go, `internal/i18n` |
-| Project files (JSON, read strictly with `encoding/json/v2`) | pure Go, `internal/project` |
-| MP4 muxer: H.264 with AAC or Opus, into ISO-BMFF | pure Go, `internal/mp4mux` and `internal/export` |
-| Media in the page: file picking, preview, WebCodecs encoding | plain JavaScript without a build step, `internal/site/assets/js` |
+| `Space` | Play or pause |
+| `←` / `→` | Step one frame back or forward (`Shift` + `←`/`→` jumps 1 second) |
+| `Home` / `End` | Jump to the start or end of the timeline |
+| `V` | Selection tool (move, trim, fade) |
+| `C` | Blade tool (click to cut at pointer) |
+| `S` | Split clip at playhead |
+| `N` | Toggle edge and playhead snapping |
+| `Delete` / `Backspace` | Delete selected clip |
+| `Ctrl/⌘ + Z` | Undo |
+| `Ctrl/⌘ + Shift + Z` or `Ctrl + Y` | Redo |
+| `Esc` | Cancel drag, exit blade, close menu, or deselect |
+| `+` / `−` | Zoom timeline in or out (`Ctrl/⌘ + wheel` zooms at pointer) |
+| `F` | Fit entire timeline into view |
+| `Ctrl/⌘ + S` | Save project (`project.ssve.json`) |
+| `?` or `F1` | Open keyboard shortcuts reference |
+| `F6` | Move focus between toolbar and editor |
 
-The landing page compiles the editor in the background when the connection
-and the device allow it, so the editor opens with its engine already cached.
+## Architecture
 
-Direct Go dependencies: `maragu.dev/gomponents` and `github.com/egoist/mygo`.
-There are no npm packages, no bundler and no CDN.
+The landing page preloads and compiles the editor WebAssembly module in the background when device and network conditions allow, so opening `/editor/` starts from cache. Everything runs inside the browser sandbox with no backend service.
 
-## Build
+```mermaid
+flowchart LR
+    subgraph Browser["Browser Sandbox (0 bytes uploaded)"]
+        Shell["Static HTML Shell<br/>gomponents · internal/site<br/>preloads WASM on /"]
+        WASM["Go / WebAssembly Editor<br/>MyGo WebGL 2 UI · internal/editor<br/>Timeline · Project · i18n"]
+        Bridge["Plain JS Media Bridge<br/>internal/site/assets/js/bridge.js<br/>HTML5 Video · Web Audio · Canvas"]
+        Export["WebCodecs + Pure-Go MP4 Muxer<br/>H.264 + AAC/Opus<br/>internal/export · internal/mp4mux"]
+        File["Local ssve-export.mp4<br/>& project.ssve.json"]
 
-Go 1.27.5 or later is all that is needed.
-
-```sh
-go run ./cmd/build                        # the whole site, in dist/
-go run ./cmd/build -serve 127.0.0.1:8080  # build it, then serve it as its host would
-go run ./cmd/build -site-only             # the pages and scripts again, around the editor already in dist/
-go run ./cmd/build -native                # also the desktop editor, as bin/ssve-editor
+        Shell -->|"loads hashed assets"| WASM
+        WASM <-->|"typed host calls<br/>no media bytes in Go"| Bridge
+        Bridge -->|"encoded chunks"| Export
+        Export -->|"downloads locally"| File
+    end
 ```
 
-`cmd/build` is the one place where the site is put together. It compiles
-`cmd/editor` for `js/wasm`, takes `wasm_exec.js` from the Go installation that
-compiled it, names every script and the WebAssembly file by a hash of its
-content (`ssve.<hash>.wasm`, `bridge.<hash>.js`, …) and writes those names
-into the pages, draws the icons and the social card, collects the licences of
-everything linked into the editor into `licenses.txt`, and replaces the output
-folder in one step. It refuses an output folder that is not a previous build
-(`/`, `.`, a folder with a `go.mod`, …).
+### Repository Layout
 
-The same commands, and the checks below, are [Mage](https://magefile.org)
-targets in `magefiles/`, a module of its own that leaves the two dependencies
-of the site alone. With `mage` installed, run `mage <target>` from the root of
-the repository; without it, `go tool -modfile=magefiles/go.mod mage <target>`
-does the same with the Mage that `magefiles/go.mod` pins.
-
-```sh
-mage -l                  # list the targets
-mage                     # mage build: the whole site, in dist/
-mage site                # the pages and scripts again, around the editor already in dist/
-mage serve               # build the site, then serve it on 127.0.0.1:8080
-mage native              # the desktop editor, as bin/ssve-editor
-mage wasm                # the editor alone for the browser, as bin/ssve.wasm
-mage check               # fmt, fix, vet, test and testWasm, one after the other
-mage lint                # golangci-lint v2.16.0, natively, for WebAssembly and on magefiles/
-mage fuzz                # each fuzz test for 15s (FUZZTIME=1m mage fuzz for longer)
-mage smoke               # the site in a real browser: CHROME=/path/to/chrome mage smoke
-mage clean               # remove dist/ and bin/
+```text
+cmd/
+  build/             builds dist/ (WASM, hashed assets, icons, licenses.txt) and serves locally
+  editor/            wires the editor controller, MyGo UI, and web/desktop host
+internal/
+  editor/            editing state, pointer/blade tools, context menus, media library, text styles
+    ui/              MyGo WebGL 2 interface, panels, timeline painting, layout tests
+  timeline/          pure-Go timeline model: tracks, clips, fades, undo/redo, frame composition
+  mp4mux/            pure-Go ISO-BMFF MP4 muxer (H.264 + AAC/Opus; never holds media payloads)
+  export/            export planning, frame schedule, and muxer chunk sizing
+  project/           strict JSON project serialization (encoding/json/v2) with v1 -> v2 upgrade
+  i18n/              complete App & Page string catalogs in six languages
+  palette/           shared light/dark color system (tested to >= 4.5:1 text contrast)
+  platform/          browser (web) and native (desktop) host adapters
+  site/              gomponents pages, inline CSS/SVG art, icons, dev server, and static assets/
+magefiles/           standalone Mage task module (keeps site go.mod at 2 direct dependencies)
+scripts/
+  smoke.mjs          dependency-free headless Chromium end-to-end verification suite
 ```
 
-## Checks
+## Quick Start
+
+### Prerequisites
+
+- **Go 1.27.5 or later** — all that is required to build the site or native development binary (no Node, no npm, no `make`).
+- **Node 22+** (or Node 20 with `NODEFLAGS=--experimental-websocket`) and a Chromium binary — only required for running WebAssembly unit tests (`mage testWasm`) and the browser smoke suite (`mage smoke`).
+
+### Build & Development (`Mage`)
+
+Targets live in [`magefiles/`](magefiles/magefile.go) as an isolated Go module. Run them with `mage <target>` if installed, or directly through the pinned tool in `magefiles/go.mod`:
 
 ```sh
-gofmt -l . && go vet ./... && GOOS=js GOARCH=wasm go vet -tags mygo_noinspector ./...
-go fix -diff ./... && GOOS=js GOARCH=wasm go fix -diff ./cmd/editor
-go -C magefiles vet -tags mage ./... && go -C magefiles fix -diff -tags mage ./...
-go test -race -count=1 ./...
-PATH="$PATH:$(go env GOROOT)/lib/wasm" GOOS=js GOARCH=wasm go test -count=1 ./internal/...   # needs Node
-go test -run='^$' -fuzz=FuzzLoad -fuzztime=15s ./internal/project
-go test -run='^$' -fuzz=FuzzCommandsKeepInvariants -fuzztime=15s ./internal/timeline
-go test -run='^$' -fuzz=FuzzMux -fuzztime=15s ./internal/mp4mux
+# Build the complete static site into dist/ and serve it on http://127.0.0.1:8080
+go tool -modfile=magefiles/go.mod mage serve
 ```
 
-`mage check` runs the first five lines, and `mage fuzz` the last three.
-[golangci-lint](https://golangci-lint.run) v2.16.0 checks the code further,
-with the settings of `.golangci.yml` (`mage lint` runs the three):
+| Command (`go tool -modfile=magefiles/go.mod mage ...`) | Description |
+| --- | --- |
+| `mage -l` | List all available targets |
+| `mage build` *(default)* | Compile `cmd/editor` to WASM and build the complete site into `dist/` |
+| `mage site` | Rebuild HTML pages and scripts around the existing WASM binary in `dist/` |
+| `mage serve` | Build `dist/` and serve it on `127.0.0.1:8080` with production `_headers` |
+| `mage native` | Build the desktop development binary as `bin/ssve-editor` (UI/timeline only; no media engine) |
+| `mage wasm` | Compile the browser editor binary alone as `bin/ssve.wasm` |
+| `mage check` | Run `fmt`, `fix`, `vet`, `test` (`-race`), and `testWasm` in sequence |
+| `mage lint` | Run `golangci-lint` v2.16.0 natively, for `js/wasm`, and on `magefiles/` |
+| `mage fuzz` | Run `FuzzLoad`, `FuzzCommandsKeepInvariants`, and `FuzzMux` (`FUZZTIME=15s` default) |
+| `CHROME=/path/to/chrome mage smoke` | Build into a temp directory and run the full browser suite (`scripts/smoke.mjs`) |
+| `mage clean` | Remove `dist/` and `bin/` |
+
+You can also invoke the site builder directly without Mage:
 
 ```sh
-golangci-lint run ./...
-GOOS=js GOARCH=wasm golangci-lint run --build-tags=mygo_noinspector ./...
-cd magefiles && golangci-lint run --build-tags=mage ./...
+go run ./cmd/build                        # build site into dist/
+go run ./cmd/build -serve 127.0.0.1:8080  # build and serve locally
+go run ./cmd/build -site-only             # rebuild pages/scripts only
 ```
 
-The built site is also checked in a real browser, with no dependencies beyond
-Node and a Chromium (Chrome, Chromium or `chrome-headless-shell`):
+## Self-Hosting
 
-```sh
-node scripts/smoke.mjs dist /path/to/chrome   # Node 22 or later; Node 20: node --experimental-websocket scripts/smoke.mjs …
-CHROME=/path/to/chrome mage smoke             # the same on a fresh build; Node 20: NODEFLAGS=--experimental-websocket
-```
+`dist/` is a self-contained folder of static files with no runtime backend.
 
-It serves `dist/` with the headers of `dist/_headers`, so the real
-Content-Security-Policy is in force, and then: checks the headers and the 404
-page; starts the editor; chooses a look on the landing page and hands a file
-over from it; presses the keys of the editor; closes and cancels an export;
-exports a film of pictures, and that film with a sound file; plays the results
-and looks at their pictures and sound; saves the project, opens it in a new
-page and links its media again; sends the editor calls it must refuse;
-exports a film with a clip on each of the four tracks, one a text on a
-backdrop, as a square film; and opens a project of the first format.
-
-It then cuts a film by hand, with the pointer and the keys alone: it filters
-and searches the media list, adds and removes tracks from the rail and from
-the menus of a right click, cuts with the blade at the pointer and at the
-playhead, with snapping and without, deletes, duplicates, detaches the sound
-of a video, drags a file onto a track and a clip along it, and draws fades
-out of the corners of clips. It checks that nothing sounds while the playhead
-is dragged along a playing film, exports the film and measures its pictures
-and each of its sounds, fade by fade, and reads the saved project. Last, it
-changes the language in the editor and on the landing page, and lets the
-browser ask for one. Any error on a page fails it. CI
-(`.github/workflows/ci.yml`) runs all of the above.
-
-## Deploying on Cloudflare Pages
-
-The site is a folder of static files. On Cloudflare Pages:
+### Cloudflare Pages
 
 | Setting | Value |
 | --- | --- |
@@ -123,158 +175,31 @@ The site is a folder of static files. On Cloudflare Pages:
 | Build output directory | `dist` |
 | Environment variable | `GO_VERSION=1.27.5` |
 
-Nothing else is configured there. `dist/_headers` carries the
-Content-Security-Policy and the other security headers, `no-cache` for the
-pages, a year of `immutable` caching for the files named by their content, and
-`X-Robots-Tag: noindex` for the `*.pages.dev` preview addresses.
-`dist/404.html` is what Pages answers, with status 404, for a path that does
-not exist. Any other static host works the same way if it is given the same
-headers; `go run ./cmd/build -serve 127.0.0.1:8080` is such a host for local
-use.
+### Other Static Hosts
 
-## Layout
+Deploy the contents of `dist/` to any static web server (Caddy, Nginx, S3/CloudFront, etc.) and configure it to match [`dist/_headers`](internal/site/assets/_headers):
 
-```text
-cmd/
-  editor/            the program: wires the editor, its interface and its host together
-  build/             builds the site (and, with -native, the desktop editor); serves it
-magefiles/           the Mage targets, a module of their own (go.mod with Mage as a tool)
-internal/
-  palette/           the colours and sizes the pages and the editor share
-  timeline/          the model: tracks, clips, fades, commands, undo and redo, composing a frame
-  project/           project files: JSON, read strictly, with limits
-  i18n/              every sentence of the editor and of the pages, in six languages
-  mp4mux/            the MP4 muxer: lays the file out, never holds the media
-  export/            an export session: what to encode, and the muxer fed with chunk sizes
-  editor/            the editor behind the interface: controller, geometry, pointer, tools, menus, media, text
-  editor/ui/         the MyGo interface: its panels, what it paints, its look
-  platform/web/      the host in a browser: the calls between Go and the page
-  platform/desktop/  the host in a desktop window
-  site/              the pages (gomponents), their styles and drawings, the icons, the dev server and assets/
-    assets/          _headers, robots.txt, sitemap.xml, icon.svg, manifest, js/bridge.js, js/landing.js, js/theme.js, js/lang.js
-scripts/
-  smoke.mjs          the browser check
-```
+- Serve `dist/404.html` with HTTP `404` for unknown paths.
+- Send `Cache-Control: no-cache` on HTML pages (`/`, `/editor/`, `/404.html`).
+- Send `Cache-Control: public, max-age=31536000, immutable` on content-hashed `.wasm`, `.js`, `.css`, `.png`, `.svg`, and `.ico` files (and `Content-Type: application/wasm` for `.wasm`).
+- Apply the security headers from [`internal/site/assets/_headers`](internal/site/assets/_headers), especially the Content-Security-Policy with `script-src 'self' 'wasm-unsafe-eval'` and `require-trusted-types-for 'script'`.
 
-## Using the editor
+## Browser Support & Known Limits
 
-Add files with the Open media button, by dropping or pasting them on the page,
-or from the landing page. A new file gets a clip at the end of its track:
-Video for videos and pictures, Audio for a voice or an effect, Music for
-music. What a sound file is, the editor guesses from its name (`soundtrack`,
-`song`, `bgm` against `voice`, `sfx`, `narration`) and, where the name says
-nothing, from its sound: music is in stereo and lasts half a minute or more.
+- **Editing** works in any modern desktop browser supporting WebAssembly and WebGL 2 on viewports at least `760px` wide (below `1000px`, the media library stacks above the inspector to preserve preview space).
+- **MP4 export** requires the browser's WebCodecs API (`VideoEncoder` H.264 + `AudioEncoder` AAC, falling back to Opus where AAC encoding is unavailable) — supported in current Chrome, Edge, Safari, and Firefox. Browsers without WebCodecs still edit and save projects normally and report the missing encoder clearly.
+- **Export speed & memory** — Video frames are stepped through `<video>` elements rather than `VideoDecoder`, so exporting long videos runs roughly near real time and slows down if the tab is backgrounded. Output is assembled in memory before saving: the editor prompts before exceeding 2 GiB and omits mixed audio (with a notice) if decoded audio sources would exceed 1 GiB.
+- **Compositing scope** — Clips fill the frame (higher video tracks cover lower ones; no picture-in-picture) and fades are the only transition.
 
-The media list shows each file with a small picture of it (a frame of a
-video, the picture itself, the waveform of a sound), its kind (`VIDEO`,
-`IMAGE`, `AUDIO` or `MUSIC`) and its length. Its search box and the pills
-above it (All, Video, Image, Audio) narrow the list as they are used. A file
-has a button for each track it can go on (`+ Video`, or `+ Audio` and
-`+ Music`), which adds it at the playhead, and Remove, which takes the file
-and its clips away; Undo brings them back. A file can also be dragged from
-the list onto any track that takes it. Add text puts a text on the Text
-track.
+## Contributing
 
-- **Tracks.** A film starts with a Text, a video (`V1`), an audio (`A1`) and
-  a Music track. `+ Video` and `+ Audio`, in the rail above the timeline, add
-  more, and a right click on the name of a track offers the same, a music
-  track, to mute the track, and to delete it. A video track draws over those
-  below it: `V2` covers `V1` wherever it has a clip. Every sound track and
-  the sound of every video clip are mixed, in the preview and in the film;
-  the mixer sets the volume of each track, or mutes it.
-- **Tools.** The rail has the selection tool (V) and the blade (C). With the
-  blade a line shows under the pointer where a click would cut the clip, and
-  the click cuts it there. With Snap (N) on, a clip that is moved or trimmed
-  stops at the playhead and at the ends of other clips, and a cut beside the
-  playhead is made at it. Delete, in the rail, removes the selected clip, as
-  the Delete and Backspace keys do.
-- **Clips.** Drag a clip to move it, onto another track that takes it too (a
-  sound from Audio to Music, a picture over another), and its ends to trim
-  it: the selected clip shows a handle at each end. A right click on a clip
-  offers to split it there or at the playhead, to detach the sound of a video
-  (it becomes a clip of its own on an audio track, and the video clip is
-  muted), to mute the clip, to duplicate it, to take its fades away and to
-  delete it. A clip that sounds shows its waveform, a video clip along its
-  lower edge.
-- **Fades.** Every clip fades in and out: drag the handle at a top corner of
-  the clip, or use the sliders of the inspector. A picture alone fades from
-  and to black, one over another fades over it, and a sound fades with its
-  clip. The preview and the exported film show and sound the same.
-- **Keys.** Space plays and pauses. Left and Right step a frame, with Shift a
-  second; Home and End go to the ends of the film. S splits the clip at the
-  playhead, Escape cancels a drag, puts the blade down or deselects.
-  Ctrl/Cmd+Z undoes, Ctrl/Cmd+Shift+Z (or Ctrl+Y) redoes and Ctrl/Cmd+S
-  saves. `?` lists every shortcut. Click the ruler, or drag along it, to move
-  the playhead: while it is dragged along a playing film the sound waits. +
-  and - zoom the timeline, F fits the whole film in it and Ctrl/Cmd + wheel
-  zooms at the pointer.
-- **Text.** A text has one of three sizes, three positions and five colours
-  and, if wanted, a dark backdrop that keeps it readable over any picture.
-- **Projects.** Save writes the project as a small JSON file, without the
-  media. After Load, add the same files again and they are linked to their
-  clips.
-- **Export** asks for the format of the film (1080p or 720p in 16:9, vertical
-  9:16 or square 1:1) and for its quality. It then renders every frame,
-  encodes it with the browser's H.264 encoder (WebCodecs), mixes the sound and
-  encodes it as AAC or, where the browser has no AAC encoder, Opus, and writes
-  an MP4. It shows how far it is, and can be cancelled. A browser without
-  WebCodecs says so, and still edits and saves.
-- **Look and language.** The pages are light or dark as the system is; the
-  Theme button of their bar chooses one of the two. They speak English,
-  Spanish, French, German, Portuguese and Italian: the first of these that
-  the browser asks for, or the one chosen in the bar. Both choices are kept
-  in the browser, for the landing page and the editor alike, and changing the
-  language leaves the project as it is.
+Contributions that preserve SSVE's small footprint, zero-upload guarantee, and readability are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) for the full contributor guide, architectural boundaries, and CI requirements.
 
-Project files are of format 2. Those of format 1, written before tracks
-could be added and clips faded, open as they were and are saved in format 2.
-Projects saved by the earlier version of SSVE (`.ssve` files) cannot be
-opened; the editor says so.
+- **Bug reports & feature discussions:** Open an issue at [github.com/FumingPower3925/ssve.org/issues](https://github.com/FumingPower3925/ssve.org/issues) with your browser version, reproduction steps, and (when relevant) a `project.ssve.json` file.
+- **Security reports:** Please do not post vulnerability details in public issues; use GitHub's private vulnerability reporting on this repository (see [CONTRIBUTING.md](CONTRIBUTING.md#reporting-a-problem)).
 
-## Languages
+## License
 
-Every sentence a person can read is in `internal/i18n`, in two catalogs: `App`
-for what the editor says and draws, `Page` for what the pages say. A sentence
-is known by its English text, which is what the code writes
-(`c.say("Snapping is on.")`, `words("Keyboard shortcuts")`), and each other
-language has one table of translations for each catalog. The tests of that
-package and of `internal/site` read the code and the pages: a sentence
-without a translation in every language fails them, as does a translation
-nothing asks for, or one whose `%s` and `{0}` do not match the English.
+SSVE is free software licensed under the [GNU Affero General Public License, version 3 (AGPL-3.0)](https://www.gnu.org/licenses/agpl-3.0.en.html); see [LICENSE](LICENSE). If you host a modified version for others over a network, the AGPL-3.0 requires offering its source code.
 
-The pages are written in English and say in their markup what is to be said
-(`data-t`, `data-ta`); `lang.js`, which the build fills with the `Page`
-tables, says it in the visitor's language before the page is shown. The
-editor takes the language from the page as it starts and whenever it changes.
-
-## Known limits
-
-- Export steps through each `<video>` frame by frame instead of decoding with
-  `VideoDecoder`, so a film of long videos takes about as long as it plays,
-  and it slows down in a background tab.
-- The film is put together in memory before it is saved, and the sound of the
-  whole timeline is decoded to be mixed. The editor asks before making a film
-  above 2 GiB and leaves the sound out, saying so, when its sources would need
-  more than 1 GiB decoded.
-- A picture always fills the frame: a higher video track covers the lower
-  ones (no picture-in-picture), and a fade is the only transition.
-- The editor is laid out for screens at least 760 pixels wide. Below 1000
-  pixels the media list moves above the inspector, to leave the preview its
-  room.
-
-## The desktop build
-
-`go run ./cmd/build -native` (or `go build ./cmd/editor`) makes the same
-editor as a desktop program. It is a development tool, not a product: it has
-the timeline, the interface and project files, but no media engine. Importing
-media, the preview and the MP4 export use the browser's decoders and encoders
-and exist only in the web build.
-
-## Licence
-
-SSVE is free software under the GNU Affero General Public License, version 3
-(AGPL-3.0); see `LICENSE`. If you run a changed version for others to use over
-a network, that licence asks you to offer them its source.
-
-The licences of the Go standard library and of the libraries built into the
-editor are served with the site at `/licenses.txt`.
+Notices for the Go standard library and compiled third-party dependencies are generated during build and served with the site at `/licenses.txt`.
