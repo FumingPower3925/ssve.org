@@ -89,7 +89,7 @@ jobs:
           test "$raw" -le $((20 * 1024 * 1024))
           test "$gz" -le $((5 * 1024 * 1024))
 
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@v7
         with:
           name: dist
           path: dist
