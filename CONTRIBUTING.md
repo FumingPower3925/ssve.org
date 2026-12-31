@@ -17,11 +17,18 @@ accept.
    go fix -diff ./...              # prints nothing
    go vet ./... && GOOS=js GOARCH=wasm go vet -tags mygo_noinspector ./...
    go mod tidy -diff               # prints nothing
+   go -C magefiles mod tidy -diff  # prints nothing
    go test -race -count=1 ./...
    PATH="$PATH:$(go env GOROOT)/lib/wasm" GOOS=js GOARCH=wasm go test -count=1 ./internal/...
+   golangci-lint run ./...         # v2.16.0; README.md lists all three runs
    go run ./cmd/build -native=false -out dist
    node scripts/smoke.mjs dist /path/to/chrome
    ```
+
+   The same, with [Mage](https://magefile.org): `mage check`, `mage lint`
+   and `CHROME=/path/to/chrome mage smoke`. Without `mage` installed,
+   `go tool -modfile=magefiles/go.mod mage <target>` runs any target with
+   the Mage that `magefiles/go.mod` pins; `mage -l` lists them.
 
 3. **Tests for what changed.** The model, the project files and the muxer are
    pure Go and tested as such, with fuzz tests for everything that reads

@@ -10,6 +10,12 @@ updates:
         patterns:
           - "golang.org/x/*"
 
+  # The module of the magefiles: Mage, the one tool they use.
+  - package-ecosystem: gomod
+    directory: /magefiles
+    schedule:
+      interval: weekly
+
   # The actions the workflows use.
   - package-ecosystem: github-actions
     directory: /

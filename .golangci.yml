@@ -1,0 +1,96 @@
+# golangci-lint v2.16.0. CI runs it three times, as "mage lint" does:
+#
+#   golangci-lint run ./...
+#   GOOS=js GOARCH=wasm golangci-lint run --build-tags=mygo_noinspector ./...
+#   cd magefiles && golangci-lint run --build-tags=mage ./...
+version: "2"
+
+linters:
+  default: standard # errcheck, govet, ineffassign, staticcheck, unused
+  enable:
+    - asasalint
+    - bidichk
+    - bodyclose
+    - copyloopvar
+    - durationcheck
+    - errorlint
+    - gocheckcompilerdirectives
+    - gocritic
+    - gosec
+    - misspell
+    - nilerr
+    - noctx
+    - nolintlint
+    - predeclared
+    - unconvert
+    - usestdlibvars
+    - wastedassign
+
+  settings:
+    errcheck:
+      exclude-functions:
+        # What cmd/build reports on the terminal.
+        - fmt.Fprintf
+        - fmt.Fprintln
+        # Cleaning up after a failure or a temporary folder: there is
+        # nothing left to do if that fails too.
+        - os.Remove
+        - os.RemoveAll
+        # Files opened only to be read; every file written checks Close.
+        - (*os.File).Close
+        - (io/fs.File).Close
+    gosec:
+      excludes:
+        # Unchecked errors are errcheck's, with the exceptions above.
+        - G104
+        # The muxer, the WebAssembly bridge and the icons write binary
+        # formats whose fields have fixed widths; the values are bounded
+        # before they are converted, and the fuzz tests hold them to it.
+        - G115
+        # The site is public: its folders and files are made to be read
+        # by the web server (0755 and 0644).
+        - G301
+        - G302
+        - G306
+        # cmd/build and the magefiles read the files of this repository
+        # and the Go installation, and run the go command (and Mage, Node
+        # and golangci-lint); the paths come from the command line and the
+        # environment of the developer who runs them.
+        - G204
+        - G304
+        - G702
+    staticcheck:
+      # gomponents is written to be dot-imported.
+      dot-import-whitelist:
+        - maragu.dev/gomponents
+        - maragu.dev/gomponents/html
+
+  exclusions:
+    rules:
+      # Tests close what they read only when it matters, and make their
+      # requests with httptest, which needs no context.
+      - path: _test\.go
+        linters:
+          - bodyclose
+          - errcheck
+          - gosec
+          - noctx
+      # These errors are shown to the user as they are: whole sentences.
+      - path: internal/project/project\.go
+        linters:
+          - staticcheck
+        text: "ST1005:"
+      # The redirect adds a slash to a folder found in the site; its
+      # target is always a path of the same origin.
+      - path: internal/site/serve\.go
+        linters:
+          - gosec
+        text: "G710:"
+
+formatters:
+  enable:
+    - gofmt
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

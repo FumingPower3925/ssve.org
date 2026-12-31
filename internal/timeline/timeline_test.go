@@ -18,14 +18,6 @@ const (
 	tt = "text-1"
 )
 
-func must[T any](t *testing.T, v T, err error) T {
-	t.Helper()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return v
-}
-
 func fixture(t *testing.T) (Project, string, string, string, string) {
 	t.Helper()
 	p := New("demo")

@@ -131,7 +131,7 @@ func TestLoadSortsClips(t *testing.T) {
 	}
 	var order []string
 	for _, id := range []string{`"id": "t8"`, `"id": "t9"`} {
-		if strings.Index(raw, id) < 0 {
+		if !strings.Contains(raw, id) {
 			t.Fatalf("setup: %s not in\n%s", id, raw)
 		}
 		order = append(order, id)

@@ -39,14 +39,32 @@ everything linked into the editor into `licenses.txt`, and replaces the output
 folder in one step. It refuses an output folder that is not a previous build
 (`/`, `.`, a folder with a `go.mod`, …).
 
-The `Makefile` holds the same commands under short names: `make site`,
-`make wasm`, `make native`, `make serve`, `make test`, `make vet`,
-`make smoke CHROME=/path/to/chrome`.
+The same commands, and the checks below, are [Mage](https://magefile.org)
+targets in `magefiles/`, a module of its own that leaves the two dependencies
+of the site alone. With `mage` installed, run `mage <target>` from the root of
+the repository; without it, `go tool -modfile=magefiles/go.mod mage <target>`
+does the same with the Mage that `magefiles/go.mod` pins.
+
+```sh
+mage -l                  # list the targets
+mage                     # mage build: the whole site, in dist/
+mage site                # the pages and scripts again, around the editor already in dist/
+mage serve               # build the site, then serve it on 127.0.0.1:8080
+mage native              # the desktop editor, as bin/ssve-editor
+mage wasm                # the editor alone for the browser, as bin/ssve.wasm
+mage check               # fmt, fix, vet, test and testWasm, one after the other
+mage lint                # golangci-lint v2.16.0, natively, for WebAssembly and on magefiles/
+mage fuzz                # each fuzz test for 15s (FUZZTIME=1m mage fuzz for longer)
+mage smoke               # the site in a real browser: CHROME=/path/to/chrome mage smoke
+mage clean               # remove dist/ and bin/
+```
 
 ## Checks
 
 ```sh
 gofmt -l . && go vet ./... && GOOS=js GOARCH=wasm go vet -tags mygo_noinspector ./...
+go fix -diff ./... && GOOS=js GOARCH=wasm go fix -diff ./cmd/editor
+go -C magefiles vet -tags mage ./... && go -C magefiles fix -diff -tags mage ./...
 go test -race -count=1 ./...
 PATH="$PATH:$(go env GOROOT)/lib/wasm" GOOS=js GOARCH=wasm go test -count=1 ./internal/...   # needs Node
 go test -run='^$' -fuzz=FuzzLoad -fuzztime=15s ./internal/project
@@ -54,11 +72,22 @@ go test -run='^$' -fuzz=FuzzCommandsKeepInvariants -fuzztime=15s ./internal/time
 go test -run='^$' -fuzz=FuzzMux -fuzztime=15s ./internal/mp4mux
 ```
 
+`mage check` runs the first five lines, and `mage fuzz` the last three.
+[golangci-lint](https://golangci-lint.run) v2.16.0 checks the code further,
+with the settings of `.golangci.yml` (`mage lint` runs the three):
+
+```sh
+golangci-lint run ./...
+GOOS=js GOARCH=wasm golangci-lint run --build-tags=mygo_noinspector ./...
+cd magefiles && golangci-lint run --build-tags=mage ./...
+```
+
 The built site is also checked in a real browser, with no dependencies beyond
 Node and a Chromium (Chrome, Chromium or `chrome-headless-shell`):
 
 ```sh
 node scripts/smoke.mjs dist /path/to/chrome   # Node 22 or later; Node 20: node --experimental-websocket scripts/smoke.mjs …
+CHROME=/path/to/chrome mage smoke             # the same on a fresh build; Node 20: NODEFLAGS=--experimental-websocket
 ```
 
 It serves `dist/` with the headers of `dist/_headers`, so the real
@@ -94,6 +123,7 @@ use.
 cmd/
   editor/            the program: wires the editor, its interface and its host together
   build/             builds the site (and, with -native, the desktop editor); serves it
+magefiles/           the Mage targets, a module of their own (go.mod with Mage as a tool)
 internal/
   timeline/          the model: tracks, clips, commands, undo and redo, composing a frame
   project/           project files: JSON, read strictly, with limits

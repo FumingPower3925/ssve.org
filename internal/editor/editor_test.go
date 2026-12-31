@@ -100,7 +100,7 @@ func clips(c *Controller, track string) []timeline.Clip {
 func laneMid(i int) float32 { return LaneY(i) + LaneH/2 }
 
 func TestNewControllerNeedsAHost(t *testing.T) {
-	for name, make := range map[string]func(){
+	for name, build := range map[string]func(){
 		"no host":  func() { NewController(nil, &manual{}, timeline.New("x")) },
 		"no clock": func() { NewController(newFake(), nil, timeline.New("x")) },
 	} {
@@ -110,7 +110,7 @@ func TestNewControllerNeedsAHost(t *testing.T) {
 					t.Errorf("%s: no panic", name)
 				}
 			}()
-			make()
+			build()
 		}()
 	}
 }

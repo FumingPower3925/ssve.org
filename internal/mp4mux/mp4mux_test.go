@@ -505,7 +505,7 @@ func TestAudioVideoInterleaved(t *testing.T) {
 	vco := find(vt.kids, "mdia", "minf", "stbl", "stco")
 	aco := find(at.kids, "mdia", "minf", "stbl", "stco")
 	v0, v1, a0 := u32at(file, vco.body+8), u32at(file, vco.body+12), u32at(file, aco.body+8)
-	if !(v0 < a0 && a0 < v1) {
+	if v0 >= a0 || a0 >= v1 {
 		t.Fatalf("not interleaved: v0=%d a0=%d v1=%d", v0, a0, v1)
 	}
 }
