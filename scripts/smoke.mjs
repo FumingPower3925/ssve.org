@@ -44,7 +44,8 @@
 //  10. another language chosen in the editor is spoken at once, by the page
 //      and by the editor, with the project untouched; it is the language of
 //      the landing page too, and with no choice made the pages speak the
-//      language of the browser.
+//      language of the browser, Catalan, Chinese (Simplified and
+//      Traditional), Japanese and Korean among them.
 //
 // Any error on a page fails the check: an exception, console.error, a failed
 // or refused request, a crash of the Go program.
@@ -1452,10 +1453,10 @@ async function run() {
     const { userAgent } = await browser('Browser.getVersion');
     const browserSpeaks = (list) => send('Emulation.setUserAgentOverride', { userAgent, acceptLanguage: list });
     await ev(`localStorage.removeItem('ssve-lang')`);
-    await browserSpeaks('ja-JP,ja');
+    await browserSpeaks('nl-NL,nl');
     await navigate(base + '/404.html');
     const other = await ev(speaks);
-    await browserSpeaks('ja-JP,pt-BR,pt,en');
+    await browserSpeaks('nl-NL,pt-BR,pt,en');
     await navigate(base + '/');
     const portuguese = await ev(speaks);
     await editor(base, 'Pronto. Pressione ? para ver os atalhos de teclado.');
@@ -1463,6 +1464,48 @@ async function run() {
     results.language.browser = { other, portuguese, editor: portugueseEditor };
     check(other.html === 'en' && other.heading === 'Page not found' && other.kept === null && portuguese.html === 'pt' && portuguese.picked === 'pt' && portuguese.kept === null &&
       portugueseEditor.html === 'pt' && portugueseEditor.language === 'pt' && portugueseEditor.play === 'Reproduzir' && portugueseEditor.kept === null, 'the language of the browser: ' + JSON.stringify(results.language.browser));
+
+    /* Catalan, Chinese (Simplified and Traditional), Japanese and Korean: the browser asks for them by their tags, and the
+       picker offers each by its own name. What the landing page and the editor say in them is drawn with the fonts of the
+       browser's system, which this check does not judge. */
+    const heading = { ca: 'Edició de vídeo senzilla, al teu navegador.', 'zh-Hans': '简单的视频编辑，就在你的浏览器里。', 'zh-Hant': '簡單的影片編輯，就在你的瀏覽器裡。', ja: 'ブラウザの中で、かんたん動画編集。', ko: '브라우저에서 바로, 간단한 동영상 편집.' };
+    const play = { ca: 'Reprodueix', 'zh-Hans': '播放', 'zh-Hant': '播放', ja: '再生', ko: '재생' };
+    const ready = { ca: 'A punt. Prem ? per veure les dreceres de teclat.', 'zh-Hans': '已就绪。按 ? 查看键盘快捷键。', 'zh-Hant': '已就緒。按 ? 查看鍵盤快速鍵。', ja: '準備ができました。? キーでキーボードショートカットを表示します。', ko: '준비됐습니다. ?를 누르면 키보드 단축키를 볼 수 있습니다.' };
+    const asks = [['ca-ES,es', 'ca'], ['ca-AD', 'ca'], ['ca', 'ca'], ['zh-TW,zh', 'zh-Hant'], ['zh-HK', 'zh-Hant'], ['zh-MO', 'zh-Hant'], ['zh-Hant', 'zh-Hant'], ['zh-Hant-CN', 'zh-Hant'],
+      ['zh', 'zh-Hans'], ['zh-CN,zh', 'zh-Hans'], ['zh-SG', 'zh-Hans'], ['zh-Hans', 'zh-Hans'], ['zh-Hans-TW', 'zh-Hans'], ['ja', 'ja'], ['ja-JP,en', 'ja'], ['ko', 'ko'], ['ko-KR,en-US', 'ko']];
+    const asked = {};
+    for (const [list, want] of asks) {
+      await browserSpeaks(list);
+      await navigate(base + '/');
+      const got = await ev(speaks);
+      asked[list] = got.html + ':' + got.picked;
+      check(got.html === want && got.picked === want && got.kept === null && got.heading === heading[want], 'a browser that asks for ' + list + ' is spoken to in ' + want + ': ' + JSON.stringify(got));
+    }
+    results.language.asks = asked;
+    // The picker names every language in its own words, and what it chooses is kept, in the page and in the editor.
+    await browserSpeaks('en-US');
+    await navigate(base + '/');
+    const names = await ev(`Array.from(document.querySelectorAll('#lang option')).map((o) => o.value + '=' + o.textContent + ':' + o.lang).join(' ')`);
+    check(names === 'en=English:en ca=Català:ca es=Español:es fr=Français:fr de=Deutsch:de pt=Português:pt it=Italiano:it zh-Hans=简体中文:zh-Hans zh-Hant=繁體中文:zh-Hant ja=日本語:ja ko=한국어:ko', 'the languages on offer: ' + names);
+    const wide = await ev(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`);
+    check(wide, 'the landing page scrolls sideways in English');
+    for (const lang of Object.keys(heading)) {
+      await choose(lang);
+      await until(`document.documentElement.lang === ${JSON.stringify(lang)}`, 10000, 'the landing page to speak ' + lang);
+      const landed = await ev(speaks);
+      check(landed.kept === lang && landed.picked === lang && landed.heading === heading[lang] && await ev(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`), 'the landing page, in ' + lang + ': ' + JSON.stringify(landed));
+      await editor(base, ready[lang]);
+      const there = { ...(await ev(speaks)), language: (await state()).language, label: await ev(`document.querySelector('#bar button[data-cmd="export"]').textContent.trim()`) };
+      check(there.html === lang && there.language === lang && there.play === play[lang] && there.kept === lang && there.label !== 'Export MP4', 'the editor, opened after ' + lang + ' was chosen: ' + JSON.stringify(there));
+      // Chosen in the editor, the language is spoken at once, and the picker of the page names it.
+      await choose('en');
+      await did(`s.language === 'en'`, 'the editor to speak English again');
+      await choose(lang);
+      await did(`s.language === ${JSON.stringify(lang)}`, 'the editor to speak ' + lang + ' when the page chose it');
+      await navigate(base + '/');
+    }
+    await ev(`localStorage.removeItem('ssve-lang')`);
+    await editor(base);
   }
 
   check(await ev(`document.getElementById('fatal').hidden`), 'the editor says it stopped');
@@ -1516,5 +1559,5 @@ console.log(JSON.stringify(results, null, 2));
 if (process.env.SMOKE_LOGS) console.log(consoleLines.join('\n'));
 if (problems.length) console.log('ERRORS ON THE PAGES:\n  ' + [...new Set(problems)].join('\n  '));
 if (failures.length) console.log('FAILED:\n  ' + failures.join('\n  '));
-if (!problems.length && !failures.length) console.log('ok: headers, start, look, hand-over, bar, keys, malformed calls, five exports that play (four with sound, one square with text on four tracks, one cut by hand on six), cancel, save, open and relink, a project of the first format, the media list, the blade, snapping, the menus, tracks, fades, a silent playhead, and three languages');
+if (!problems.length && !failures.length) console.log('ok: headers, start, look, hand-over, bar, keys, malformed calls, five exports that play (four with sound, one square with text on four tracks, one cut by hand on six), cancel, save, open and relink, a project of the first format, the media list, the blade, snapping, the menus, tracks, fades, a silent playhead, and eleven languages');
 process.exitCode = problems.length || failures.length ? 1 : 0;

@@ -338,7 +338,7 @@ func (v *view) toolbar() {
 		button(v.t("Redo"), editor.CmdRedo).Disabled(func() bool { return !canRedo() })
 		gui.Spacer()
 		// The language: the menu lists each in its own words.
-		gui.Button(strings.ToUpper(string(c.Language()))).Label(v.t("Language")).Tooltip(v.t("Language")).Style(s.Of(compact, mono)).
+		gui.Button(c.Language().Mark()).Label(v.t("Language")).Tooltip(v.t("Language")).Style(s.Of(compact, mono)).
 			Menu(func(m *gui.Menu) {
 				for _, l := range i18n.Langs() {
 					m.Item(l.Name()).Radio(l == c.Language()).OnClick(func() { c.SetLanguage(l, true) })

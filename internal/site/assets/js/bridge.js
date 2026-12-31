@@ -28,8 +28,8 @@
   const L = window.SSVELang || { lang: 'en', t: (key, ...args) => fill(key, args), on() {} };
   const t = (key, ...args) => L.t(key, ...args);
   // decimal writes a number with digits after its mark, which is a comma
-  // in every language of the site but English.
-  const mark = () => (L.lang === 'en' ? '.' : ',');
+  // in every language of the site but English, Chinese, Japanese and Korean.
+  const mark = () => (/^(en|zh|ja|ko)(-|$)/.test(L.lang) ? '.' : ',');
   const decimal = (n, digits) => n.toFixed(digits).replace('.', mark());
   // The editor starts in the language of the page: it reads this once, as
   // it starts (internal/platform/web: Attach).

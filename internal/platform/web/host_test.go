@@ -145,7 +145,8 @@ func TestHostStartsInOrder(t *testing.T) {
 // without a word.
 func TestEditorStartsInTheLanguageOfThePage(t *testing.T) {
 	for lang, want := range map[any]i18n.Lang{
-		"es": i18n.ES, "pt-BR": i18n.PT, "de": i18n.DE, "ja": i18n.EN, "": i18n.EN, 7: i18n.EN, nil: i18n.EN,
+		"es": i18n.ES, "pt-BR": i18n.PT, "de": i18n.DE, "ja": i18n.JA, "nl": i18n.EN, "": i18n.EN,
+		"ca-ES": i18n.CA, "zh-TW": i18n.ZHHant, "zh-Hans": i18n.ZHHans, "ko": i18n.KO, 7: i18n.EN, nil: i18n.EN,
 		strings.Repeat("es", 20): i18n.EN,
 	} {
 		p := newPage(t)
@@ -354,6 +355,13 @@ func TestHostTalksToThePage(t *testing.T) {
 	if c.Language() != i18n.EN || c.Status() != "from the page" {
 		t.Fatalf("%s %q", c.Language(), c.Status())
 	}
+	for code, want := range map[string]i18n.Lang{"zh-TW": i18n.ZHHant, "zh-CN": i18n.ZHHans, "ja-JP": i18n.JA, "ko": i18n.KO, "ca": i18n.CA} {
+		ok(t, "setLanguage", code)
+		if c.Language() != want {
+			t.Fatalf("setLanguage(%q): the editor speaks %s, not %s", code, c.Language(), want)
+		}
+	}
+	ok(t, "setLanguage", "en")
 
 	// opening the saved project: the page is told to drop its media
 	ok(t, "loadProject", bytesToJS(saved))
@@ -518,7 +526,7 @@ func TestMalformedCallsAreRefused(t *testing.T) {
 		"command":     {{}, {7}, {js.Null()}, {"no-such-command"}, {strings.Repeat("x", 33)}, {obj(`{}`)}},
 		"notify":      {{}, {1}, {strings.Repeat("x", maxMessage+1)}, {js.Undefined()}},
 		"setFormat":   {{}, {1080}, {"1080", 1920}, {1080, "1920"}, {1080.5, 1920}, {1080, 1919.5}, {0, 0}, {1080, 0}, {-1080, 1920}, {1080, nan}, {1e9, 1e9}, {js.Null(), 1080}},
-		"setLanguage": {{}, {7}, {js.Null()}, {""}, {"ja"}, {"xx-ES"}, {strings.Repeat("e", 17)}, {obj(`{}`)}},
+		"setLanguage": {{}, {7}, {js.Null()}, {""}, {"nl"}, {"xx-ES"}, {strings.Repeat("e", 17)}, {obj(`{}`)}},
 		"setWaveform": {{}, {"a1"}, {7, u8(1), 50}, {"a1", "peaks", 50}, {"a1", f64, 50}, {"a1", u8(1)}, {"a1", u8(1), "50"}, {"a1", u8(1), nan}, {"a1", u8(1), -1},
 			{"a1", u8(1), editor.MaxPeakRate + 1}, {"a1", js.Global().Get("Uint8Array").New(editor.MaxPeaks + 1), 50}, {strings.Repeat("a", 65), u8(1), 50}},
 		"setThumb": {{}, {"a1"}, {"a1", 1, 1}, {7, 1, 1, u8(1, 2, 3, 4)}, {"a1", "1", 1, u8(1, 2, 3, 4)}, {"a1", 1.5, 1, u8(1, 2, 3, 4)}, {"a1", 0, 1, u8()},

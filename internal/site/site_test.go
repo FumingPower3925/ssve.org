@@ -705,8 +705,9 @@ func TestLanguageScript(t *testing.T) {
 			t.Errorf("%s does not ask %s what to say", other, name)
 		}
 	}
-	// It is waited for by every page: all the site says, and still small.
-	if len(s) > 128<<10 {
+	// It is waited for by every page: all the site says, in eleven languages,
+	// and still small (about 40 KiB as it is sent, compressed).
+	if len(s) > 192<<10 {
 		t.Errorf("%s is %d bytes", name, len(s))
 	}
 	// A script with no place for the languages, or with two, is refused.

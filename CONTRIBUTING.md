@@ -55,7 +55,7 @@ accept.
   were, with a test that says so. Any other change to the format needs a new
   version number and a test that files of the version before it are still
   opened, or refused with a message a user can act on.
-- **Six languages.** A sentence a person can read is written in English
+- **Eleven languages.** A sentence a person can read is written in English
   where it is said and has its translation in every language of
   `internal/i18n` in the same change, as `README.md` describes under
   "Languages"; the tests fail otherwise. What the editor draws must fit in

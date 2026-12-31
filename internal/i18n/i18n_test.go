@@ -9,7 +9,7 @@ import (
 
 func TestLanguages(t *testing.T) {
 	langs := Langs()
-	if len(langs) != 6 || langs[0] != EN {
+	if len(langs) != 11 || langs[0] != EN {
 		t.Fatalf("languages %v", langs)
 	}
 	names := map[string]bool{}
@@ -19,7 +19,7 @@ func TestLanguages(t *testing.T) {
 		}
 		names[l.Name()] = true
 	}
-	for _, want := range []string{"English", "Español", "Français", "Deutsch", "Português", "Italiano"} {
+	for _, want := range []string{"English", "Català", "Español", "Français", "Deutsch", "Português", "Italiano", "简体中文", "繁體中文", "日本語", "한국어"} {
 		if !names[want] {
 			t.Errorf("no language is named %s", want)
 		}
@@ -33,28 +33,39 @@ func TestParseAndPick(t *testing.T) {
 	for _, tc := range []struct {
 		tag  string
 		want Lang
-	}{{"es", ES}, {"es-MX", ES}, {"pt_BR", PT}, {" DE ", DE}, {"fr-CA", FR}, {"it-IT", IT}, {"en-GB", EN}} {
+	}{
+		{"es", ES}, {"es-MX", ES}, {"pt_BR", PT}, {" DE ", DE}, {"fr-CA", FR}, {"it-IT", IT}, {"en-GB", EN},
+		{"ca", CA}, {"ca-ES", CA}, {"ca-AD", CA}, {"CA_es", CA}, {"ca-ES-valencia", CA},
+		{"ja", JA}, {"ja-JP", JA}, {"ko", KO}, {"ko-KR", KO}, {"ko_KR.UTF-8", KO},
+		{"zh", ZHHans}, {"zh-CN", ZHHans}, {"zh-SG", ZHHans}, {"zh-Hans", ZHHans}, {"zh-Hans-CN", ZHHans}, {"zh-Hans-HK", ZHHans}, {"zh_CN.UTF-8", ZHHans}, {"ZH", ZHHans},
+		{"zh-TW", ZHHant}, {"zh-HK", ZHHant}, {"zh-MO", ZHHant}, {"zh-Hant", ZHHant}, {"zh-Hant-TW", ZHHant}, {"zh-Hant-CN", ZHHant}, {"zh_TW.UTF-8", ZHHant}, {"zh-hant-hk", ZHHant},
+	} {
 		if l, ok := Parse(tc.tag); !ok || l != tc.want {
 			t.Errorf("Parse(%q) = %q, %v", tc.tag, l, ok)
 		}
 	}
-	for _, tag := range []string{"", "ja", "zh-Hans", "e", "español", "-es"} {
+	for _, tag := range []string{"", "xx", "nl", "e", "español", "-es", "_zh", "zhx", "cmn-Hans", " "} {
 		if l, ok := Parse(tag); ok {
 			t.Errorf("Parse(%q) = %q", tag, l)
 		}
 	}
 	for want, tags := range map[Lang][]string{
-		EN: nil,
-		ES: {"es-ES", "en"},
-		FR: {"ja", "fr", "de"},
-		DE: {"nl", "", "de-AT"},
-		PT: {"pt"},
+		EN:     nil,
+		ES:     {"es-ES", "en"},
+		FR:     {"nl", "fr", "de"},
+		JA:     {"ja-JP", "en"},
+		KO:     {"sv", "ko-KR"},
+		CA:     {"ca-ES", "es"},
+		ZHHant: {"zh-TW", "zh"},
+		ZHHans: {"zh", "zh-TW"},
+		DE:     {"nl", "", "de-AT"},
+		PT:     {"pt"},
 	} {
 		if got := Pick(tags...); got != want {
 			t.Errorf("Pick(%q) = %q, want %q", tags, got, want)
 		}
 	}
-	if Pick("ja", "ko") != EN {
+	if Pick("nl", "sv") != EN {
 		t.Error("with no language it speaks, SSVE does not speak English")
 	}
 }
@@ -62,7 +73,8 @@ func TestParseAndPick(t *testing.T) {
 func TestDecimal(t *testing.T) {
 	for _, l := range Langs() {
 		want := ","
-		if l == EN {
+		switch l {
+		case EN, ZHHans, ZHHant, JA, KO:
 			want = "."
 		}
 		if Decimal(l) != want {
@@ -125,11 +137,15 @@ func filled(re *regexp.Regexp, s string) []string {
 
 // ending is how a sentence ends, as far as its translations must end the
 // same: with a full stop, an ellipsis, a question, a colon, or none of them.
+// The full-width marks of Chinese and Japanese count as the ones they stand
+// for.
 func ending(s string) string {
 	s = strings.TrimRight(s, " \u00a0")
-	for _, e := range []string{"…", ".", "?", ":"} {
-		if strings.HasSuffix(s, e) {
-			return e
+	for _, e := range []struct{ mark, as string }{
+		{"…", "…"}, {".", "."}, {"。", "."}, {"?", "?"}, {"？", "?"}, {":", ":"}, {"：", ":"},
+	} {
+		if strings.HasSuffix(s, e.mark) {
+			return e.as
 		}
 	}
 	return ""
@@ -189,7 +205,7 @@ func TestTheLettersOfTheLanguagesAreInWhatTheEditorSays(t *testing.T) {
 			all.WriteString(said)
 		}
 	}
-	for _, r := range "áéíóúñüçäößãõàèê" {
+	for _, r := range "áéíóúñüçäößãõàèêò·" {
 		if !strings.ContainsRune(all.String(), r) {
 			t.Errorf("no sentence of the editor has %q", r)
 		}
