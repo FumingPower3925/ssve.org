@@ -15,9 +15,11 @@ package editor
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 
 	"github.com/FumingPower3925/ssve.org/internal/export"
+	"github.com/FumingPower3925/ssve.org/internal/i18n"
 	"github.com/FumingPower3925/ssve.org/internal/project"
 	"github.com/FumingPower3925/ssve.org/internal/timeline"
 )
@@ -35,6 +37,9 @@ const (
 	ChangedView                         // the timeline's zoom and scroll
 	ChangedTransport                    // playing or not, exporting or not
 	ChangedMedia                        // which assets have their files
+	ChangedList                         // the pictures and waveforms of the media, and which of it the list shows
+	ChangedTools                        // the tool in hand, and whether edges snap
+	ChangedLanguage                     // the language everything is said in
 )
 
 // Defaults of a text overlay added from the toolbar.
@@ -44,22 +49,46 @@ const (
 	DefaultTextSpan = 3 * timeline.Second
 )
 
+// Tool is what a press on a clip of the timeline does.
+type Tool int
+
+// The tools.
+const (
+	ToolSelect Tool = iota // takes hold of the clip: to move it, trim it, or draw out a fade
+	ToolBlade              // cuts the clip in two where it is pressed
+)
+
 // Controller is the editor's state and behaviour.
 type Controller struct {
 	host  Host
 	clock Clock
 	ed    *timeline.Editor
+	lang  i18n.Lang
 
 	geo      Geometry
+	viewW    float32 // how wide the view draws the timeline, 0 before it said
 	selected string
 	playhead timeline.Us
 	status   string
+
+	tool    Tool
+	snapOff bool // edges do not snap
 
 	playing bool
 	stop    func() // stops the clock while playing
 
 	drag  *drag
 	scrub bool // a press on the ruler or beside the clips is moving the playhead
+
+	// extras holds what the host found in the files of the assets: their
+	// waveforms and the small pictures of them. filter and query are which
+	// of the media the list shows.
+	extras map[string]*Extra
+	filter MediaFilter
+	query  string
+	// places is where the view drew what a test or the page may want to
+	// point at, by name.
+	places map[string]Rect
 
 	// bound holds the assets whose files the host has. A project that was
 	// just opened has none: its media must be added again.
@@ -73,6 +102,7 @@ type Controller struct {
 	comp     *timeline.Composer // of the project on show; nil when it changed
 	pending  Change
 	listener func(Change)
+	toolbar  Toolbar // as the host was last told
 }
 
 // NewController returns an editor of p that shows itself through h and
@@ -81,7 +111,8 @@ func NewController(h Host, clock Clock, p timeline.Project) *Controller {
 	if h == nil || clock == nil {
 		panic("editor: NewController needs a Host and a Clock")
 	}
-	c := &Controller{host: h, clock: clock, ed: timeline.NewEditor(p), geo: Geometry{PxPerSec: DefaultZoom}, bound: map[string]bool{}}
+	c := &Controller{host: h, clock: clock, ed: timeline.NewEditor(p), lang: i18n.EN, geo: Geometry{PxPerSec: DefaultZoom},
+		bound: map[string]bool{}, extras: map[string]*Extra{}, places: map[string]Rect{}}
 	c.saved = c.ed.Revision()
 	return c
 }
@@ -89,6 +120,76 @@ func NewController(h Host, clock Clock, p timeline.Project) *Controller {
 // OnChange has fn called after every change, with what changed. There is
 // one listener: the view.
 func (c *Controller) OnChange(fn func(Change)) { c.listener = fn }
+
+// ---- language ----
+
+// Language is the language the editor speaks.
+func (c *Controller) Language() i18n.Lang { return c.lang }
+
+// SetLanguage has the editor say everything in another language from now
+// on, and say so if announce is set: someone chose it, it was not found to
+// be the language of the system as the editor started. The project is not
+// touched: only what is written around it changes.
+func (c *Controller) SetLanguage(l i18n.Lang, announce bool) {
+	defer c.flush()
+	if !l.Valid() || l == c.lang {
+		return
+	}
+	c.lang = l
+	c.touch(ChangedLanguage)
+	if announce {
+		c.say("Language: %s.", l.Name())
+	}
+}
+
+// T is a sentence of the editor in its language, with its places filled in.
+func (c *Controller) T(key string, args ...any) string {
+	return i18n.App.Sprintf(c.lang, key, args...)
+}
+
+// Length renders a length of time as FormatLength does, with the decimal
+// mark of the editor's language.
+func (c *Controller) Length(d timeline.Us) string {
+	return strings.Replace(FormatLength(d), ".", i18n.Decimal(c.lang), 1)
+}
+
+// ---- tools ----
+
+// Tool is the tool in hand.
+func (c *Controller) Tool() Tool { return c.tool }
+
+// SetTool takes another tool in hand. What was being dragged is dropped.
+func (c *Controller) SetTool(t Tool) {
+	defer c.flush()
+	if t != ToolSelect && t != ToolBlade || t == c.tool {
+		return
+	}
+	c.endScrub()
+	c.dropDrag()
+	c.tool = t
+	c.touch(ChangedTools)
+	if t == ToolBlade {
+		c.say("Blade: click a clip to cut it there. Press V for the selection tool.")
+	} else {
+		c.say("Selection tool: drag a clip to move it, an end to trim it, a corner to fade it.")
+	}
+}
+
+// Snap reports whether a dragged edge, and the blade, snap to the playhead
+// and to the edges of other clips.
+func (c *Controller) Snap() bool { return !c.snapOff }
+
+// ToggleSnap turns snapping on or off.
+func (c *Controller) ToggleSnap() {
+	defer c.flush()
+	c.snapOff = !c.snapOff
+	c.touch(ChangedTools)
+	if c.snapOff {
+		c.say("Snapping is off.")
+	} else {
+		c.say("Snapping is on.")
+	}
+}
 
 // ---- what a view reads ----
 
@@ -130,6 +231,23 @@ func (c *Controller) CanUndo() bool { return c.ed.CanUndo() }
 // CanRedo reports whether an undone change can be made again.
 func (c *Controller) CanRedo() bool { return c.ed.CanRedo() }
 
+// CanSplit reports whether Split would cut a clip now: the playhead is
+// inside one, far enough from both its ends.
+func (c *Controller) CanSplit() bool {
+	cl, ok := c.splitTarget()
+	return ok && c.session == nil && c.playhead-cl.Start >= timeline.MinClip && cl.End()-c.playhead >= timeline.MinClip
+}
+
+// CanDelete reports whether there is a selected clip for Delete to remove.
+func (c *Controller) CanDelete() bool { return c.session == nil && c.selected != "" }
+
+// Toolbar is which commands would do something now. None does while an
+// export runs.
+func (c *Controller) Toolbar() Toolbar {
+	free := c.session == nil
+	return Toolbar{CanUndo: free && c.CanUndo(), CanRedo: free && c.CanRedo()}
+}
+
 // Dirty reports whether the project has changes that were not saved.
 func (c *Controller) Dirty() bool { return c.ed.Revision() != c.saved }
 
@@ -155,14 +273,54 @@ type State struct {
 	Playing   bool        `json:"playing"`
 	CanUndo   bool        `json:"canUndo"`
 	CanRedo   bool        `json:"canRedo"`
+	CanSplit  bool        `json:"canSplit"`
+	CanDelete bool        `json:"canDelete"`
 	Playhead  timeline.Us `json:"playhead"`
 	Duration  timeline.Us `json:"duration"`
 	Selected  string      `json:"selected"`
 	Assets    int         `json:"assets"`
 	Clips     int         `json:"clips"`
+	// Width and Height are the size of the film, in pixels, and FPS how
+	// many frames of it show in a second.
+	Width  int     `json:"width"`
+	Height int     `json:"height"`
+	FPS    float64 `json:"fps"`
 	// Missing names the files that clips use and the host does not have.
 	Missing []string `json:"missing"`
 	Status  string   `json:"status"`
+	// Language is the language the editor speaks; Tool the tool in hand,
+	// "select" or "blade"; Snap whether edges snap.
+	Language string `json:"language"`
+	Tool     string `json:"tool"`
+	Snap     bool   `json:"snap"`
+	// Zoom is how many window units a second of the timeline takes, and
+	// Scroll the time at the left edge of its lanes.
+	Zoom   float32     `json:"zoom"`
+	Scroll timeline.Us `json:"scroll"`
+	// Tracks are the lanes of the timeline, top to bottom, with their clips.
+	Tracks []TrackState `json:"tracks"`
+	// Listed is how many media files the list shows, Pictures how many
+	// have a small picture and Waveforms how many a waveform.
+	Listed    int `json:"listed"`
+	Pictures  int `json:"pictures"`
+	Waveforms int `json:"waveforms"`
+	// Places is where the view drew the parts of itself that have a name,
+	// in window units: "timeline", the buttons of its rail ("select",
+	// "blade", "snap", "delete", "add-video", "add-audio"), and of the media
+	// list its "search", its "filter-all" and the like, and for each file
+	// listed its card ("card:a1") and the buttons that add it to a track
+	// ("add:a1:video").
+	Places map[string]Rect `json:"places"`
+}
+
+// TrackState is a lane of the timeline as State tells it.
+type TrackState struct {
+	ID     string          `json:"id"`
+	Kind   string          `json:"kind"`
+	Label  string          `json:"label"`
+	Muted  bool            `json:"muted"`
+	Volume float64         `json:"volume"`
+	Clips  []timeline.Clip `json:"clips"`
 }
 
 // State summarizes the editor.
@@ -170,14 +328,54 @@ func (c *Controller) State() State {
 	p := c.ed.Project()
 	s := State{
 		Dirty: c.Dirty(), Exporting: c.Exporting(), Playing: c.playing, CanUndo: c.CanUndo(), CanRedo: c.CanRedo(),
+		CanSplit: c.CanSplit(), CanDelete: c.CanDelete(),
 		Playhead: c.playhead, Duration: p.Duration(), Selected: c.selected,
-		Assets: len(p.Assets), Clips: p.ClipCount(), Missing: []string{}, Status: c.status,
+		Assets: len(p.Assets), Clips: p.ClipCount(), Width: p.Width, Height: p.Height, Missing: []string{}, Status: c.status,
+		Language: string(c.lang), Tool: "select", Snap: c.Snap(), Zoom: c.geo.PxPerSec, Scroll: c.geo.Scroll,
+		Tracks: []TrackState{}, Listed: len(c.Listed()), Places: map[string]Rect{},
+	}
+	if c.tool == ToolBlade {
+		s.Tool = "blade"
+	}
+	if p.FPSDen > 0 {
+		s.FPS = float64(p.FPSNum) / float64(p.FPSDen)
 	}
 	for _, a := range c.Missing() {
 		s.Missing = append(s.Missing, a.Name)
 	}
+	for _, t := range p.Tracks {
+		s.Tracks = append(s.Tracks, TrackState{ID: t.ID, Kind: string(t.Kind), Label: c.TrackLabel(p, t.ID), Muted: t.Muted, Volume: t.Volume, Clips: t.Clips})
+	}
+	for _, a := range p.Assets {
+		if x := c.extras[a.ID]; x != nil {
+			if x.Picture != nil {
+				s.Pictures++
+			}
+			if len(x.Peaks) > 0 {
+				s.Waveforms++
+			}
+		}
+	}
+	maps.Copy(s.Places, c.places)
 	return s
 }
+
+// Rect is a place in the window, in window units.
+type Rect struct {
+	X float32 `json:"x"`
+	Y float32 `json:"y"`
+	W float32 `json:"w"`
+	H float32 `json:"h"`
+}
+
+// Place notes where the view drew a part of itself that has a name. State
+// tells it on: a test, or the page, can point at the timeline, at a button
+// of its rail or at a card of the media list without knowing how the window
+// is laid out.
+func (c *Controller) Place(name string, r Rect) { c.places[name] = r }
+
+// Unplace forgets the place of a part the view no longer draws.
+func (c *Controller) Unplace(name string) { delete(c.places, name) }
 
 // ---- changes and how they are told ----
 
@@ -189,8 +387,9 @@ func (c *Controller) touch(what Change) {
 	}
 }
 
-// flush shows the preview if the picture may have changed and tells the
-// listener what changed. Every method that changes something ends with it.
+// flush shows the preview if the picture may have changed, tells the host
+// if other commands are available than were, and tells the listener what
+// changed. Every method that changes something ends with it.
 func (c *Controller) flush() {
 	what := c.pending
 	if what == 0 {
@@ -199,6 +398,12 @@ func (c *Controller) flush() {
 	c.pending = 0
 	if what&(ChangedProject|ChangedPlayhead|ChangedTransport|ChangedMedia) != 0 {
 		c.present()
+	}
+	if what&(ChangedProject|ChangedTransport) != 0 {
+		if now := c.Toolbar(); now != c.toolbar {
+			c.toolbar = now
+			c.host.Toolbar(now)
+		}
 	}
 	if c.listener != nil {
 		c.listener(what)
@@ -213,41 +418,48 @@ func (c *Controller) present() {
 		c.comp = timeline.NewComposer(p)
 	}
 	at := max(0, min(c.playhead, p.Duration()-1))
-	c.host.Present(Picture{Width: p.Width, Height: p.Height, Frame: c.comp.Frame(at), Playing: c.playing})
+	c.host.Present(Picture{Width: p.Width, Height: p.Height, Frame: c.comp.Frame(at), Playing: c.playing && !c.scrub,
+		Scrubbing: c.scrub, Empty: p.Duration() == 0})
 }
 
 // PlacePreview tells the host where the view drew the preview's place.
 func (c *Controller) PlacePreview(x, y, w, h float32) { c.host.PlacePreview(x, y, w, h) }
 
-// Say shows a message to the user.
+// Say shows a message to the user, as it is: the page says its own in the
+// language it speaks.
 func (c *Controller) Say(msg string) {
-	c.say(msg)
+	c.tell(msg)
 	c.flush()
 }
 
-func (c *Controller) say(msg string) {
+// tell shows a message as it is.
+func (c *Controller) tell(msg string) {
 	c.status = msg
 	c.host.Status(msg)
 	c.touch(ChangedStatus)
 }
 
-func (c *Controller) sayf(format string, args ...any) { c.say(fmt.Sprintf(format, args...)) }
+// say shows a sentence of the editor in its language, with its places
+// filled in.
+func (c *Controller) say(key string, args ...any) { c.tell(c.T(key, args...)) }
 
 // friendly turns an error of the timeline into a sentence for the user.
-func friendly(err error) string {
+func (c *Controller) friendly(err error) string {
 	switch {
 	case errors.Is(err, timeline.ErrOverlap):
-		return "That would overlap another clip."
+		return c.T("That would overlap another clip.")
+	case errors.Is(err, timeline.ErrLastTrack):
+		return c.T("A project keeps one video track and one text track.")
 	case errors.Is(err, timeline.ErrWrongTrack):
-		return "That media does not fit this track."
+		return c.T("That media does not fit this track.")
 	case errors.Is(err, timeline.ErrTooMany):
-		return "The project is full: it cannot hold more of these."
+		return c.T("The project is full: it cannot hold more of these.")
 	case errors.Is(err, timeline.ErrOutOfRange):
-		return "That is too short, too long or out of range."
+		return c.T("That is too short, too long or out of range.")
 	case errors.Is(err, timeline.ErrNotFound):
-		return "That is no longer in the project."
+		return c.T("That is no longer in the project.")
 	}
-	return "That did not work: " + err.Error() + "."
+	return c.T("That did not work: %s.", err.Error())
 }
 
 // editable reports whether the project may change now, and says why not.
@@ -264,7 +476,7 @@ func (c *Controller) editable() bool {
 // apply runs a command as one step of history, and says why if it fails.
 func (c *Controller) apply(cmd timeline.Command) bool {
 	if err := c.ed.Apply(cmd); err != nil {
-		c.say(friendly(err))
+		c.tell(c.friendly(err))
 		return false
 	}
 	c.touch(ChangedProject)
@@ -287,6 +499,15 @@ const (
 	CmdExport  = "export"  // make the film
 	CmdZoomIn  = "zoomin"  //
 	CmdZoomOut = "zoomout" //
+	CmdFit     = "fit"     // zoom so that the whole film shows
+	CmdStart   = "start"   // go to the start of the film
+	CmdEnd     = "end"     // go to its end
+	CmdBack    = "back"    // go back one frame
+	CmdForward = "forward" // go on one frame
+	CmdHelp    = "help"    // show the keyboard shortcuts
+	CmdSelect  = "select"  // take the selection tool
+	CmdBlade   = "blade"   // take the blade
+	CmdSnap    = "snap"    // turn snapping on or off
 )
 
 // ErrCommand is returned by Command for a name it does not know.
@@ -306,7 +527,7 @@ func (c *Controller) Command(name string) error {
 	case CmdRedo:
 		c.Redo()
 	case CmdAddText:
-		c.AddText(DefaultText, DefaultFade, DefaultFade)
+		c.AddText(c.T(DefaultText), DefaultFade, DefaultFade)
 	case CmdOpen:
 		c.OpenMedia()
 	case CmdSave:
@@ -319,6 +540,24 @@ func (c *Controller) Command(name string) error {
 		c.Zoom(1.25)
 	case CmdZoomOut:
 		c.Zoom(0.8)
+	case CmdFit:
+		c.Fit()
+	case CmdStart:
+		c.Home()
+	case CmdEnd:
+		c.End()
+	case CmdBack:
+		c.StepFrames(-1)
+	case CmdForward:
+		c.StepFrames(1)
+	case CmdHelp:
+		c.Help()
+	case CmdSelect:
+		c.SetTool(ToolSelect)
+	case CmdBlade:
+		c.SetTool(ToolBlade)
+	case CmdSnap:
+		c.ToggleSnap()
 	default:
 		return fmt.Errorf("%w: %q", ErrCommand, name)
 	}
@@ -341,8 +580,40 @@ func (c *Controller) seek(t timeline.Us) {
 	}
 }
 
-// Step moves the playhead by d.
-func (c *Controller) Step(d timeline.Us) { c.Seek(c.playhead + d) }
+// Step moves the playhead by d, and the timeline with it if it must to
+// keep it in sight.
+func (c *Controller) Step(d timeline.Us) {
+	defer c.flush()
+	c.seek(c.playhead + d)
+	c.reveal()
+}
+
+// StepFrames moves the playhead by n frames of the film, to the start of a
+// frame: from the middle of one, a step back goes to its start.
+func (c *Controller) StepFrames(n int) {
+	defer c.flush()
+	p := c.Project()
+	f := p.FrameAt(c.playhead)
+	if n < 0 && p.FrameTimeUs(f) < c.playhead {
+		n++
+	}
+	c.seek(p.FrameTimeUs(max(0, f+int64(n))))
+	c.reveal()
+}
+
+// Home moves the playhead to the start of the film.
+func (c *Controller) Home() {
+	defer c.flush()
+	c.seek(0)
+	c.reveal()
+}
+
+// End moves the playhead to the end of the film.
+func (c *Controller) End() {
+	defer c.flush()
+	c.seek(c.Project().Duration())
+	c.reveal()
+}
 
 // Select chooses a clip; "" chooses none.
 func (c *Controller) Select(id string) {
@@ -357,8 +628,15 @@ func (c *Controller) selectClip(id string) {
 	}
 }
 
-// Zoom scales the timeline about the playhead.
-func (c *Controller) Zoom(factor float32) { c.ZoomAt(factor, max(HeaderW, c.geo.X(c.playhead))) }
+// Zoom scales the timeline about the playhead, or about the middle of the
+// view when the playhead is out of sight.
+func (c *Controller) Zoom(factor float32) {
+	x := max(HeaderW, c.geo.X(c.playhead))
+	if c.lanes() > 0 && !c.visible(c.playhead) {
+		x = HeaderW + c.lanes()/2
+	}
+	c.ZoomAt(factor, x)
+}
 
 // ZoomAt scales the timeline, keeping the time drawn at x where it is.
 func (c *Controller) ZoomAt(factor, x float32) {
@@ -386,6 +664,25 @@ func (c *Controller) scrollTo(t timeline.Us) {
 
 // ---- editing ----
 
+// splitTarget is the clip that Split cuts: the selected clip, if the
+// playhead is inside it, or else the first video or audio clip under the
+// playhead.
+func (c *Controller) splitTarget() (timeline.Clip, bool) {
+	p, at := c.ed.Project(), c.playhead
+	inside := func(cl timeline.Clip) bool { return at > cl.Start && at < cl.End() }
+	if _, cl, ok := p.FindClip(c.selected); ok && inside(cl) {
+		return cl, true
+	}
+	for _, tr := range p.Tracks {
+		for _, cl := range tr.Clips {
+			if tr.Kind != timeline.TrackText && inside(cl) {
+				return cl, true
+			}
+		}
+	}
+	return timeline.Clip{}, false
+}
+
 // SplitAtPlayhead cuts in two the selected clip, if the playhead is inside
 // it, or else the first video or audio clip under the playhead.
 func (c *Controller) SplitAtPlayhead() {
@@ -393,23 +690,25 @@ func (c *Controller) SplitAtPlayhead() {
 	if c.drag != nil || !c.editable() {
 		return
 	}
-	p, at := c.ed.Project(), c.playhead
-	inside := func(cl timeline.Clip) bool { return at > cl.Start && at < cl.End() }
-	id := ""
-	if _, cl, ok := p.FindClip(c.selected); ok && inside(cl) {
-		id = cl.ID
-	}
-	for _, tr := range p.Tracks {
-		for _, cl := range tr.Clips {
-			if id == "" && tr.Kind != timeline.TrackText && inside(cl) {
-				id = cl.ID
-			}
-		}
-	}
-	if id == "" {
+	target, ok := c.splitTarget()
+	if !ok {
 		c.say("Put the playhead inside a clip to split it.")
 		return
 	}
+	c.split(target.ID, c.playhead)
+}
+
+// SplitAt cuts a clip in two at a time of the timeline, as the blade and
+// the clip's menu do, and selects the part after the cut.
+func (c *Controller) SplitAt(id string, at timeline.Us) {
+	defer c.flush()
+	if c.drag != nil || !c.editable() {
+		return
+	}
+	c.split(id, at)
+}
+
+func (c *Controller) split(id string, at timeline.Us) bool {
 	var right string
 	err := c.ed.Apply(func(p timeline.Project) (timeline.Project, error) {
 		q, r, err := p.SplitClip(id, at)
@@ -418,13 +717,15 @@ func (c *Controller) SplitAtPlayhead() {
 	})
 	switch {
 	case errors.Is(err, timeline.ErrOutOfRange):
-		c.sayf("Too close to the clip's edge: each part must last at least %s.", timeline.MinClip)
+		c.say("Too close to the clip's edge: each part must last at least %s.", c.Length(timeline.MinClip))
 	case err != nil:
-		c.say(friendly(err))
+		c.tell(c.friendly(err))
 	default:
 		c.touch(ChangedProject)
 		c.selectClip(right)
+		return true
 	}
+	return false
 }
 
 // DeleteSelected removes the selected clip.
@@ -481,7 +782,7 @@ func (c *Controller) afterHistory() {
 }
 
 // SetVolume sets a track's volume. A run of calls for one track, as a
-// slider makes while it is dragged, is one step of history: EndVolume ends it.
+// slider makes while it is dragged, is one step of history: EndEdit ends it.
 func (c *Controller) SetVolume(trackID string, v float64) {
 	defer c.flush()
 	if !c.editable() {
@@ -489,80 +790,20 @@ func (c *Controller) SetVolume(trackID string, v float64) {
 	}
 	err := c.ed.Coalesce("volume:"+trackID, func(p timeline.Project) (timeline.Project, error) { return p.SetVolume(trackID, v) })
 	if err != nil {
-		c.say(friendly(err))
+		c.tell(c.friendly(err))
 		return
 	}
 	c.touch(ChangedProject)
 }
 
-// EndVolume ends a run of SetVolume: the slider was let go.
-func (c *Controller) EndVolume() { c.ed.Seal() }
+// EndEdit ends a run of changes that make one step of history together:
+// the slider was let go, the text field was left.
+func (c *Controller) EndEdit() { c.ed.Seal() }
 
 // SetMute mutes or unmutes a track.
 func (c *Controller) SetMute(trackID string, muted bool) {
 	defer c.flush()
-	if !c.editable() {
-		return
-	}
-	c.apply(func(p timeline.Project) (timeline.Project, error) { return p.SetMute(trackID, muted) })
-}
-
-// fades fits a text's fades into a clip of length d.
-func fades(in, out, d timeline.Us) (timeline.Us, timeline.Us) {
-	in = max(0, min(in, d))
-	return in, max(0, min(out, d-in))
-}
-
-// AddText adds a text overlay at the playhead and selects it.
-func (c *Controller) AddText(text string, fadeIn, fadeOut timeline.Us) {
-	defer c.flush()
-	if !c.editable() {
-		return
-	}
-	if strings.TrimSpace(text) == "" {
-		c.say("Type some text first.")
-		return
-	}
-	tr, ok := c.ed.Project().TrackByKind(timeline.TrackText)
-	if !ok {
-		c.say("This project has no text track.")
-		return
-	}
-	in, out := fades(fadeIn, fadeOut, DefaultTextSpan)
-	var id string
-	if c.apply(func(p timeline.Project) (timeline.Project, error) {
-		q, nid, err := p.AddText(tr.ID, c.playhead, DefaultTextSpan, timeline.Overlay{Text: text, FadeIn: in, FadeOut: out})
-		id = nid
-		return q, err
-	}) {
-		c.selectClip(id)
-		c.say("Text added at the playhead. Change it in the Text overlay panel.")
-	}
-}
-
-// SelectedText is the selected clip if it is a text overlay.
-func (c *Controller) SelectedText() (timeline.Clip, bool) {
-	_, cl, ok := c.ed.Project().FindClip(c.selected)
-	return cl, ok && cl.Overlay != nil
-}
-
-// UpdateSelectedText changes the text and the fades of the selected overlay.
-func (c *Controller) UpdateSelectedText(text string, fadeIn, fadeOut timeline.Us) {
-	defer c.flush()
-	if !c.editable() {
-		return
-	}
-	cl, ok := c.SelectedText()
-	if !ok {
-		c.say("Select a text clip first.")
-		return
-	}
-	o := *cl.Overlay
-	o.Text = text
-	o.FadeIn, o.FadeOut = fades(fadeIn, fadeOut, cl.Duration)
-	if c.apply(func(p timeline.Project) (timeline.Project, error) { return p.SetOverlay(cl.ID, o) }) {
-		c.say("Text updated.")
-	}
+	c.setMute(trackID, muted)
 }
 
 // ---- project files ----
@@ -576,20 +817,37 @@ func (c *Controller) Save() {
 		err = c.host.SaveFile(project.FileName, project.MIME, data)
 	}
 	if err != nil {
-		c.say(sentence(err))
+		c.tell(c.sentence(err))
 		return
 	}
 	c.saved = c.ed.Revision()
-	c.sayf("Project saved as %s. It holds the edit, not the media: keep your media files.", project.FileName)
+	c.say("Project saved as %s. It holds the edit, not the media: keep your media files.", project.FileName)
 }
 
-// sentence shows an error as a sentence: those of internal/project are
-// written as such.
-func sentence(err error) string {
+// sentence shows an error as a sentence in the editor's language: those the
+// editor knows by what they are, any other by what it says.
+func (c *Controller) sentence(err error) string {
+	// What stands in brackets after an error of a project file says where
+	// in the file the trouble is: it is kept, as it is.
+	detail := ""
+	if s := err.Error(); strings.HasSuffix(s, ")") {
+		if i := strings.Index(s, ". ("); i >= 0 {
+			detail = s[i+1:]
+		}
+	}
+	for _, known := range []error{project.ErrLegacy, project.ErrNewer, project.ErrNotProject, project.ErrTooLarge, project.ErrUnknown, project.ErrDamaged} {
+		if errors.Is(err, known) {
+			return c.T(known.Error()) + detail
+		}
+	}
+	if errors.Is(err, export.ErrTooLong) {
+		return c.T("A video can be at most four hours long.")
+	}
 	s := err.Error()
 	if s == "" {
-		return "That did not work."
+		return c.T("That did not work.")
 	}
+	s = c.T(s) // what a host says, where the catalog has it in this language
 	if r := s[0]; r >= 'a' && r <= 'z' {
 		s = string(r-'a'+'A') + s[1:]
 	}
@@ -606,7 +864,7 @@ func (c *Controller) OpenProject() {
 		return
 	}
 	if err := c.host.PickProject(); err != nil {
-		c.say(sentence(err))
+		c.tell(c.sentence(err))
 	}
 }
 
@@ -619,25 +877,27 @@ func (c *Controller) LoadProject(data []byte) error {
 	}
 	p, err := project.Load(data)
 	if err != nil {
-		c.say(err.Error())
+		c.tell(c.sentence(err))
 		return err
 	}
 	c.pause()
-	c.scrub = false
+	c.endScrub()
 	c.ed.Replace(p)
 	c.saved = c.ed.Revision()
 	c.selected, c.playhead, c.geo.Scroll = "", 0, 0
 	clear(c.bound)
+	clear(c.extras)
 	c.host.Reset()
 	c.touch(ChangedProject | ChangedPlayhead | ChangedSelection | ChangedView | ChangedMedia)
+	c.fit(true)
 	name := p.Name
 	if name == "" {
-		name = "Untitled"
+		name = c.T("Untitled")
 	}
 	if n := len(p.UsedAssets()); n > 0 {
-		c.sayf("Opened %q. Its %d media file(s) are not in the project file: add them again (Open media) to relink them.", name, n)
+		c.say("Opened “%s”. Its %d media file(s) are not in the project file: add them again (Open media) to relink them.", name, n)
 	} else {
-		c.sayf("Opened %q.", name)
+		c.say("Opened “%s”.", name)
 	}
 	return nil
 }
@@ -647,6 +907,64 @@ func (c *Controller) LoadProject(data []byte) error {
 func (c *Controller) RefuseProject(head []byte, size int64) error {
 	defer c.flush()
 	err := project.Oversize(head, size)
-	c.say(err.Error())
+	c.tell(c.sentence(err))
 	return err
+}
+
+// ---- the size of the film ----
+
+// Format is a size of film that the editor offers.
+type Format struct {
+	Name          string
+	Width, Height int
+}
+
+// Formats lists the sizes of film on offer.
+func Formats() []Format {
+	return []Format{{"1080p 16:9", 1920, 1080}, {"720p 16:9", 1280, 720}, {"Vertical 9:16", 1080, 1920}, {"Square 1:1", 1080, 1080}}
+}
+
+// Format is which of Formats the film has, or -1 for another size, as a
+// project file may ask for.
+func (c *Controller) Format() int {
+	p := c.Project()
+	for i, f := range Formats() {
+		if f.Width == p.Width && f.Height == p.Height {
+			return i
+		}
+	}
+	return -1
+}
+
+// SetFormat gives the film one of the sizes on offer. The preview takes
+// its shape at once, and the export is made in it.
+func (c *Controller) SetFormat(width, height int) {
+	defer c.flush()
+	if !c.editable() {
+		return
+	}
+	if p := c.ed.Project(); p.Width == width && p.Height == height {
+		return
+	}
+	for _, f := range Formats() {
+		if f.Width != width || f.Height != height {
+			continue
+		}
+		if c.apply(func(p timeline.Project) (timeline.Project, error) { return p.SetFrame(width, height) }) {
+			c.say("The video is now %s, %d × %d.", c.T(f.Name), width, height)
+		}
+		return
+	}
+	c.say("%d × %d is not a video size on offer.", width, height)
+}
+
+// ---- help ----
+
+// Help shows the keyboard shortcuts: the list the host has of them or,
+// where it has none, the main ones in the status line.
+func (c *Controller) Help() {
+	defer c.flush()
+	if !c.host.Help() {
+		c.say("Space plays. V selects, C cuts, N snaps. S splits, Delete removes. Ctrl+Z undoes, Ctrl+Shift+Z redoes. Left and Right step a frame, with Shift a second. Home and End go to the ends. + and - zoom, F fits. Escape deselects.")
+	}
 }

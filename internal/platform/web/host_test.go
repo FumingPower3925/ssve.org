@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/FumingPower3925/ssve.org/internal/editor"
+	"github.com/FumingPower3925/ssve.org/internal/i18n"
 	"github.com/FumingPower3925/ssve.org/internal/mp4mux"
 	"github.com/FumingPower3925/ssve.org/internal/timeline"
 )
@@ -19,11 +20,11 @@ type page struct {
 	obj   js.Value
 	calls []string
 	last  map[string][]js.Value
-	// answer is what startExport returns.
-	answer any
+	// answer is what startExport returns, and help what help does.
+	answer, help any
 }
 
-var pageFuncs = []string{"ready", "present", "placePreview", "bind", "reset", "pickMedia", "pickProject", "saveFile", "startExport", "status"}
+var pageFuncs = []string{"ready", "present", "placePreview", "bind", "reset", "pickMedia", "pickProject", "saveFile", "startExport", "status", "toolbar", "help"}
 
 func newPage(t *testing.T) *page {
 	t.Helper()
@@ -32,8 +33,11 @@ func newPage(t *testing.T) *page {
 		f := js.FuncOf(func(_ js.Value, args []js.Value) any {
 			p.calls = append(p.calls, name)
 			p.last[name] = args
-			if name == "startExport" {
+			switch name {
+			case "startExport":
 				return p.answer
+			case "help":
+				return p.help
 			}
 			return nil
 		})
@@ -120,7 +124,7 @@ func TestHostStartsInOrder(t *testing.T) {
 		t.Fatalf("the page was called before Ready: %v", p.calls)
 	}
 	api := js.Global().Get("SSVEGo")
-	want := []string{"addAssets", "command", "exportBegin", "exportCompose", "loadProject", "muxAbort", "muxAudio", "muxBegin", "muxFinish", "muxVideo", "notify", "refuseProject", "state"}
+	want := []string{"addAssets", "command", "exportBegin", "exportCompose", "loadProject", "muxAbort", "muxAudio", "muxBegin", "muxFinish", "muxVideo", "notify", "refuseProject", "setFormat", "setLanguage", "setThumb", "setWaveform", "state"}
 	keys := js.Global().Get("Object").Call("keys", api)
 	var got []string
 	for i := range keys.Length() {
@@ -133,6 +137,29 @@ func TestHostStartsInOrder(t *testing.T) {
 	h.Ready()
 	if !slices.Equal(p.calls, []string{"ready"}) {
 		t.Fatalf("%v", p.calls)
+	}
+}
+
+// TestEditorStartsInTheLanguageOfThePage: the page says which language it
+// speaks before the editor has drawn anything, and the editor starts in it
+// without a word.
+func TestEditorStartsInTheLanguageOfThePage(t *testing.T) {
+	for lang, want := range map[any]i18n.Lang{
+		"es": i18n.ES, "pt-BR": i18n.PT, "de": i18n.DE, "ja": i18n.EN, "": i18n.EN, 7: i18n.EN, nil: i18n.EN,
+		strings.Repeat("es", 20): i18n.EN,
+	} {
+		p := newPage(t)
+		p.obj.Set("lang", lang)
+		h := &Host{page: p.obj, run: func(fn func()) { fn() }}
+		c := editor.NewController(h, clock{}, timeline.New("Untitled"))
+		h.Attach(c)
+		if c.Language() != want || c.Status() != "" || len(p.calls) != 0 {
+			t.Errorf("a page in %v: the editor speaks %s, says %q and called %v", lang, c.Language(), c.Status(), p.calls)
+		}
+		for _, f := range h.funcs {
+			f.Release()
+		}
+		js.Global().Delete("SSVEGo")
 	}
 }
 
@@ -151,8 +178,12 @@ func TestCallsToThePageNeverPanic(t *testing.T) {
 		h.Bind("a1", "f1")
 		h.Reset()
 		h.Status("hello")
+		h.Toolbar(editor.Toolbar{CanUndo: true})
 		if h.PickMedia() != nil || h.PickProject() != nil || h.SaveFile("a", "b", []byte{1}) != nil || h.Export() != nil {
 			t.Errorf("%s: an error from a page that is not there", name)
+		}
+		if h.Help() {
+			t.Errorf("%s: a list of shortcuts from a page that is not there", name)
 		}
 	}
 	// a page whose script throws is logged and survived
@@ -165,8 +196,12 @@ func TestCallsToThePageNeverPanic(t *testing.T) {
 	h.Ready()
 	h.Status("x")
 	h.Present(editor.Picture{})
+	h.Toolbar(editor.Toolbar{})
 	if err := h.Export(); err != nil {
 		t.Fatalf("%v", err)
+	}
+	if h.Help() {
+		t.Fatal("a page that throws showed its shortcuts")
 	}
 }
 
@@ -195,6 +230,56 @@ func TestHostTalksToThePage(t *testing.T) {
 	if a := p.last["placePreview"]; a[0].Float() != 10 || a[3].Float() != 180 {
 		t.Fatal("placePreview")
 	}
+	// the buttons are told what they can do: undo the import, with nothing to redo
+	if a := p.last["toolbar"]; p.count("toolbar") != 1 || len(a) != 2 || !a[0].Bool() || a[1].Bool() {
+		t.Fatalf("toolbar: %d calls, the last with %v", p.count("toolbar"), a)
+	}
+	// and only when that changes: moving the playhead into a clip, where it
+	// could be cut, is not the business of the page's buttons
+	ok(t, "command", "forward")
+	ok(t, "command", "forward")
+	ok(t, "command", "forward")
+	if st := ok(t, "state"); p.count("toolbar") != 1 || !st.Get("canSplit").Bool() || !st.Get("canDelete").Bool() {
+		t.Fatalf("toolbar with the playhead inside a clip: %d calls", p.count("toolbar"))
+	}
+	ok(t, "command", "start")
+	ok(t, "command", "undo")
+	if a := p.last["toolbar"]; p.count("toolbar") != 2 || a[0].Bool() || !a[1].Bool() {
+		t.Fatalf("toolbar after undo: %d calls, the last with %v", p.count("toolbar"), a)
+	}
+	ok(t, "command", "redo")
+	// the tools of the timeline are commands as any other
+	ok(t, "command", "blade")
+	ok(t, "command", "snap")
+	if st := ok(t, "state"); st.Get("tool").String() != "blade" || st.Get("snap").Bool() {
+		t.Fatalf("tools: %s", js.Global().Get("JSON").Call("stringify", st).String())
+	}
+	ok(t, "command", "select")
+	ok(t, "command", "snap")
+	if st := ok(t, "state"); st.Get("tool").String() != "select" || !st.Get("snap").Bool() {
+		t.Fatal("the tools did not come back")
+	}
+	// the page has a list of the shortcuts, or else the status line names them
+	p.help = true
+	ok(t, "command", "help")
+	if p.count("help") != 1 || strings.HasPrefix(c.Status(), "Space plays.") {
+		t.Fatalf("help: %v, %q", p.calls, c.Status())
+	}
+	p.help = nil
+	ok(t, "command", "help")
+	if p.count("help") != 2 || !strings.HasPrefix(c.Status(), "Space plays.") {
+		t.Fatalf("help without a list: %q", c.Status())
+	}
+	// the film takes a size on offer, and no other
+	ok(t, "setFormat", 1080, 1920)
+	if st := ok(t, "state"); st.Get("width").Int() != 1080 || st.Get("height").Int() != 1920 || c.Format() != 2 {
+		t.Fatalf("setFormat: %d by %d", st.Get("width").Int(), st.Get("height").Int())
+	}
+	ok(t, "setFormat", 1000, 1000)
+	if st := ok(t, "state"); st.Get("width").Int() != 1080 || st.Get("status").String() != "1000 × 1000 is not a video size on offer." {
+		t.Fatalf("setFormat of a size not on offer: %s", st.Get("status").String())
+	}
+	ok(t, "setFormat", 1280, 720)
 
 	ok(t, "command", "play")
 	if !c.Playing() {
@@ -220,8 +305,54 @@ func TestHostTalksToThePage(t *testing.T) {
 	}
 	st := ok(t, "state")
 	if st.Get("dirty").Bool() || st.Get("exporting").Bool() || st.Get("assets").Int() != 2 || st.Get("clips").Int() != 2 ||
-		st.Get("missing").Length() != 0 || st.Get("duration").Int() != 3000000 || st.Get("status").String() != "from the page" {
+		st.Get("missing").Length() != 0 || st.Get("duration").Int() != 3000000 || st.Get("status").String() != "from the page" ||
+		st.Get("width").Int() != 1280 || st.Get("height").Int() != 720 || st.Get("fps").Float() != 30 ||
+		!st.Get("canUndo").Bool() || st.Get("canSplit").Bool() || st.Get("canDelete").Bool() ||
+		st.Get("language").String() != "en" || st.Get("listed").Int() != 2 || st.Get("pictures").Int() != 0 || st.Get("waveforms").Int() != 0 {
 		t.Fatalf("state %s", js.Global().Get("JSON").Call("stringify", st).String())
+	}
+	// the lanes of the timeline, top to bottom, with what is on them
+	lanes := st.Get("tracks")
+	if lanes.Length() != 4 || lanes.Index(0).Get("label").String() != "Text" || lanes.Index(1).Get("label").String() != "V1" ||
+		lanes.Index(1).Get("clips").Length() != 1 || lanes.Index(1).Get("clips").Index(0).Get("assetId").String() != "a1" ||
+		lanes.Index(2).Get("kind").String() != "audio" || lanes.Index(2).Get("clips").Length() != 1 || lanes.Index(3).Get("label").String() != "Music" {
+		t.Fatalf("tracks %s", js.Global().Get("JSON").Call("stringify", lanes).String())
+	}
+
+	// what the page found in the files: a waveform, a picture
+	if !ok(t, "setWaveform", "a3", u8(0, 128, 255, 64), 50).Bool() || !ok(t, "setWaveform", "a1", u8(), 0).Bool() {
+		t.Fatal("a waveform was not taken")
+	}
+	if x, _ := c.Extra("a3"); len(x.Peaks) != 4 || x.Peaks[2] != 255 || x.PeakRate != 50 || x.Silent {
+		t.Fatalf("%+v", x)
+	}
+	if x, _ := c.Extra("a1"); !x.Silent {
+		t.Fatal("a file with no sound is not known as silent")
+	}
+	if !ok(t, "setThumb", "a1", 2, 1, u8(255, 0, 0, 255, 0, 255, 0, 255)).Bool() {
+		t.Fatal("a picture was not taken")
+	}
+	if x, _ := c.Extra("a1"); x.Picture == nil || x.Picture.W != 2 || x.Picture.H != 1 || x.Picture.RGBA[5] != 255 {
+		t.Fatalf("%+v", x.Picture)
+	}
+	// of an asset that is gone they are not taken, and that is no error
+	if ok(t, "setWaveform", "a99", u8(1), 50).Bool() || ok(t, "setThumb", "a99", 1, 1, u8(1, 2, 3, 4)).Bool() {
+		t.Fatal("something was taken for an asset the project does not have")
+	}
+	if st := ok(t, "state"); st.Get("pictures").Int() != 1 || st.Get("waveforms").Int() != 1 {
+		t.Fatalf("state %s", js.Global().Get("JSON").Call("stringify", st).String())
+	}
+
+	// another language: said aloud when the user chose it, the tracks named in it
+	ok(t, "setLanguage", "es", true)
+	if st := ok(t, "state"); st.Get("language").String() != "es" || st.Get("status").String() != c.T("Language: %s.", "Español") ||
+		st.Get("tracks").Index(0).Get("label").String() != c.T("Text") {
+		t.Fatalf("state %s", js.Global().Get("JSON").Call("stringify", st).String())
+	}
+	ok(t, "notify", "from the page")
+	ok(t, "setLanguage", "en-GB")
+	if c.Language() != i18n.EN || c.Status() != "from the page" {
+		t.Fatalf("%s %q", c.Language(), c.Status())
 	}
 
 	// opening the saved project: the page is told to drop its media
@@ -275,7 +406,7 @@ func TestExportThroughTheBridge(t *testing.T) {
 		t.Fatalf("%s", js.Global().Get("JSON").Call("stringify", b).String())
 	}
 	frozen := js.Global().Get("JSON").Call("parse", b.Get("projectJson"))
-	if frozen.Get("assets").Length() != 2 || frozen.Get("version").Int() != 1 {
+	if frozen.Get("assets").Length() != 2 || frozen.Get("version").Int() != 2 {
 		t.Fatal("projectJson")
 	}
 	if !ok(t, "state").Get("exporting").Bool() {
@@ -384,8 +515,15 @@ func TestMalformedCallsAreRefused(t *testing.T) {
 	nan := js.Global().Get("NaN")
 	f64 := js.Global().Get("Float64Array").New(2)
 	calls := map[string][][]any{
-		"command":       {{}, {7}, {js.Null()}, {"no-such-command"}, {strings.Repeat("x", 33)}, {obj(`{}`)}},
-		"notify":        {{}, {1}, {strings.Repeat("x", maxMessage+1)}, {js.Undefined()}},
+		"command":     {{}, {7}, {js.Null()}, {"no-such-command"}, {strings.Repeat("x", 33)}, {obj(`{}`)}},
+		"notify":      {{}, {1}, {strings.Repeat("x", maxMessage+1)}, {js.Undefined()}},
+		"setFormat":   {{}, {1080}, {"1080", 1920}, {1080, "1920"}, {1080.5, 1920}, {1080, 1919.5}, {0, 0}, {1080, 0}, {-1080, 1920}, {1080, nan}, {1e9, 1e9}, {js.Null(), 1080}},
+		"setLanguage": {{}, {7}, {js.Null()}, {""}, {"ja"}, {"xx-ES"}, {strings.Repeat("e", 17)}, {obj(`{}`)}},
+		"setWaveform": {{}, {"a1"}, {7, u8(1), 50}, {"a1", "peaks", 50}, {"a1", f64, 50}, {"a1", u8(1)}, {"a1", u8(1), "50"}, {"a1", u8(1), nan}, {"a1", u8(1), -1},
+			{"a1", u8(1), editor.MaxPeakRate + 1}, {"a1", js.Global().Get("Uint8Array").New(editor.MaxPeaks + 1), 50}, {strings.Repeat("a", 65), u8(1), 50}},
+		"setThumb": {{}, {"a1"}, {"a1", 1, 1}, {7, 1, 1, u8(1, 2, 3, 4)}, {"a1", "1", 1, u8(1, 2, 3, 4)}, {"a1", 1.5, 1, u8(1, 2, 3, 4)}, {"a1", 0, 1, u8()},
+			{"a1", 1, -1, u8(1, 2, 3, 4)}, {"a1", editor.MaxThumb + 1, 1, u8(1, 2, 3, 4)}, {"a1", 1, nan, u8(1, 2, 3, 4)}, {"a1", 2, 2, u8(1, 2, 3, 4)},
+			{"a1", 1, 1, u8(1, 2, 3)}, {"a1", 1, 1, "rgba"}, {"a1", 1, 1, f64}, {"a1", 1, 1, js.Global().Get("Uint8Array").New(4*editor.MaxThumb*editor.MaxThumb + 1)}},
 		"addAssets":     {{}, {5}, {"not json"}, {`{"key":"x"}`}, {`[{"key":"k","surprise":1}]`}, {`[{"key":"k","duration":1.5}]`}, {`[{"key":1}]`}, {long}, {obj(`[]`)}},
 		"loadProject":   {{}, {"a string"}, {js.Global().Get("Uint8Array").New(8<<20 + 1)}, {f64}, {js.Null()}},
 		"refuseProject": {{}, {u8(1)}, {u8(1), "big"}, {u8(1), -1}, {u8(1), nan}, {"head", 5}, {js.Global().Get("Uint8Array").New(1 << 20), 5}},
@@ -460,6 +598,7 @@ func TestAPanicIsAnError(t *testing.T) {
 	})
 	for name, args := range map[string][]any{
 		"command": {"play"}, "state": nil, "notify": {"x"}, "addAssets": {"[]"}, "exportBegin": nil, "muxAbort": {"export-1"}, "exportCompose": {"export-1", 0},
+		"setFormat": {1080, 1080}, "setLanguage": {"es"}, "setWaveform": {"a1", u8(1), 50}, "setThumb": {"a1", 1, 1, u8(1, 2, 3, 4)},
 	} {
 		if _, err := ask(t, name, args...); !strings.HasPrefix(err, "internal error in "+name+": ") {
 			t.Errorf("%s: %q", name, err)

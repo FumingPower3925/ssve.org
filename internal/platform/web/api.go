@@ -12,6 +12,7 @@ import (
 
 	"github.com/FumingPower3925/ssve.org/internal/editor"
 	"github.com/FumingPower3925/ssve.org/internal/export"
+	"github.com/FumingPower3925/ssve.org/internal/i18n"
 	"github.com/FumingPower3925/ssve.org/internal/project"
 	"github.com/FumingPower3925/ssve.org/internal/timeline"
 )
@@ -213,9 +214,86 @@ func (h *Host) register() {
 		c.Say(msg)
 		return nil, nil
 	})
+	// setLanguage(code, announce) has the editor speak another language
+	// ("es"), and say so when announce is true: the page changed it, it did
+	// not just find out which one the browser reads.
+	on("setLanguage", func(a []js.Value) (any, error) {
+		code, err := argString(a, 0, 16)
+		if err != nil {
+			return nil, err
+		}
+		l, ok := i18n.Parse(code)
+		if !ok {
+			return nil, bad(0, "the code of a language the editor speaks")
+		}
+		h.speak(l, len(a) > 1 && a[1].Truthy())
+		return nil, nil
+	})
+	// setWaveform(assetId, Uint8Array, perSecond) tells the waveform the
+	// page found in the file of an asset: how loud each stretch of its
+	// sound is, from 0 to 255, perSecond stretches to the second. An empty
+	// array says that the file has no sound. It answers whether the editor
+	// took it: it does not for an asset that is gone.
+	on("setWaveform", func(a []js.Value) (any, error) {
+		id, err := argString(a, 0, 64)
+		if err != nil {
+			return nil, err
+		}
+		peaks, err := argBytes(a, 1, editor.MaxPeaks)
+		if err != nil {
+			return nil, err
+		}
+		rate := 0.0
+		if len(peaks) > 0 {
+			if rate, err = argNumber(a, 2, 0, editor.MaxPeakRate); err != nil {
+				return nil, err
+			}
+		}
+		return c.SetWaveform(id, peaks, rate), nil
+	})
+	// setThumb(assetId, width, height, Uint8Array) tells the small picture
+	// the page made of the file of an asset: width by height pixels of
+	// four bytes each (red, green, blue, how opaque). It answers whether
+	// the editor took it.
+	on("setThumb", func(a []js.Value) (any, error) {
+		id, err := argString(a, 0, 64)
+		if err != nil {
+			return nil, err
+		}
+		var size [2]int
+		for i := range size {
+			n, err := argNumber(a, i+1, 1, editor.MaxThumb)
+			if err != nil || n != math.Trunc(n) {
+				return nil, bad(i+1, fmt.Sprintf("a whole number from 1 to %d", editor.MaxThumb))
+			}
+			size[i] = int(n)
+		}
+		rgba, err := argBytes(a, 3, 4*editor.MaxThumb*editor.MaxThumb)
+		if err != nil {
+			return nil, err
+		}
+		if len(rgba) != 4*size[0]*size[1] {
+			return nil, bad(3, "four bytes for each pixel")
+		}
+		return c.SetThumb(id, size[0], size[1], rgba), nil
+	})
+	// setFormat(width, height) gives the film one of the sizes on offer,
+	// in pixels. Another size is refused in the status line.
+	on("setFormat", func(a []js.Value) (any, error) {
+		var size [2]int
+		for i := range size {
+			n, err := argNumber(a, i, 1, timeline.MaxFrame)
+			if err != nil || n != math.Trunc(n) {
+				return nil, bad(i, fmt.Sprintf("a whole number from 1 to %d", timeline.MaxFrame))
+			}
+			size[i] = int(n)
+		}
+		c.SetFormat(size[0], size[1])
+		return nil, nil
+	})
 	// addAssets(json) offers files the page holds: a JSON array of
-	// {key, name, kind, duration, width, height, size, hash}, times in
-	// microseconds. It answers [{key, id, error}], one for each.
+	// {key, name, kind, duration, width, height, size, hash, channels},
+	// times in microseconds. It answers [{key, id, error}], one for each.
 	on("addAssets", func(a []js.Value) (any, error) {
 		str, err := argString(a, 0, maxListJSON)
 		if err != nil {

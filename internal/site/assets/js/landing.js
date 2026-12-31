@@ -8,11 +8,17 @@
   const engine = $('engine'), note = $('handoff'), zone = $('drop');
   const HOUR = 3600000;
   const LIMIT = 200 * 1048576; // files above this, together, are not copied between the pages
+  // What this script says, it says in the language of the page (lang.js),
+  // and says again when the visitor chooses another.
+  const L = window.SSVELang;
+  const said = new Map(); // element -> what it says, in English
   const tell = (el, msg, state) => {
     if (!el) return;
-    el.textContent = msg;
+    said.set(el, msg);
+    el.textContent = L ? L.t(msg) : msg;
     if (state) el.dataset.state = state;
   };
+  if (L) L.on(() => { for (const [el, msg] of said) el.textContent = L.t(msg); });
 
   /* ---------- the editor, ahead of time ---------- */
 
@@ -43,8 +49,7 @@
     // When the page has nothing else to do, or sooner if the visitor shows
     // where they are going.
     if ('requestIdleCallback' in window) requestIdleCallback(preload, { timeout: 4000 }); else setTimeout(preload, 2000);
-    for (const el of [document.querySelector('a[href="/editor/"]'), zone]) {
-      if (!el) continue;
+    for (const el of [...document.querySelectorAll('a[href="/editor/"]'), zone]) {
       el.addEventListener('pointerenter', (e) => { if (e.pointerType === 'mouse') preload(); });
       el.addEventListener('focusin', preload);
     }
@@ -103,10 +108,17 @@
   }, () => {});
 
   $('files').addEventListener('change', (e) => stash(e.target.files));
-  for (const ev of ['dragenter', 'dragover']) zone.addEventListener(ev, () => zone.classList.add('over'));
-  for (const ev of ['dragleave', 'drop']) zone.addEventListener(ev, () => zone.classList.remove('over'));
+  // Files are taken wherever on the page they are dropped, so the drop zone
+  // lights up for as long as files are dragged over any of it. A drag
+  // enters and leaves every element it crosses: it has left the page when
+  // it has left as often as it entered.
+  const carries = (e) => !!e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files');
+  let inside = 0;
+  const lit = (on) => { if (!on) inside = 0; zone.classList.toggle('over', on); };
+  addEventListener('dragenter', (e) => { if (carries(e)) { inside++; lit(true); } });
+  addEventListener('dragleave', (e) => { if (carries(e) && --inside <= 0) lit(false); });
   addEventListener('dragover', (e) => e.preventDefault());
-  addEventListener('drop', (e) => { e.preventDefault(); stash(e.dataTransfer && e.dataTransfer.files); });
+  addEventListener('drop', (e) => { e.preventDefault(); lit(false); stash(e.dataTransfer && e.dataTransfer.files); });
   // A page shown again from the back/forward cache takes files again.
-  addEventListener('pageshow', () => { stashing = false; });
+  addEventListener('pageshow', () => { stashing = false; lit(false); });
 })();

@@ -6,6 +6,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"strings"
 	"testing"
 )
 
@@ -49,16 +50,21 @@ func TestFaviconIsAnIconFile(t *testing.T) {
 		if b := img.Bounds(); b.Dx() != icoSizes[i] || b.Dy() != icoSizes[i] {
 			t.Errorf("entry %d is %v", i, b)
 		}
-		// Blue inside, see-through at the rounded corner, white in the triangle.
+		// The tile above the strip of film, see-through at its rounded
+		// corner; the ink of the strip's left half; and the tile again in
+		// the cut between the halves.
 		s := icoSizes[i]
-		if c := rgba(img, s/8, s/2); c != blue {
-			t.Errorf("entry %d: left of the triangle is %v", i, c)
+		if c := rgba(img, s/2, s/8); c != tile {
+			t.Errorf("entry %d: above the strip is %v", i, c)
 		}
 		if c := rgba(img, 0, 0); c.A != 0 {
 			t.Errorf("entry %d: the corner is %v", i, c)
 		}
-		if c := rgba(img, s/2, s/2); c != white {
-			t.Errorf("entry %d: the middle is %v", i, c)
+		if c := rgba(img, s*9/32, s/2); c != ink {
+			t.Errorf("entry %d: the strip is %v", i, c)
+		}
+		if c := rgba(img, s/2-1, s/2); c != tile {
+			t.Errorf("entry %d: the cut is %v", i, c)
 		}
 	}
 	if end != len(ico) {
@@ -76,12 +82,39 @@ func TestTouchIconFillsItsSquare(t *testing.T) {
 		t.Fatalf("size %v", b)
 	}
 	for _, p := range [][2]int{{0, 0}, {179, 0}, {0, 179}, {179, 179}} {
-		if c := rgba(img, p[0], p[1]); c != blue {
+		if c := rgba(img, p[0], p[1]); c != tile {
 			t.Errorf("corner %v is %v: a phone shows black where an icon is see-through", p, c)
 		}
 	}
-	if c := rgba(img, 90, 90); c != white {
-		t.Errorf("the middle is %v", c)
+	if c := rgba(img, 50, 90); c != ink {
+		t.Errorf("the strip is %v", c)
+	}
+	if c := rgba(img, 90, 90); c != tile {
+		t.Errorf("the cut is %v", c)
+	}
+}
+
+// The mark is drawn from the shapes of the icon a browser fetches: the two
+// halves of the strip are the path of assets/icon.svg, corner for corner.
+func TestMarkIsTheIcon(t *testing.T) {
+	const path = `d="M6 10h9.5l-3 12H6zM19.5 10H26v12h-9.5z"`
+	if !strings.Contains(markShapes, path) || !strings.Contains(markShapes, `rx="6"`) || markRound != 6.0/32 {
+		t.Fatalf("the mark is no longer %s on a tile rounded by 6 of 32: draw the pictures anew", path)
+	}
+	img := image.NewNRGBA(image.Rect(0, 0, 320, 320))
+	mark(img, 0, 0, 320, markRound)
+	// Each corner of the path, a little way inside the half it belongs to.
+	for _, p := range [][2]int{{7, 11}, {14, 11}, {11, 21}, {7, 21}, {20, 11}, {25, 11}, {25, 21}, {18, 21}} {
+		if c := rgba(img, p[0]*10, p[1]*10); c != ink {
+			t.Errorf("(%d, %d) of the mark is %v", p[0], p[1], c)
+		}
+	}
+	// And a little way outside: above and under the strip, at its ends, and
+	// along the slant of the cut.
+	for _, p := range [][2]int{{16, 9}, {16, 23}, {5, 16}, {27, 16}, {17, 11}, {16, 16}, {15, 21}} {
+		if c := rgba(img, p[0]*10, p[1]*10); c != tile {
+			t.Errorf("(%d, %d) of the mark is %v", p[0], p[1], c)
+		}
 	}
 }
 
@@ -97,7 +130,7 @@ func TestCard(t *testing.T) {
 	if c := rgba(img, 5, 5); c != night {
 		t.Errorf("the background is %v", c)
 	}
-	if c := rgba(img, 100, 210); c != blue { // the mark
+	if c := rgba(img, 100, 210); c != tile { // the mark
 		t.Errorf("the mark is %v", c)
 	}
 	seen := map[color.NRGBA]bool{}
@@ -106,10 +139,14 @@ func TestCard(t *testing.T) {
 			seen[rgba(img, x, y)] = true
 		}
 	}
-	for _, c := range append([]color.NRGBA{white, snow, mist, slate}, lanes...) {
+	for _, c := range append([]color.NRGBA{ink, snow, mist, panel, hair, flame}, lanes...) {
 		if !seen[c] {
 			t.Errorf("nothing on the card is %v", c)
 		}
+	}
+	// The four kinds of track, one colour each.
+	if len(lanes) != 4 || lanes[0] == lanes[1] || lanes[1] == lanes[2] || lanes[2] == lanes[3] {
+		t.Errorf("the tracks of the card are %v", lanes)
 	}
 	if len(og) > 100<<10 {
 		t.Errorf("og.png is %d bytes", len(og))
@@ -122,15 +159,31 @@ func TestCard(t *testing.T) {
 
 func TestWriteRefusesWhatItCannotDraw(t *testing.T) {
 	img := image.NewNRGBA(image.Rect(0, 0, 64, 16))
-	if _, err := write(img, 0, 0, 1, white, "é"); err == nil {
+	if _, err := write(img, 0, 0, 1, snow, "é"); err == nil {
 		t.Error("a letter with no glyph was drawn")
 	}
-	end, err := write(img, 2, 1, 2, white, "A.")
+	end, err := write(img, 2, 1, 2, snow, "A.")
 	if err != nil || end != 2+2*6*2 {
 		t.Fatalf("end %d, %v", end, err)
 	}
-	if rgba(img, 2+2*2, 1) != white || rgba(img, 2, 1).A != 0 { // the top of the A: " ### "
+	if rgba(img, 2+2*2, 1) != snow || rgba(img, 2, 1).A != 0 { // the top of the A: " ### "
 		t.Error("the A is not where it should be")
+	}
+}
+
+// A colour the palette does not have is painted as nothing, which the
+// tests of the pictures do not let pass; its own are painted in full.
+func TestTone(t *testing.T) {
+	if c := tone("#102030"); c != (color.NRGBA{0x10, 0x20, 0x30, 0xff}) {
+		t.Errorf("tone(#102030) = %v", c)
+	}
+	if c := tone("no colour"); c.A != 0 {
+		t.Errorf("tone of no colour = %v", c)
+	}
+	for name, c := range map[string]color.NRGBA{"tile": tile, "ink": ink, "night": night, "panel": panel, "hair": hair, "mist": mist, "snow": snow, "flame": flame} {
+		if c.A != 0xff {
+			t.Errorf("%s is %v", name, c)
+		}
 	}
 }
 
@@ -144,13 +197,18 @@ func TestShapes(t *testing.T) {
 	if r.x0 != 0 || r.y1 != 10 {
 		t.Errorf("roundRect lies in %v", r)
 	}
-	tri := triangle(0, 0, 10, 5, 0, 10)
-	if tri.x0 != 0 || tri.x1 != 10 || tri.y0 != 0 || tri.y1 != 10 {
-		t.Errorf("triangle lies in %v, %v, %v, %v", tri.x0, tri.y0, tri.x1, tri.y1)
-	}
-	for p, want := range map[[2]float64]bool{{1, 5}: true, {9, 5}: true, {9, 1}: false, {-1, 5}: false} {
-		if got := tri.in(p[0], p[1]); got != want {
-			t.Errorf("triangle%v = %v", p, got)
+	// A figure of four corners, one side at a slant; its points may go
+	// around either way.
+	around := [4][2]float64{{0, 0}, {10, 0}, {7, 10}, {0, 10}}
+	back := [4][2]float64{around[3], around[2], around[1], around[0]}
+	for _, q := range []shape{quad(around), quad(back)} {
+		if q.x0 != 0 || q.x1 != 10 || q.y0 != 0 || q.y1 != 10 {
+			t.Errorf("quad lies in %v, %v, %v, %v", q.x0, q.y0, q.x1, q.y1)
+		}
+		for p, want := range map[[2]float64]bool{{1, 5}: true, {9, 1}: true, {8, 5}: true, {9, 5}: false, {9, 9}: false, {7.2, 9}: true, {-1, 5}: false, {5, 11}: false} {
+			if got := q.in(p[0], p[1]); got != want {
+				t.Errorf("quad%v = %v", p, got)
+			}
 		}
 	}
 }

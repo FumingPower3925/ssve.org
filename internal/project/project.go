@@ -6,10 +6,14 @@
 // of a later format) is an error instead of being dropped silently, and the
 // file must pass timeline.Project.Validate before it is used. The errors of
 // Load are sentences meant to be shown to the person who opened the file.
+//
+// Files are written in the format of timeline.SchemaVersion. Those of every
+// format since timeline.OldestVersion are read.
 package project
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"errors"
@@ -80,7 +84,7 @@ func Load(data []byte) (timeline.Project, error) {
 		return none, fmt.Errorf("%w (it has no version)", ErrNotProject)
 	case *head.Version > timeline.SchemaVersion:
 		return none, fmt.Errorf("%w (file format %d; this version reads format %d)", ErrNewer, *head.Version, timeline.SchemaVersion)
-	case *head.Version != timeline.SchemaVersion:
+	case *head.Version < timeline.OldestVersion:
 		return none, fmt.Errorf("%w (file format %d)", ErrNotProject, *head.Version)
 	}
 
@@ -88,6 +92,16 @@ func Load(data []byte) (timeline.Project, error) {
 	if err := json.Unmarshal(data, &p, json.RejectUnknownMembers(true)); err != nil {
 		return none, fmt.Errorf("%w (%w)", ErrUnknown, err)
 	}
+	// A file of an older format holds a project of this one that uses
+	// nothing the newer formats added: it is that project from here on, and
+	// is saved as one. Format 1 kept its text track below the others; since
+	// format 2 the tracks lie in the order they draw, the titles on top.
+	if *head.Version < 2 {
+		slices.SortStableFunc(p.Tracks, func(a, b timeline.Track) int {
+			return cmp.Compare(btoi(a.Kind != timeline.TrackText), btoi(b.Kind != timeline.TrackText))
+		})
+	}
+	p.Version = timeline.SchemaVersion
 	p.Normalize()
 	if err := p.Validate(); err != nil {
 		return none, fmt.Errorf("%w (%w)", ErrDamaged, err)
@@ -106,6 +120,13 @@ func Oversize(head []byte, size int64) error {
 		return ErrLegacy
 	}
 	return fmt.Errorf("%w (%s; the limit is %s)", ErrTooLarge, mib(size), mib(MaxSize))
+}
+
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 func mib(n int64) string { return fmt.Sprintf("%.1f MiB", float64(n)/(1<<20)) }

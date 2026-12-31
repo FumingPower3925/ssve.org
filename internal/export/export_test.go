@@ -89,8 +89,8 @@ func TestBeginFreezesTheProject(t *testing.T) {
 		t.Fatalf("%+v", before)
 	}
 	// Whatever happens to the value the editor holds, the film stays as it was.
-	p.Tracks[0].Clips[0].Start = 7 * sec
-	p.Tracks[3].Clips[0].Overlay.Text = "Changed"
+	p.Tracks[1].Clips[0].Start = 7 * sec
+	p.Tracks[0].Clips[0].Overlay.Text = "Changed"
 	p.Assets[0].Name = "other"
 	p.Width = 2
 	if after := s.Compose(sec / 2); !reflect.DeepEqual(after, before) {
@@ -121,7 +121,7 @@ func TestBeginRefuses(t *testing.T) {
 	if _, err := Begin("x", long); !errors.Is(err, ErrTooLong) {
 		t.Fatal(err)
 	}
-	long, _ = long.TrimClip(long.Tracks[3].Clips[0].ID, timeline.Tail, -1)
+	long, _ = long.TrimClip(long.Tracks[0].Clips[0].ID, timeline.Tail, -1)
 	if _, err := Begin("x", long); err != nil {
 		t.Fatalf("exactly four hours: %v", err)
 	}
@@ -174,6 +174,37 @@ func TestAudioPlan(t *testing.T) {
 	}
 	if got := begin(t, silent).AudioPlan(); got == nil || len(got) != 0 {
 		t.Fatalf("%#v", got)
+	}
+	// A clip's fades go with it, a muted clip is left out, and the sound of
+	// a video set apart from its picture plays once, from where it is now.
+	video, music := p.Tracks[1].Clips[0].ID, ""
+	for _, tr := range p.Tracks {
+		if tr.Kind == timeline.TrackMusic {
+			music = tr.Clips[0].ID
+		}
+	}
+	faded, err := p.SetFades(music, sec/4, sec/2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	apart, sound, err := faded.DetachAudio(video)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr, _, _ := apart.FindClip(sound)
+	if tr.Kind != timeline.TrackAudio {
+		t.Fatalf("the sound is on a %s track", tr.Kind)
+	}
+	want = []AudioClip{
+		{AssetID: "a1", Start: 0, In: 0, Duration: sec, Gain: 1},
+		{AssetID: "a3", Start: sec / 2, In: sec / 2, Duration: 3 * sec / 2, Gain: 0.5, FadeIn: sec / 4, FadeOut: sec / 2},
+	}
+	if got := begin(t, apart).AudioPlan(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("%+v", got)
+	}
+	hushed, _ := apart.SetClipMute(sound, true)
+	if got := begin(t, hushed).AudioPlan(); !reflect.DeepEqual(got, want[1:]) {
+		t.Fatalf("%+v", got)
 	}
 }
 

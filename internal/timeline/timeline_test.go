@@ -4,6 +4,7 @@ import (
 	"errors"
 	"math"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -60,7 +61,7 @@ func TestNewProjectShape(t *testing.T) {
 	// TrackKinds hands out a fresh slice: a caller cannot reorder the kinds for everyone.
 	ks := TrackKinds()
 	ks[0] = "broken"
-	if TrackKinds()[0] != TrackVideo {
+	if TrackKinds()[0] != TrackText {
 		t.Fatal("TrackKinds is shared")
 	}
 	if TrackKind("x").Valid() || !TrackMusic.Valid() || AssetKind("x").Valid() || !AssetImage.Valid() {
@@ -117,7 +118,7 @@ func TestAssetAndClipCaps(t *testing.T) {
 	}
 	p = New("caps")
 	p, img, _ := p.AddAsset(Asset{Name: "i", Kind: AssetImage})
-	p.Tracks[3].Clips = make([]Clip, MaxClips)
+	p.Tracks[0].Clips = make([]Clip, MaxClips)
 	if _, _, err := p.AddClip(vt, img, 0); !errors.Is(err, ErrTooMany) {
 		t.Fatalf("clip cap: %v", err)
 	}
@@ -128,7 +129,7 @@ func TestAssetAndClipCaps(t *testing.T) {
 		t.Fatal("a project of empty clips validated")
 	}
 	over := New("over")
-	over.Tracks[3].Clips = make([]Clip, MaxClips+1)
+	over.Tracks[0].Clips = make([]Clip, MaxClips+1)
 	if err := over.Validate(); !errors.Is(err, ErrTooMany) {
 		t.Fatalf("validate clip cap: %v", err)
 	}
@@ -160,7 +161,11 @@ func TestAddClipRules(t *testing.T) {
 	if _, c, _ := p.FindClip(c2); c.Duration != DefaultImageDuration {
 		t.Fatal("image clip length")
 	}
-	if _, _, err := p.AddClip(at, vid, 0); !errors.Is(err, ErrWrongTrack) {
+	// A video on a sound track is its sound; a picture has none.
+	if q, id, err := p.AddClip(at, vid, 20*Second); err != nil || q.Validate() != nil {
+		t.Fatalf("the sound of a video on an audio track: %q %v", id, err)
+	}
+	if _, _, err := p.AddClip(at, img, 20*Second); !errors.Is(err, ErrWrongTrack) {
 		t.Fatal(err)
 	}
 	if _, _, err := p.AddClip(vt, aud, 99*Second); !errors.Is(err, ErrWrongTrack) {
@@ -191,7 +196,7 @@ func TestMoveTrimSplitDelete(t *testing.T) {
 	p, vid, _, _, _ := fixture(t)
 	orig := p
 	p, c, _ := p.AddClip(vt, vid, Second)
-	if len(orig.Tracks[0].Clips) != 0 {
+	if len(orig.Tracks[1].Clips) != 0 {
 		t.Fatal("command mutated receiver")
 	}
 	p2, err := p.MoveClip(c, 2*Second)
@@ -249,7 +254,7 @@ func TestMoveTrimSplitDelete(t *testing.T) {
 	if !strings.HasPrefix(right, "c") {
 		t.Fatalf("media split half is named %q", right)
 	}
-	if len(p5.Tracks[0].Clips) != 2 || p5.Tracks[0].Clips[1].ID != right {
+	if len(p5.Tracks[1].Clips) != 2 || p5.Tracks[1].Clips[1].ID != right {
 		t.Fatal("split order")
 	}
 	for _, at := range []Us{3500 * ms, 3550 * ms, 11450 * ms, 11500 * ms, 0} {
@@ -266,13 +271,13 @@ func TestMoveTrimSplitDelete(t *testing.T) {
 	}
 	// delete
 	p6, err := p5.DeleteClip(right)
-	if err != nil || len(p6.Tracks[0].Clips) != 1 {
+	if err != nil || len(p6.Tracks[1].Clips) != 1 {
 		t.Fatal("delete", err)
 	}
 	if _, err := p6.DeleteClip(right); !errors.Is(err, ErrNotFound) {
 		t.Fatal(err)
 	}
-	if len(p5.Tracks[0].Clips) != 2 {
+	if len(p5.Tracks[1].Clips) != 2 {
 		t.Fatal("delete mutated its receiver")
 	}
 	for _, q := range []Project{p2, p3, p4, p5, p6} {
@@ -464,7 +469,9 @@ func TestTextOverlayAndCompose(t *testing.T) {
 	if voice.SourceTime != 1500*ms || voice.Gain != 1 || voice.AssetID != aud {
 		t.Fatalf("audio source %+v", voice)
 	}
-	cases := map[Us]float64{2 * Second: 0, 2500 * ms: 0.5, 3 * Second: 1, 4 * Second: 1, 5500 * ms: 0.5, 5999 * ms: 0.001}
+	// A fade follows the curve of Ease: half way at its middle, and gentle
+	// at both ends.
+	cases := map[Us]float64{2 * Second: 0, 2250 * ms: Ease(0.25), 2500 * ms: 0.5, 3 * Second: 1, 4 * Second: 1, 5500 * ms: 0.5, 5999 * ms: Ease(0.001)}
 	for at, want := range cases {
 		got := c.Frame(at).Texts[0].Alpha
 		if math.Abs(got-want) > 1e-9 {
@@ -553,11 +560,11 @@ func TestComposeLayersBottomToTop(t *testing.T) {
 // never panic on one.
 func TestComposeGuardsNilOverlay(t *testing.T) {
 	p := New("nil")
-	p.Tracks[3].Clips = []Clip{{ID: "t1", Start: 0, Duration: Second}}
+	p.Tracks[0].Clips = []Clip{{ID: "t1", Start: 0, Duration: Second}}
 	if f := p.Compose(10); len(f.Texts) != 0 {
 		t.Fatalf("%+v", f.Texts)
 	}
-	if alpha(Clip{Duration: Second}, 0) != 1 {
+	if (Clip{Duration: Second}).Level(0) != 1 {
 		t.Fatal("alpha without an overlay")
 	}
 }
@@ -581,7 +588,7 @@ func TestTextEditing(t *testing.T) {
 	}
 	p, a, _ := p.AddText(tt, 0, 2*Second, Overlay{Text: "a", FadeIn: 500 * ms, FadeOut: 500 * ms})
 	p, _, _ = p.AddText(tt, Second, 2*Second, Overlay{Text: "b"}) // text clips may stack
-	if len(p.Tracks[3].Clips) != 2 {
+	if len(p.Tracks[0].Clips) != 2 {
 		t.Fatal("stack")
 	}
 	q, err := p.SetOverlay(a, Overlay{Text: "A2", Size: 0.1, FadeIn: 100 * ms, Color: "#fff"})
@@ -700,13 +707,13 @@ func TestEditorUndoRedo(t *testing.T) {
 	if err := e.Apply(add); err == nil {
 		t.Fatal("overlap accepted")
 	}
-	if len(e.Project().Tracks[0].Clips) != 1 {
+	if len(e.Project().Tracks[1].Clips) != 1 {
 		t.Fatal("failed command changed project")
 	}
-	if !e.Undo() || len(e.Project().Tracks[0].Clips) != 0 || !e.CanRedo() {
+	if !e.Undo() || len(e.Project().Tracks[1].Clips) != 0 || !e.CanRedo() {
 		t.Fatal("undo")
 	}
-	if !e.Redo() || len(e.Project().Tracks[0].Clips) != 1 {
+	if !e.Redo() || len(e.Project().Tracks[1].Clips) != 1 {
 		t.Fatal("redo")
 	}
 	e.Undo()
@@ -931,10 +938,10 @@ func TestCloneIndependence(t *testing.T) {
 	p := New("c")
 	p, _, _ = p.AddText(tt, 0, Second, Overlay{Text: "x"})
 	q := p.Clone()
-	q.Tracks[3].Clips[0].Overlay.Text = "y"
-	q.Tracks[0].Name = "renamed"
+	q.Tracks[0].Clips[0].Overlay.Text = "y"
+	q.Tracks[1].Name = "renamed"
 	q.Assets = append(q.Assets, Asset{ID: "a9"})
-	if p.Tracks[3].Clips[0].Overlay.Text != "x" || p.Tracks[0].Name != "Video" || len(p.Assets) != 0 {
+	if p.Tracks[0].Clips[0].Overlay.Text != "x" || p.Tracks[1].Name != "Video" || len(p.Assets) != 0 {
 		t.Fatal("clone shares memory with its source")
 	}
 	var zero Project
@@ -983,7 +990,7 @@ func TestOverflowAndLimits(t *testing.T) {
 	}
 	// A clip whose end would wrap int64 is refused instead of slipping past the overlap check.
 	bad := p.Clone()
-	bad.Tracks[0].Clips[0].Start = math.MaxInt64 - 8
+	bad.Tracks[1].Clips[0].Start = math.MaxInt64 - 8
 	if err := bad.Validate(); !errors.Is(err, ErrOutOfRange) {
 		t.Fatalf("overflowing clip: %v", err)
 	}
@@ -1010,7 +1017,7 @@ func TestNaNAndInf(t *testing.T) {
 		t.Fatal("NaN overlay accepted")
 	}
 	bad := p.Clone()
-	bad.Tracks[0].Volume = math.NaN()
+	bad.Tracks[1].Volume = math.NaN()
 	if bad.Validate() == nil {
 		t.Fatal("NaN volume validated")
 	}
@@ -1052,14 +1059,20 @@ func TestValidateInvariants(t *testing.T) {
 		"asset kind":         {func(p *Project) { p.Assets[2].Kind = "zip" }, ErrInvalidValue},
 		"image with length":  {func(p *Project) { p.Assets[1].Duration = 5 }, ErrOutOfRange},
 		"video no length":    {func(p *Project) { p.Assets[3].Kind, p.Assets[3].Duration = AssetVideo, 0 }, ErrOutOfRange},
-		"track id":           {func(p *Project) { p.Tracks[1].ID = "" }, ErrInvalidValue},
-		"dup track":          {func(p *Project) { p.Tracks[1].ID = p.Tracks[2].ID }, ErrDuplicate},
-		"track equals asset": {func(p *Project) { p.Tracks[2].ID = p.Assets[3].ID }, ErrDuplicate},
-		"track kind":         {func(p *Project) { p.Tracks[2].Kind = "vid" }, ErrInvalidValue},
-		"missing kind":       {func(p *Project) { p.Tracks[2].Kind = TrackAudio }, ErrInvalidValue},
+		"track id":           {func(p *Project) { p.Tracks[2].ID = "" }, ErrInvalidValue},
+		"dup track":          {func(p *Project) { p.Tracks[2].ID = p.Tracks[3].ID }, ErrDuplicate},
+		"track equals asset": {func(p *Project) { p.Tracks[3].ID = p.Assets[3].ID }, ErrDuplicate},
+		"track kind":         {func(p *Project) { p.Tracks[3].Kind = "vid" }, ErrInvalidValue},
+		"no video track":     {func(p *Project) { p.Tracks = slices.Delete(p.Tracks, 1, 2) }, ErrInvalidValue},
+		"no text track":      {func(p *Project) { p.Tracks = p.Tracks[1:] }, ErrInvalidValue},
+		"clip fades":         {func(p *Project) { clip(p, vc).FadeIn, clip(p, vc).FadeOut = 6*Second, 5*Second }, ErrInvalidValue},
+		"clip fade negative": {func(p *Project) { clip(p, vc).FadeOut = -1 }, ErrInvalidValue},
+		"text clip fade":     {func(p *Project) { clip(p, tx).FadeIn = 1 }, ErrInvalidValue},
+		"text clip muted":    {func(p *Project) { clip(p, tx).Muted = true }, ErrInvalidValue},
+		"music video":        {func(p *Project) { p.Assets[0].Music = true }, ErrInvalidValue},
 		"no tracks":          {func(p *Project) { p.Tracks = nil }, ErrInvalidValue},
-		"volume":             {func(p *Project) { p.Tracks[0].Volume = 9 }, ErrInvalidValue},
-		"track name":         {func(p *Project) { p.Tracks[0].Name = "a\xff" }, ErrInvalidValue},
+		"volume":             {func(p *Project) { p.Tracks[1].Volume = 9 }, ErrInvalidValue},
+		"track name":         {func(p *Project) { p.Tracks[1].Name = "a\xff" }, ErrInvalidValue},
 		"clip id":            {func(p *Project) { clip(p, vc).ID = "c 1" }, ErrInvalidValue},
 		"dup clip":           {func(p *Project) { clip(p, vc).ID = p.Assets[0].ID }, ErrDuplicate},
 		"clip neg start":     {func(p *Project) { clip(p, vc).Start = -1 }, ErrOutOfRange},
@@ -1069,10 +1082,10 @@ func TestValidateInvariants(t *testing.T) {
 		"missing asset":      {func(p *Project) { clip(p, vc).AssetID = "zz" }, ErrNotFound},
 		"wrong track":        {func(p *Project) { clip(p, vc).AssetID = p.Assets[2].ID }, ErrWrongTrack},
 		"past source":        {func(p *Project) { clip(p, vc).In = Second }, ErrOutOfRange},
-		"image offset":       {func(p *Project) { p.Tracks[0].Clips[1].In = 5 }, ErrOutOfRange},
+		"image offset":       {func(p *Project) { p.Tracks[1].Clips[1].In = 5 }, ErrOutOfRange},
 		"overlay on video":   {func(p *Project) { clip(p, vc).Overlay = &Overlay{} }, ErrWrongTrack},
-		"overlap":            {func(p *Project) { p.Tracks[0].Clips[1].Start = 5 * Second }, ErrOverlap},
-		"out of order":       {func(p *Project) { c := p.Tracks[0].Clips; c[0], c[1] = c[1], c[0] }, ErrInvalidValue},
+		"overlap":            {func(p *Project) { p.Tracks[1].Clips[1].Start = 5 * Second }, ErrOverlap},
+		"out of order":       {func(p *Project) { c := p.Tracks[1].Clips; c[0], c[1] = c[1], c[0] }, ErrInvalidValue},
 		"text no overlay":    {func(p *Project) { clip(p, tx).Overlay = nil }, ErrInvalidValue},
 		"text with asset":    {func(p *Project) { clip(p, tx).AssetID = p.Assets[0].ID }, ErrInvalidValue},
 		"text with offset":   {func(p *Project) { clip(p, tx).In = 4 }, ErrInvalidValue},
@@ -1128,7 +1141,7 @@ func TestIDsNeverCollide(t *testing.T) {
 	}
 	// A track named like a minted ID is skipped too.
 	r := New("r")
-	r.Tracks[0].ID = "a1"
+	r.Tracks[1].ID = "a1"
 	r, id4, _ := r.AddAsset(Asset{Name: "w", Kind: AssetImage})
 	if id4 == "a1" {
 		t.Fatal("asset took a track's id")
@@ -1189,7 +1202,7 @@ func TestSplitTextClampsAndSorts(t *testing.T) {
 	if l.Overlay.FadeIn != Second || r.Overlay.FadeOut != Second {
 		t.Fatalf("fades %+v %+v", l.Overlay, r.Overlay)
 	}
-	clips := s.Tracks[3].Clips
+	clips := s.Tracks[0].Clips
 	for i := 1; i < len(clips); i++ {
 		if clips[i-1].Start > clips[i].Start {
 			t.Fatal("not sorted")
@@ -1242,7 +1255,7 @@ func TestFrameCount(t *testing.T) {
 	withLength := func(d Us, num, den int) Project {
 		p := New("n")
 		p.FPSNum, p.FPSDen = num, den
-		p.Tracks[3].Clips = []Clip{{ID: "t1", Duration: d, Overlay: &Overlay{}}}
+		p.Tracks[0].Clips = []Clip{{ID: "t1", Duration: d, Overlay: &Overlay{}}}
 		return p
 	}
 	cases := []struct {
@@ -1313,6 +1326,8 @@ func TestCommandsLeaveReceiverUntouched(t *testing.T) {
 		"DeleteClip":      func() error { _, err := p.DeleteClip(vc); return err },
 		"SetVolume":       func() error { _, err := p.SetVolume(at, 0.3); return err },
 		"SetMute":         func() error { _, err := p.SetMute(at, true); return err },
+		"RemoveAsset":     func() error { _, err := p.RemoveAsset(vid); return err },
+		"SetFrame":        func() error { _, err := p.SetFrame(1080, 1920); return err },
 	}
 	for name, run := range cmds {
 		if err := run(); err != nil {
@@ -1321,5 +1336,185 @@ func TestCommandsLeaveReceiverUntouched(t *testing.T) {
 		if !reflect.DeepEqual(p, before) {
 			t.Fatalf("%s changed its receiver", name)
 		}
+	}
+}
+
+func TestRemoveAsset(t *testing.T) {
+	p, vid, img, aud, mus := fixture(t)
+	p, _, _ = p.AddClip(vt, vid, 0)
+	p, ic, _ := p.AddClip(vt, img, 10*Second)
+	p, _, _ = p.AddClip(vt, vid, 15*Second)
+	p, _, _ = p.AddClip(at, aud, 0)
+	p, _, _ = p.AddClip(mt, aud, 0) // the same sound on two tracks
+	p, _, _ = p.AddClip(mt, mus, 4*Second)
+	p, tx, _ := p.AddText(tt, 0, Second, Overlay{Text: "stays"})
+
+	q, err := p.RemoveAsset(vid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := q.Asset(vid); ok || len(q.Assets) != 3 {
+		t.Fatalf("assets after removing the video: %+v", q.Assets)
+	}
+	if v := track(t, q, vt).Clips; len(v) != 1 || v[0].ID != ic {
+		t.Fatalf("the video's clips, and only they, should be gone: %+v", v)
+	}
+	if _, _, ok := q.FindClip(tx); !ok || q.ClipCount() != 5 {
+		t.Fatalf("%d clips left", q.ClipCount())
+	}
+	if err := q.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	// A sound on two tracks leaves both.
+	r, err := q.RemoveAsset(aud)
+	if err != nil || len(track(t, r, at).Clips) != 0 || len(track(t, r, mt).Clips) != 1 || r.Validate() != nil {
+		t.Fatalf("%v: %+v", err, r.Tracks)
+	}
+	// An asset no clip plays goes just the same; one that is not there does not.
+	bare, id, _ := New("n").AddAsset(Asset{Name: "n.png", Kind: AssetImage})
+	if bare, err = bare.RemoveAsset(id); err != nil || len(bare.Assets) != 0 || bare.Assets == nil {
+		t.Fatalf("%v %+v", err, bare.Assets)
+	}
+	for _, missing := range []string{"", "zz", vt, tx} {
+		if _, err := p.RemoveAsset(missing); !errors.Is(err, ErrNotFound) {
+			t.Errorf("RemoveAsset(%q): %v", missing, err)
+		}
+	}
+	// The removed asset's ID is not given to the next one: the counter went on.
+	if _, next, _ := q.AddAsset(Asset{Name: "n.png", Kind: AssetImage}); next == vid {
+		t.Fatalf("the ID %q was minted again", next)
+	}
+}
+
+func TestSetFrame(t *testing.T) {
+	p, _, _, _, _ := fixture(t)
+	for _, size := range [][2]int{{1920, 1080}, {1080, 1920}, {1080, 1080}, {1, 1}, {MaxFrame, MaxFrame}} {
+		q, err := p.SetFrame(size[0], size[1])
+		if err != nil || q.Width != size[0] || q.Height != size[1] || q.Validate() != nil {
+			t.Errorf("SetFrame(%d, %d): %v, %dx%d", size[0], size[1], err, q.Width, q.Height)
+		}
+	}
+	for _, size := range [][2]int{{0, 720}, {1280, 0}, {-1, -1}, {MaxFrame + 1, 720}, {1280, MaxFrame + 1}} {
+		if q, err := p.SetFrame(size[0], size[1]); !errors.Is(err, ErrInvalidValue) || q.Width != 1280 || q.Height != 720 {
+			t.Errorf("SetFrame(%d, %d): %v", size[0], size[1], err)
+		}
+	}
+}
+
+func TestFrameAt(t *testing.T) {
+	p := New("f")
+	for at, want := range map[Us]int64{-5: 0, 0: 0, 1: 0, 33332: 0, 33333: 1, 33334: 1, 66666: 1, 66667: 2, Second - 1: 29, Second: 30, 30000 * Second: 900000} {
+		if got := p.FrameAt(at); got != want {
+			t.Errorf("30 fps: FrameAt(%d) = %d, want %d", int64(at), got, want)
+		}
+	}
+	// A frame holds its own start and every time up to the next one's, at
+	// whatever rate.
+	for _, rate := range [][2]int{{30, 1}, {30000, 1001}, {24000, 1001}, {60, 1}, {25, 1}, {1, 1}, {240, 1}} {
+		p.FPSNum, p.FPSDen = rate[0], rate[1]
+		for i := range int64(2000) {
+			start, next := p.FrameTimeUs(i), p.FrameTimeUs(i+1)
+			if p.FrameAt(start) != i || p.FrameAt(next-1) != i || p.FrameAt(next) != i+1 {
+				t.Fatalf("%d/%d: frame %d from %d to %d: FrameAt gives %d, %d, %d", rate[0], rate[1], i, start, next, p.FrameAt(start), p.FrameAt(next-1), p.FrameAt(next))
+			}
+		}
+	}
+	if got := p.FrameAt(math.MaxInt64); got < 0 || got > 1<<30 {
+		t.Fatalf("a time beyond every film: frame %d", got)
+	}
+	var zero Project
+	if zero.FrameAt(Second) != 0 {
+		t.Fatal("an invalid rate must give frame 0")
+	}
+}
+
+// A backdrop is part of the overlay: it is copied with it, composed with it
+// and kept by every command that changes the clip.
+func TestOverlayBackdrop(t *testing.T) {
+	p, id, err := New("b").AddText(tt, 0, 4*Second, Overlay{Text: "Title", Backdrop: true, FadeIn: Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f := p.Compose(2 * Second); len(f.Texts) != 1 || !f.Texts[0].Backdrop || f.Texts[0].Alpha != 1 {
+		t.Fatalf("%+v", f.Texts)
+	}
+	q, right, _ := p.SplitClip(id, 2*Second)
+	for _, half := range []string{id, right} {
+		if _, c, _ := q.FindClip(half); !c.Overlay.Backdrop {
+			t.Errorf("the half %s lost its backdrop", half)
+		}
+	}
+	q, _ = p.TrimClip(id, Tail, -3500*ms) // too short for its fade, which shrinks
+	if _, c, _ := q.FindClip(id); !c.Overlay.Backdrop || c.Overlay.FadeIn != 250*ms {
+		t.Fatalf("after a trim: %+v", c.Overlay)
+	}
+	_, c, _ := p.FindClip(id)
+	o := *c.Overlay
+	o.Backdrop = false
+	q, _ = p.SetOverlay(id, o)
+	if _, c, _ := q.FindClip(id); c.Overlay.Backdrop {
+		t.Fatal("the backdrop was not taken away")
+	}
+	if _, c, _ := p.FindClip(id); !c.Overlay.Backdrop {
+		t.Fatal("SetOverlay changed its receiver")
+	}
+	// A text without one is as it always was.
+	plain, pid, _ := New("b").AddText(tt, 0, Second, Overlay{Text: "plain"})
+	if _, c, _ := plain.FindClip(pid); c.Overlay.Backdrop {
+		t.Fatal("a new text has a backdrop")
+	}
+}
+
+// TrimRange and TrimClip agree: every delta in the range is taken, and the
+// first one outside it on either side is not.
+func TestTrimRange(t *testing.T) {
+	p, vid, img, aud, mus := fixture(t)
+	p, v1, _ := p.AddClip(vt, vid, 2*Second)
+	p, i1, _ := p.AddClip(vt, img, 12*Second)
+	p, v2, _ := p.AddClip(vt, vid, 20*Second)
+	p, a1, _ := p.AddClip(at, aud, 0)
+	p, m1, _ := p.AddClip(mt, mus, Second)
+	p, t1, _ := p.AddText(tt, 0, 3*Second, Overlay{Text: "x", FadeIn: Second, FadeOut: Second})
+	p, t2, _ := p.AddText(tt, Second, Second, Overlay{Text: "y"})
+	// A video trimmed on both sides has source to grow back into.
+	p, _ = p.TrimClip(v2, Head, 3*Second)
+	p, _ = p.TrimClip(v2, Tail, -2*Second)
+
+	want := map[string][2][2]Us{ // clip: {head lo, head hi}, {tail lo, tail hi}
+		v1: {{0, 10*Second - MinClip}, {MinClip - 10*Second, 0}},                  // its whole source, with the image right after it
+		i1: {{0, 5*Second - MinClip}, {MinClip - 5*Second, 6 * Second}},           // an image: only its neighbours hold it
+		v2: {{-3 * Second, 5*Second - MinClip}, {MinClip - 5*Second, 2 * Second}}, // back to what was trimmed off
+		a1: {{0, 4*Second - MinClip}, {MinClip - 4*Second, 0}},                    // sound is as long as its file
+		m1: {{0, 30*Second - MinClip}, {MinClip - 30*Second, 0}},                  // its source starts at the clip's start
+		t1: {{0, 3*Second - MinClip}, {MinClip - 3*Second, MaxTime - 3*Second}},   // text is held by nothing
+		t2: {{-Second, Second - MinClip}, {MinClip - Second, MaxTime - Second}},   // nor by the text under it
+	}
+	for id, ranges := range want {
+		for e, r := range map[Edge][2]Us{Head: ranges[0], Tail: ranges[1]} {
+			lo, hi, err := p.TrimRange(id, e)
+			if err != nil || lo != r[0] || hi != r[1] {
+				t.Errorf("TrimRange(%s, %d) = %d, %d, %v; want %d, %d", id, e, lo, hi, err, r[0], r[1])
+				continue
+			}
+			if lo > 0 || hi < 0 {
+				t.Errorf("TrimRange(%s, %d): the clip as it is lies outside %d..%d", id, e, lo, hi)
+			}
+			for _, inside := range []Us{lo, hi, 0, lo / 2, hi / 2} {
+				if q, err := p.TrimClip(id, e, inside); err != nil || q.Validate() != nil {
+					t.Errorf("TrimClip(%s, %d, %d), inside %d..%d: %v", id, e, inside, lo, hi, err)
+				}
+			}
+			for _, outside := range []Us{lo - 1, hi + 1} {
+				if _, err := p.TrimClip(id, e, outside); err == nil {
+					t.Errorf("TrimClip(%s, %d, %d) was taken, outside %d..%d", id, e, outside, lo, hi)
+				}
+			}
+		}
+	}
+	if _, _, err := p.TrimRange("zz", Head); !errors.Is(err, ErrNotFound) {
+		t.Fatal(err)
+	}
+	if _, _, err := p.TrimRange(v1, Edge(7)); !errors.Is(err, ErrInvalidValue) {
+		t.Fatal(err)
 	}
 }

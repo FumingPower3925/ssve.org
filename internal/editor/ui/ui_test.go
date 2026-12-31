@@ -1,12 +1,18 @@
 package ui
 
 import (
+	"fmt"
+	"image"
 	"image/color"
 	"math"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/FumingPower3925/ssve.org/internal/editor"
+	"github.com/FumingPower3925/ssve.org/internal/i18n"
+	"github.com/FumingPower3925/ssve.org/internal/palette"
 	"github.com/FumingPower3925/ssve.org/internal/project"
 	"github.com/FumingPower3925/ssve.org/internal/timeline"
 	s "github.com/egoist/mygo/style"
@@ -15,16 +21,26 @@ import (
 
 const sec = timeline.Second
 
+// The lanes of a new project, from the top one down.
+const (
+	laneText = iota
+	laneVideo
+	laneAudio
+	laneMusic
+)
+
 // host is a Host that keeps what a test looks at.
 type host struct {
 	rect               [4]float32
 	saved              []byte
 	picks, exports     int
 	presented, resets  int
+	helps              int
 	status             string
 	bound              map[string]string
 	lastPictureVideos  int
 	lastPicturePlaying bool
+	toolbar            editor.Toolbar
 }
 
 func (h *host) Present(p editor.Picture) {
@@ -38,11 +54,13 @@ func (h *host) Bind(id, key string) {
 	}
 	h.bound[id] = key
 }
-func (h *host) Reset()             { h.resets++ }
-func (h *host) PickMedia() error   { h.picks++; return nil }
-func (h *host) PickProject() error { h.picks++; return nil }
-func (h *host) Export() error      { h.exports++; return nil }
-func (h *host) Status(msg string)  { h.status = msg }
+func (h *host) Reset()                   { h.resets++ }
+func (h *host) PickMedia() error         { h.picks++; return nil }
+func (h *host) PickProject() error       { h.picks++; return nil }
+func (h *host) Export() error            { h.exports++; return nil }
+func (h *host) Status(msg string)        { h.status = msg }
+func (h *host) Toolbar(t editor.Toolbar) { h.toolbar = t }
+func (h *host) Help() bool               { h.helps++; return true }
 func (h *host) SaveFile(_, _ string, data []byte) error {
 	h.saved = data
 	return nil
@@ -56,9 +74,13 @@ func (k *clock) Start(tick func(timeline.Us)) func() {
 	return func() {}
 }
 
+// The files of the tests: a video, a voice, which goes to the audio track,
+// music, which goes to the music track, and a picture.
 var (
 	video = editor.Media{Key: "k1", Name: "holiday.mp4", Kind: timeline.AssetVideo, Duration: 6 * sec, Width: 1280, Height: 720, Hash: "s1:aa"}
-	song  = editor.Media{Key: "k2", Name: "song.mp3", Kind: timeline.AssetAudio, Duration: 8 * sec, Hash: "s1:bb"}
+	voice = editor.Media{Key: "k2", Name: "voice-over.wav", Kind: timeline.AssetAudio, Duration: 8 * sec, Hash: "s1:bb", Channels: 1}
+	song  = editor.Media{Key: "k3", Name: "soundtrack.mp3", Kind: timeline.AssetAudio, Duration: 8 * sec, Hash: "s1:cc", Channels: 2}
+	photo = editor.Media{Key: "k4", Name: "forest.jpg", Kind: timeline.AssetImage, Width: 800, Height: 600, Hash: "s1:dd"}
 )
 
 // window opens the editor in a test window of 1280 by 800.
@@ -75,32 +97,281 @@ func window(t *testing.T, o Options, media ...editor.Media) (*gui.Tester, *edito
 	return tt, c, h
 }
 
+// painter is a view that draws the timeline of c with no window around it.
+func painter(c *editor.Controller) *view {
+	return &view{c: c, labels: map[string]*gui.TextLayout{}, pictures: map[string]picture{}, named: map[string]gui.Element{}}
+}
+
 func clips(c *editor.Controller, track string) []timeline.Clip {
 	tr, _ := c.Project().Track(track)
 	return tr.Clips
+}
+
+// named is what assistive technology is told of the element named so.
+func named(t *testing.T, tt *gui.Tester, name string) gui.AccessInfo {
+	t.Helper()
+	info, ok := tt.AccessNamed(name)
+	if !ok {
+		t.Fatalf("nothing is named %q; the window shows %v", name, tt.Texts())
+	}
+	return info
+}
+
+// count is how many texts of the window are exactly text.
+func count(tt *gui.Tester, text string) (n int) {
+	for _, got := range tt.Texts() {
+		if got == text {
+			n++
+		}
+	}
+	return n
 }
 
 // timelineAt is the point of the window where the timeline draws time at
 // on lane.
 func timelineAt(t *testing.T, tt *gui.Tester, c *editor.Controller, at timeline.Us, lane int) gui.Point {
 	t.Helper()
-	box, ok := tt.AccessNamed("Timeline")
-	if !ok {
-		t.Fatal("no timeline")
-	}
+	box := named(t, tt, c.T("Timeline"))
 	return gui.Point{X: box.Bounds.X + c.Geometry().X(at), Y: box.Bounds.Y + editor.LaneY(lane) + editor.LaneH/2}
+}
+
+// headerAt is the point of the window in the header of lane that is x from
+// the timeline's left edge.
+func headerAt(t *testing.T, tt *gui.Tester, x float32, lane int) gui.Point {
+	t.Helper()
+	box := named(t, tt, "Timeline")
+	return gui.Point{X: box.Bounds.X + x, Y: box.Bounds.Y + editor.LaneY(lane) + editor.LaneH/2}
+}
+
+// asset is the ID the project gave the file named so.
+func asset(t *testing.T, c *editor.Controller, name string) string {
+	t.Helper()
+	for _, a := range c.Project().Assets {
+		if a.Name == name {
+			return a.ID
+		}
+	}
+	t.Fatalf("the project has no file named %q", name)
+	return ""
+}
+
+// offered lists the lines of the menu drawn in the window, "-" for a line
+// between two groups of them, and nil while no menu shows.
+func offered(tt *gui.Tester) []string {
+	var menu uint64
+	var out []string
+	for _, a := range tt.AccessAll() {
+		switch {
+		case a.Role == gui.RoleMenu:
+			menu = a.ID
+		case menu == 0 || a.ParentID != menu:
+		case a.Role == gui.RoleSeparator:
+			out = append(out, "-")
+		case a.Role == gui.RoleMenuItem:
+			out = append(out, a.Name)
+		}
+	}
+	return out
+}
+
+// buttons is how many elements of the window are named so.
+func buttons(tt *gui.Tester, name string) (n int) {
+	for _, a := range tt.AccessAll() {
+		if a.Name == name {
+			n++
+		}
+	}
+	return n
+}
+
+func same(got color.RGBA, want s.Color) bool {
+	return got.R == want.R && got.G == want.G && got.B == want.B
+}
+
+// light is how light a colour is, from 0 to 255.
+func light(c color.RGBA) float64 {
+	return 0.2126*float64(c.R) + 0.7152*float64(c.G) + 0.0722*float64(c.B)
+}
+
+// width is how wide a word is at a size and a weight, on one line.
+func width(word string, size float32, weight s.Weight) float32 {
+	return gui.ShapeText(word, s.Of(s.FontSize(size), s.FontWeight(weight), s.SingleLine(true)), 0).Width
+}
+
+// loud is the waveform of a file that is as loud as can be for its first
+// seconds and silent after, fifty loudnesses to the second.
+func loud(seconds, of int) []byte {
+	peaks := make([]byte, of*50)
+	for i := range seconds * 50 {
+		peaks[i] = 255
+	}
+	return peaks
+}
+
+// TestPanelsFitTheWindow: whatever the width of the window, down to the
+// narrowest the editor is made for, and whatever the language, every panel
+// and every tool is inside it, whole, the transport says as much as it has
+// room for, and no word of a control is cut.
+func TestPanelsFitTheWindow(t *testing.T) {
+	tt, c, h := window(t, Options{}, video, voice)
+	c.AddText("Title", 0, 0) // a text selected: the inspector with the most in it
+	tt.Frame()
+	measure := painter(c) // what the view makes of the words of a language
+	said := map[says]int{}
+	for _, size := range []struct {
+		w, h  float32
+		shape shape
+	}{
+		{1440, 900, shapeWide}, {1280, 800, shapeWide}, {wideFrom, 720, shapeWide},
+		{wideFrom - 1, 720, shapeMedium}, {1024, 768, shapeMedium}, {mediumFrom, 700, shapeMedium},
+		{mediumFrom - 1, 700, shapeStacked}, {768, 1024, shapeStacked}, {760, 720, shapeStacked},
+	} {
+		tt.Resize(size.w, size.h)
+		if got := shapeOf(size.w); got != size.shape {
+			t.Fatalf("a window %v wide has shape %d, want %d", size.w, got, size.shape)
+		}
+		for _, l := range i18n.Langs() {
+			c.SetLanguage(l, false)
+			tt.Frame()
+			say := func(key string, args ...any) string { return i18n.App.Sprintf(l, key, args...) }
+			// The transport says as much as fits the column of the stage:
+			// everything in a wide window, and play as its mark alone in
+			// the narrowest, whatever the language.
+			clear(measure.labels)
+			sy := measure.transportSays(stageWidth(size.w))
+			said[sy]++
+			if size.w == 1440 && sy != saysAll || size.w == 760 && sy < saysFit {
+				t.Errorf("%v × %v, %s: the transport says %d", size.w, size.h, l, sy)
+			}
+			rail := []string{say("Select"), say("Blade"), say("Snap"), say("Delete"), say("Add video track"), say("Add audio track")}
+			for _, name := range append([]string{
+				say("Preview"), say("Timeline"), say("Time"), say("Go to start"), say("Step back"), say("Play"), say("Step forward"),
+				say("Fit the timeline"), say("Zoom out"), say("Zoom in"), say("Open media…"), say("Search media"), say("Kind of media"),
+				say("Overlay text"), say("Volume of %s", "V1"), say("Mute %s", say("Music")),
+			}, rail...) {
+				info := named(t, tt, name)
+				b := info.Bounds
+				if b != info.UnclippedBounds || b.W <= 0 || b.H <= 0 || b.X < 0 || b.Y < 0 || b.X+b.W > size.w || b.Y+b.H > size.h {
+					t.Errorf("%v × %v, %s: %s is at %v, of which %v shows", size.w, size.h, l, name, info.UnclippedBounds, b)
+				}
+			}
+			// The tools stand in a row, none over the next, each as wide as
+			// what it says.
+			end := float32(0)
+			for _, name := range rail {
+				b := named(t, tt, name).Bounds
+				if b.X < end {
+					t.Errorf("%v × %v, %s: %s starts at %v, before the tool on its left ends at %v", size.w, size.h, l, name, b.X, end)
+				}
+				end = b.X + b.W
+			}
+			// the button is as wide as its mark where its word is left out,
+			// and as the longer of its two words where it is written
+			play := named(t, tt, say("Play")).Bounds.W
+			if got := play > 60; got != (sy <= saysWords) {
+				t.Errorf("%v × %v, %s: play is written out: %v, and the transport says %d", size.w, size.h, l, got, sy)
+			}
+			if need := max(width(say("Play"), 12, s.Semibold), width(say("Pause"), 12, s.Semibold)) + playChrome - 2; sy <= saysWords && play < need {
+				t.Errorf("%v × %v, %s: the play button is %v wide, and its words need %v", size.w, size.h, l, play, need)
+			}
+			if got := tt.HasExactText(say("Fit")); got != (sy <= saysFit) {
+				t.Errorf("%v × %v, %s: the button that fits the film is written out: %v, and the transport says %d", size.w, size.h, l, got, sy)
+			}
+			// What the transport shows is inside its panel, which is as
+			// wide as the stage above it.
+			stage := named(t, tt, say("Preview")).Bounds
+			for _, name := range []string{say("Go to start"), say("Step back"), say("Play"), say("Step forward"), say("Time"), say("Fit the timeline"), say("Zoom out"), say("Zoom in")} {
+				if b := named(t, tt, name).Bounds; b.X < stage.X+panelEdge/2 || b.X+b.W > stage.X+stage.W-panelEdge/2 {
+					t.Errorf("%v × %v, %s: %s is at %v, outside the transport, which is from %v to %v", size.w, size.h, l, name, b, stage.X, stage.X+stage.W)
+				}
+			}
+			// The segments of a control are each as wide as their word
+			// is when it is chosen, and so heavier: the places of a text,
+			// beside their name or under it, and the kinds of media.
+			type segment struct {
+				name string
+				size float32
+			}
+			var segments []segment
+			for _, k := range editor.TextPositions() {
+				segments = append(segments, segment{say(k), 12})
+			}
+			for _, k := range editor.MediaFilters() {
+				segments = append(segments, segment{say(k), 11})
+			}
+			radios := map[string][]gui.AccessInfo{}
+			for _, a := range tt.AccessAll() {
+				if a.Role == gui.RoleRadio {
+					radios[a.Name] = append(radios[a.Name], a)
+				}
+			}
+			for _, seg := range segments {
+				got := radios[seg.name]
+				if len(got) != 1 {
+					t.Fatalf("%v × %v, %s: %d segments are named %q", size.w, size.h, l, len(got), seg.name)
+				}
+				// A short window scrolls the inspector: a segment may be
+				// partly out of sight, and is whole across all the same.
+				if need := width(seg.name, seg.size, s.Semibold) + 2*segPad; got[0].UnclippedBounds.W < need {
+					t.Errorf("%v × %v, %s: the segment %q is %v wide, and its word needs %v", size.w, size.h, l, seg.name, got[0].UnclippedBounds.W, need)
+				}
+			}
+			if got := tt.HasExactText(caps(say("Zoom"))); got != (sy == saysAll) {
+				t.Errorf("%v × %v, %s: the zoom is named: %v, and the transport says %d", size.w, size.h, l, got, sy)
+			}
+		}
+		c.SetLanguage(i18n.EN, false)
+		tt.Frame()
+		// the stage keeps room for a picture, which the host is told the place of
+		if r := h.rect; r[2] < 200 || r[0] < 0 || r[0]+r[2] > size.w || math.Abs(float64(r[2]/r[3])-16.0/9) > 0.01 {
+			t.Errorf("%v × %v: the preview is at %v", size.w, size.h, r)
+		}
+	}
+	// Every way the transport has of saying less was seen. The tests of a
+	// js build run outside a browser, where words are measured with other
+	// letters: there the windows of this test need not show them all.
+	for sy := saysAll; sy <= saysMarks && runtime.GOOS != "js"; sy++ {
+		if said[sy] == 0 {
+			t.Errorf("no window and no language had the transport say %d: %v", sy, said)
+		}
+	}
+	if got := tt.Untracked(); len(got) != 0 {
+		t.Errorf("signals read where nothing follows them: %v", got)
+	}
 }
 
 func TestViewShowsThePanels(t *testing.T) {
 	tt, c, h := window(t, Options{Chrome: true})
-	for _, want := range []string{"Media", "Open media…", "Text overlay", "Audio mixer", "Play", "Split", "Delete", "Undo", "Redo", "Add text", "Save", "Load", "Export", "Clip audio", "0:00.0 / 0:00.0"} {
-		if !tt.HasText(want) {
+	for _, want := range []string{
+		"SSVE", "MEDIA", "Open media…", "INSPECTOR", "Video size", "AUDIO MIXER", "Play", "Undo", "Redo", "Add text", "EN",
+		"Save", "Load", "Export", "Select", "Blade", "Snap", "Delete", "TRACKS", "+ Video", "+ Audio",
+		"V1", "A1", "Music", "100%", "Fit", "ZOOM", "720p 16:9 · 1280×720 · 30 fps",
+	} {
+		if !tt.HasExactText(want) {
 			t.Errorf("missing %q; have %v", want, tt.Texts())
 		}
+	}
+	// A clip is cut on the timeline, and deleted from the one place its
+	// rail has for that: neither is a command of the bar.
+	if tt.HasExactText("Split") || buttons(tt, "Delete") != 1 {
+		t.Errorf("the window offers to split, or to delete in %d places: %v", buttons(tt, "Delete"), tt.Texts())
+	}
+	if got := named(t, tt, "Time").Value; got != "00:00.0 / 00:00.0" {
+		t.Errorf("the clock reads %q", got)
 	}
 	// the preview's place is told to the host: 16:9, inside the window
 	if r := h.rect; r[2] <= 0 || math.Abs(float64(r[2]/r[3])-16.0/9) > 0.01 {
 		t.Fatalf("preview at %v", r)
+	}
+	// with no film yet, the stage says how to start one
+	if got := named(t, tt, "Preview").Value; got != stageHint || stageHint != "Drop video, images, or audio anywhere to start" {
+		t.Fatalf("an empty stage says %q", got)
+	}
+	// and the commands that have nothing to work on are off
+	for _, name := range []string{"Undo", "Redo", "Delete"} {
+		if !named(t, tt, name).Disabled {
+			t.Errorf("%s is on in an empty editor", name)
+		}
 	}
 	if err := tt.Click("Open media…"); err != nil || h.picks != 1 {
 		t.Fatalf("open media: %v, %d", err, h.picks)
@@ -118,22 +389,38 @@ func TestViewShowsThePanels(t *testing.T) {
 		t.Errorf("signals read where nothing follows them: %v", got)
 	}
 
+	// with clips, the commands come on as they come to have something to do
+	c.ImportAssets([]editor.Media{video})
+	c.Seek(2 * sec)
+	tt.Frame()
+	for name, on := range map[string]bool{"Undo": true, "Redo": false, "Delete": true} {
+		if named(t, tt, name).Disabled == on {
+			t.Errorf("%s: disabled %v with a clip selected", name, !on)
+		}
+	}
+	if named(t, tt, "Preview").Value != "" || named(t, tt, "Time").Value != "00:02.0 / 00:06.0" {
+		t.Fatalf("with a film: the stage says %q, the clock %q", named(t, tt, "Preview").Value, named(t, tt, "Time").Value)
+	}
+	if err := tt.Click("Undo"); err != nil || c.Project().ClipCount() != 0 {
+		t.Fatalf("Undo: %v", err)
+	}
+
 	// with a page around the window, the page has the toolbar and the status
 	bare, bc, _ := window(t, Options{})
 	bc.Say("hello")
 	bare.Frame()
-	for _, absent := range []string{"Play", "Split", "Export", "hello"} {
+	for _, absent := range []string{"SSVE", "Undo", "Export", "Save", "EN", "hello"} {
 		if bare.HasExactText(absent) {
 			t.Errorf("%q is drawn in the window though the page shows it", absent)
 		}
 	}
-	if !bare.HasText("Media") || !bare.HasText("0:00.0 / 0:00.0") {
+	if !bare.HasExactText("MEDIA") || !bare.HasExactText("Play") || !bare.HasExactText("Blade") || named(t, bare, "Time").Value != "00:00.0 / 00:00.0" {
 		t.Fatalf("%v", bare.Texts())
 	}
 }
 
 func TestShortcuts(t *testing.T) {
-	tt, c, _ := window(t, Options{}, video)
+	tt, c, h := window(t, Options{}, video)
 	tt.Key(0, gui.KeySpace)
 	if !c.Playing() {
 		t.Fatal("Space should play")
@@ -150,11 +437,26 @@ func TestShortcuts(t *testing.T) {
 	if c.Playing() {
 		t.Fatal("a held Space toggled playback again")
 	}
+	// the arrows step a frame of the film, and with Shift a second
 	tt.Key(0, gui.KeyRight)
 	tt.Key(0, gui.KeyRight)
 	tt.Key(0, gui.KeyLeft)
-	if c.Playhead() != step {
-		t.Fatalf("arrows: %s", c.Playhead())
+	if c.Playhead() != 33333 {
+		t.Fatalf("arrows: %d", c.Playhead())
+	}
+	tt.Key(gui.Shift, gui.KeyRight)
+	tt.Key(gui.Shift, gui.KeyRight)
+	tt.Key(gui.Shift, gui.KeyLeft)
+	if c.Playhead() != sec+33333 {
+		t.Fatalf("Shift and the arrows: %d", c.Playhead())
+	}
+	tt.Key(0, gui.KeyEnd)
+	if c.Playhead() != 6*sec {
+		t.Fatalf("End: %s", c.Playhead())
+	}
+	tt.Key(0, gui.KeyHome)
+	if c.Playhead() != 0 {
+		t.Fatalf("Home: %s", c.Playhead())
 	}
 	c.Seek(2 * sec)
 	tt.KeyPress(0, gui.KeyS)
@@ -176,12 +478,72 @@ func TestShortcuts(t *testing.T) {
 	if len(clips(c, "video-1")) != 2 {
 		t.Fatal("redo with Y")
 	}
+	// C takes the blade and V the selection tool, N turns snapping off and
+	// on, and the lamps of the rail follow the keys.
+	tt.Key(0, gui.KeyC)
+	if c.Tool() != editor.ToolBlade || !tt.Checked("Blade") || tt.Checked("Select") {
+		t.Fatalf("C: the tool is %v", c.Tool())
+	}
+	tt.Key(0, gui.KeyV)
+	if c.Tool() != editor.ToolSelect || tt.Checked("Blade") || !tt.Checked("Select") {
+		t.Fatalf("V: the tool is %v", c.Tool())
+	}
+	tt.KeyPress(0, gui.KeyN)
+	tt.KeyRepeat(0, gui.KeyN)
+	tt.KeyRelease(0, gui.KeyN)
+	if c.Snap() || tt.Checked("Snap") {
+		t.Fatal("N should turn snapping off, once")
+	}
+	tt.Key(0, gui.KeyN)
+	if !c.Snap() || !tt.Checked("Snap") {
+		t.Fatal("N should turn snapping on again")
+	}
+	// Escape puts the blade down before it drops the selection
+	c.Select(clips(c, "video-1")[1].ID)
+	tt.Key(0, gui.KeyC)
+	tt.Key(0, gui.KeyEscape)
+	if c.Tool() != editor.ToolSelect || c.Selected() == "" {
+		t.Fatalf("Escape with the blade in hand: tool %v, selected %q", c.Tool(), c.Selected())
+	}
+	tt.Key(0, gui.KeyEscape)
+	if c.Selected() != "" {
+		t.Fatal("Escape should deselect")
+	}
 	c.Select(clips(c, "video-1")[1].ID)
 	tt.KeyPress(0, gui.KeyDelete)
 	tt.KeyRepeat(0, gui.KeyDelete)
 	tt.KeyRelease(0, gui.KeyDelete)
 	if len(clips(c, "video-1")) != 1 || c.Status() == "Select a clip to delete it." {
 		t.Fatalf("Delete should remove the clip, once: %d clips, %q", len(clips(c, "video-1")), c.Status())
+	}
+	// the save shortcut saves, once however long it is held
+	tt.KeyPress(gui.Cmd, gui.KeyS)
+	tt.KeyRepeat(gui.Cmd, gui.KeyS)
+	tt.KeyRelease(gui.Cmd, gui.KeyS)
+	if h.saved == nil || c.Dirty() || len(clips(c, "video-1")) != 1 {
+		t.Fatalf("the save shortcut: %d bytes saved, dirty %v, %d clips", len(h.saved), c.Dirty(), len(clips(c, "video-1")))
+	}
+	// the zoom keys, and F to see the whole film
+	tt.Key(0, gui.KeyEqual)
+	if z := c.Geometry().PxPerSec; z != 75 {
+		t.Fatalf("+ zoomed to %v", z)
+	}
+	tt.Key(0, gui.KeyMinus)
+	tt.Key(0, gui.KeyMinus)
+	if z := c.Geometry().PxPerSec; z != 48 {
+		t.Fatalf("- zoomed to %v", z)
+	}
+	tt.Key(gui.Shift, gui.KeyEqual)
+	tt.Key(0, gui.KeyF)
+	box := named(t, tt, "Timeline")
+	if g := c.Geometry(); math.Abs(float64(g.X(2*sec)-(box.Bounds.W-editor.FitPad))) > 0.5 || g.Scroll != 0 {
+		t.Fatalf("F: the end of the film is drawn at %v of %v", g.X(2*sec), box.Bounds.W)
+	}
+	// ? and F1 show the shortcuts
+	tt.Key(gui.Shift, gui.KeySlash)
+	tt.Key(0, gui.KeyF1)
+	if h.helps != 2 {
+		t.Fatalf("the host was asked for its shortcuts %d times", h.helps)
 	}
 	c.Select(clips(c, "video-1")[0].ID)
 	tt.Key(0, gui.KeyBackspace)
@@ -190,29 +552,460 @@ func TestShortcuts(t *testing.T) {
 	}
 }
 
+// The rail above the timeline has the tool in hand, whether edges snap,
+// the one button that deletes, and a button to add a track of each kind
+// that takes media.
+func TestRailOfTools(t *testing.T) {
+	tt, c, _ := window(t, Options{}, video)
+	if !tt.Checked("Select") || tt.Checked("Blade") || !tt.Checked("Snap") {
+		t.Fatal("a new editor has the selection tool in hand, and snaps")
+	}
+	// A lamp shows what the editor made of the click: the tool in hand
+	// stays in hand when its button is clicked again.
+	for range 2 {
+		if err := tt.Click("Blade"); err != nil || c.Tool() != editor.ToolBlade || !tt.Checked("Blade") || tt.Checked("Select") {
+			t.Fatalf("Blade: %v, the tool is %v", err, c.Tool())
+		}
+	}
+	// With the blade in hand the pointer says where a press would cut, and
+	// a press cuts the clip right there, whatever the playhead does.
+	c.Seek(5 * sec)
+	at := timelineAt(t, tt, c, 2500*timeline.Millisecond, laneVideo)
+	tt.MoveTo(at)
+	if got := tt.Cursor(); got != s.CursorCrosshair {
+		t.Errorf("over a clip the blade's pointer is %v", got)
+	}
+	tt.Frame()
+	if got := tt.Image().RGBAAt(int(at.X), int(at.Y)); !same(got, s.Hex(palette.PlayheadLight)) {
+		t.Errorf("no line where the blade would cut: %v", got)
+	}
+	// too near an end of the clip there is nothing to cut, and the pointer says so
+	tt.MoveTo(gui.Point{X: timelineAt(t, tt, c, 0, laneVideo).X + 2, Y: at.Y})
+	if got := tt.Cursor(); got != s.CursorNotAllowed {
+		t.Errorf("at the very start of a clip the blade's pointer is %v", got)
+	}
+	tt.MoveTo(timelineAt(t, tt, c, 3*sec, laneAudio))
+	if got := tt.Cursor(); got != s.CursorDefault {
+		t.Errorf("over an empty lane the blade's pointer is %v", got)
+	}
+	tt.ClickAt(at)
+	v := clips(c, "video-1")
+	if len(v) != 2 || v[0].Duration != 2500*timeline.Millisecond || v[1].Start != 2500*timeline.Millisecond || c.Playhead() != 5*sec {
+		t.Fatalf("the blade cut %+v, with the playhead at %s", v, c.Playhead())
+	}
+	if c.Tool() != editor.ToolBlade {
+		t.Fatal("the blade was put down by its cut")
+	}
+	if err := tt.Click("Select"); err != nil || c.Tool() != editor.ToolSelect || tt.Checked("Blade") {
+		t.Fatalf("Select: %v", err)
+	}
+	if err := tt.Click("Snap"); err != nil || c.Snap() || tt.Checked("Snap") {
+		t.Fatalf("Snap off: %v, %v", err, c.Snap())
+	}
+	if err := tt.Click("Snap"); err != nil || !c.Snap() || !tt.Checked("Snap") {
+		t.Fatalf("Snap on: %v, %v", err, c.Snap())
+	}
+
+	// Delete takes out the selected clip, and is off with none selected.
+	c.Select(v[1].ID)
+	tt.Frame()
+	if named(t, tt, "Delete").Disabled {
+		t.Fatal("Delete is off with a clip selected")
+	}
+	if err := tt.Click("Delete"); err != nil || len(clips(c, "video-1")) != 1 || c.Selected() != "" {
+		t.Fatalf("Delete: %v, %d clips", err, len(clips(c, "video-1")))
+	}
+	if !named(t, tt, "Delete").Disabled {
+		t.Fatal("Delete is on with no clip selected")
+	}
+
+	// A track more of each kind: the timeline grows by a lane, the mixer
+	// by a row, and a video track goes on top of the others.
+	height := named(t, tt, "Timeline").UnclippedBounds.H
+	if err := tt.Click("Add video track"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("Add audio track"); err != nil {
+		t.Fatal(err)
+	}
+	var lanes []string
+	for _, tr := range c.State().Tracks {
+		lanes = append(lanes, tr.Label)
+	}
+	if want := []string{"Text", "V2", "V1", "A1", "A2", "Music"}; !slices.Equal(lanes, want) {
+		t.Fatalf("the tracks are %v, want %v", lanes, want)
+	}
+	if got := named(t, tt, "Timeline").UnclippedBounds.H; got != height+2*(editor.LaneH+editor.LaneGap) || got != editor.Height(6) {
+		t.Fatalf("with two tracks more the timeline is %v high, from %v", got, height)
+	}
+	for _, name := range []string{"Volume of V2", "Volume of V1", "Volume of A1", "Volume of A2", "Volume of Music", "Mute A2"} {
+		named(t, tt, name)
+	}
+	// More lanes than the window has room for scroll: the timeline keeps
+	// its place, and what is under it is not pushed out of the window.
+	for range 3 {
+		if err := tt.Click("Add audio track"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	box := named(t, tt, "Timeline")
+	if n := len(c.Project().Tracks); n != 9 || box.UnclippedBounds.H != editor.Height(9) || box.Bounds.H != editor.Height(maxLanes) {
+		t.Fatalf("%d tracks in a timeline %v high, of which %v shows", n, box.UnclippedBounds.H, box.Bounds.H)
+	}
+	if got := tt.Untracked(); len(got) != 0 {
+		t.Errorf("signals read where nothing follows them: %v", got)
+	}
+}
+
+// A click leaves the keyboard with the editor. The button that was clicked
+// would otherwise keep Space and Enter for itself, and a row of choices the
+// arrows: Space after a click on Snap would switch snapping again, and not
+// play the film.
+func TestAClickLeavesTheKeysToTheEditor(t *testing.T) {
+	tt, c, _ := window(t, Options{}, video, voice)
+	c.Select("")
+	tt.Frame()
+	tracks := len(c.Project().Tracks)
+	// plays reports whether Space played the film, and stops it again.
+	plays := func() bool {
+		tt.Key(0, gui.KeySpace)
+		played := c.Playing()
+		c.Pause()
+		tt.Frame()
+		return played
+	}
+
+	// a button: neither Space nor Enter presses it again
+	if err := tt.Click("Add audio track"); err != nil {
+		t.Fatal(err)
+	}
+	played := plays()
+	tt.Key(0, gui.KeyEnter)
+	if got := len(c.Project().Tracks); got != tracks+1 || !played || tt.Focused("Add audio track") {
+		t.Fatalf("after a click on Add audio track there are %d tracks more, and Space played: %v", got-tracks, played)
+	}
+	// a button that stays pressed
+	if err := tt.Click("Snap"); err != nil {
+		t.Fatal(err)
+	}
+	if played := plays(); c.Snap() || !played {
+		t.Fatalf("after a click on Snap, Space played: %v, and snapping is on: %v", played, c.Snap())
+	}
+	if err := tt.Click("Blade"); err != nil {
+		t.Fatal(err)
+	}
+	if played := plays(); c.Tool() != editor.ToolBlade || !played {
+		t.Fatalf("after a click on Blade, Space played: %v, with the tool %v in hand", played, c.Tool())
+	}
+	c.SetTool(editor.ToolSelect)
+	// a row of choices: the arrows move the playhead, not the choice
+	if err := tt.Click("Audio"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Key(0, gui.KeyRight)
+	tt.Key(0, gui.KeyRight)
+	if !tt.Checked("Audio") || c.Playhead() != 66667 {
+		t.Fatalf("after a click on Audio the arrows left the playhead at %d, and Audio chosen: %v", c.Playhead(), tt.Checked("Audio"))
+	}
+	// a file of the list: Space does not add it a second time
+	if err := tt.Click("Add voice-over.wav to the timeline: + Audio"); err != nil {
+		t.Fatal(err)
+	}
+	before := len(clips(c, "audio-1"))
+	if played := plays(); len(clips(c, "audio-1")) != before || !played {
+		t.Fatalf("after a click on + Audio, Space played: %v, and added %d clips", played, len(clips(c, "audio-1"))-before)
+	}
+	// a slider keeps the keyboard while it is held, its drag being one
+	// step of history, and gives it back as it is let go
+	c.Select("")
+	tt.Frame()
+	b := named(t, tt, "Volume of A1").Bounds
+	y := b.Y + b.H/2
+	tt.Press(gui.Point{X: b.X + b.W/2, Y: y}, 0)
+	tt.MoveTo(gui.Point{X: b.X + b.W/4, Y: y})
+	if !tt.Focused("Volume of A1") {
+		t.Fatal("a slider that is held does not have the keyboard")
+	}
+	tt.Release(gui.Point{X: b.X + b.W/4, Y: y})
+	tr, _ := c.Project().Track("audio-1")
+	volume, at := tr.Volume, c.Playhead()
+	tt.Key(0, gui.KeyRight)
+	if tr, _ = c.Project().Track("audio-1"); tr.Volume != volume || volume >= 1 || c.Playhead() == at || tt.Focused("Volume of A1") {
+		t.Fatalf("after a drag of the slider to %v an arrow left the volume at %v and the playhead at %d, from %d", volume, tr.Volume, c.Playhead(), at)
+	}
+
+	// A field that is typed in keeps the keyboard: Space is a letter
+	// there, and so are the keys of the tools.
+	if err := tt.Click("Search media"); err != nil {
+		t.Fatal(err)
+	}
+	if !tt.Focused("Search media") {
+		t.Fatal("a click on the search field did not give it the keyboard")
+	}
+	tt.Key(0, gui.KeySpace)
+	tt.Key(0, gui.KeyC)
+	tt.Type("voice")
+	if c.Playing() || c.Tool() != editor.ToolSelect || c.MediaQuery() != "voice" {
+		t.Fatalf("in the search field Space played: %v, C took the tool %v, and the search is %q", c.Playing(), c.Tool(), c.MediaQuery())
+	}
+	// and a click beside the field takes the keyboard back from it
+	if err := tt.Click("Snap"); err != nil {
+		t.Fatal(err)
+	}
+	if played := plays(); !played || tt.Focused("Search media") {
+		t.Fatalf("after a click beside the search field, Space played: %v", played)
+	}
+
+	// A menu that a click opened has the keyboard, to be chosen from.
+	c.Seek(0)
+	tt.RightClickAt(timelineAt(t, tt, c, 2*sec, laneVideo))
+	if len(offered(tt)) == 0 {
+		t.Fatal("no menu")
+	}
+	tt.Key(0, gui.KeyDown)
+	tt.Key(0, gui.KeyEnter)
+	if v := clips(c, "video-1"); len(v) != 2 || v[1].Start != 2*sec || offered(tt) != nil {
+		t.Fatalf("the first line of the menu, chosen with the keyboard: %+v, and the menu shows %q", v, offered(tt))
+	}
+
+	// A control reached with Tab keeps its keys.
+	snap := c.Snap()
+	if err := tt.Focus("Snap"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Key(0, gui.KeySpace)
+	if c.Snap() == snap || c.Playing() || !tt.Focused("Snap") {
+		t.Fatalf("Space on Snap, reached with the keyboard, left snapping %v and played: %v", c.Snap(), c.Playing())
+	}
+	if got := tt.Untracked(); len(got) != 0 {
+		t.Errorf("signals read where nothing follows them: %v", got)
+	}
+}
+
+// A right click on the timeline opens the menu of what it is on: a clip,
+// or a track.
+func TestRightClickOpensAMenu(t *testing.T) {
+	tt, c, _ := window(t, Options{}, video, voice)
+	// choose clicks a line of the menu that shows.
+	choose := func(line string) {
+		t.Helper()
+		if !slices.Contains(offered(tt), line) {
+			t.Fatalf("the menu has no %q: %q", line, offered(tt))
+		}
+		if err := tt.Click(line); err != nil {
+			t.Fatal(err)
+		}
+		if offered(tt) != nil {
+			t.Fatalf("the menu stayed open after %q was chosen", line)
+		}
+	}
+	c.Seek(4 * sec)
+	c.Select("")
+	tt.Frame()
+	if offered(tt) != nil {
+		t.Fatalf("a menu shows before any click: %q", offered(tt))
+	}
+	tt.RightClickAt(timelineAt(t, tt, c, 2*sec, laneVideo))
+	if want := []string{"Split here", "Split at playhead", "-", "Detach audio", "Mute clip", "Duplicate clip", "-", "Delete"}; !slices.Equal(offered(tt), want) {
+		t.Fatalf("the menu of a video clip is %q", offered(tt))
+	}
+	if c.Selected() != clips(c, "video-1")[0].ID {
+		t.Fatal("a right click selects the clip it is on")
+	}
+	// Split here cuts where the pointer was, not where the playhead is.
+	choose("Split here")
+	if v := clips(c, "video-1"); len(v) != 2 || v[1].Start != 2*sec {
+		t.Fatalf("Split here: %+v", v)
+	}
+	c.Undo()
+	tt.Frame()
+	tt.RightClickAt(timelineAt(t, tt, c, 2*sec, laneVideo))
+	choose("Split at playhead")
+	if v := clips(c, "video-1"); len(v) != 2 || v[1].Start != 4*sec {
+		t.Fatalf("Split at playhead: %+v", v)
+	}
+	c.Undo()
+	// with the playhead outside the clip there is no cut at it to offer
+	c.Seek(7 * sec)
+	tt.Frame()
+	tt.RightClickAt(timelineAt(t, tt, c, 2*sec, laneVideo))
+	if got := offered(tt); slices.Contains(got, "Split at playhead") || !slices.Contains(got, "Split here") {
+		t.Fatalf("with the playhead after the clip its menu is %q", got)
+	}
+
+	// Detach audio sets the sound of a video on an audio track, at the same
+	// time, and mutes the video; one undo takes both back.
+	choose("Detach audio")
+	var sound timeline.Clip
+	for _, tr := range c.Project().Tracks {
+		for _, cl := range tr.Clips {
+			if tr.Kind == timeline.TrackAudio && cl.AssetID == clips(c, "video-1")[0].AssetID {
+				sound = cl
+			}
+		}
+	}
+	if v := clips(c, "video-1")[0]; sound.ID == "" || sound.Start != v.Start || sound.Duration != v.Duration || !v.Muted || c.Selected() != sound.ID {
+		t.Fatalf("Detach audio: the video %+v, its sound %+v", v, sound)
+	}
+	// the voice has the first audio track from 0 to 8 s: the sound went to one of its own
+	if n := len(c.Project().Tracks); n != 5 || !tt.HasExactText("A2") {
+		t.Fatalf("%d tracks after the sound was detached: %v", n, tt.Texts())
+	}
+	// The video's menu now offers to let it sound again.
+	tt.RightClickAt(timelineAt(t, tt, c, 2*sec, laneVideo))
+	if got := offered(tt); !slices.Contains(got, "Unmute clip") || slices.Contains(got, "Mute clip") {
+		t.Fatalf("the menu of a muted clip is %q", got)
+	}
+	// Escape closes a menu, and chooses nothing from it.
+	tt.Key(0, gui.KeyEscape)
+	if offered(tt) != nil || !clips(c, "video-1")[0].Muted {
+		t.Fatalf("after Escape the menu is %q", offered(tt))
+	}
+	c.Undo()
+	tt.Frame()
+	if v := clips(c, "video-1")[0]; v.Muted || len(c.Project().Tracks) != 4 {
+		t.Fatalf("after undo the video is %+v, on %d tracks", v, len(c.Project().Tracks))
+	}
+	// So does a click outside it.
+	tt.RightClickAt(timelineAt(t, tt, c, 2*sec, laneVideo))
+	tt.ClickAt(gui.Point{X: 4, Y: 4})
+	if offered(tt) != nil || len(clips(c, "video-1")) != 1 {
+		t.Fatalf("after a click outside it the menu is %q", offered(tt))
+	}
+
+	// A clip with fades can have them taken off.
+	c.Select(clips(c, "video-1")[0].ID)
+	c.SetFades(sec, sec)
+	c.EndEdit()
+	tt.Frame()
+	tt.RightClickAt(timelineAt(t, tt, c, 3*sec, laneVideo))
+	choose("Reset fades")
+	if in, out := clips(c, "video-1")[0].Fades(); in != 0 || out != 0 {
+		t.Fatalf("Reset fades left %s and %s", in, out)
+	}
+	tt.RightClickAt(timelineAt(t, tt, c, 3*sec, laneVideo))
+	if slices.Contains(offered(tt), "Reset fades") {
+		t.Fatalf("the menu of a clip with no fades is %q", offered(tt))
+	}
+	choose("Duplicate clip")
+	if len(clips(c, "video-1")) != 2 {
+		t.Fatalf("Duplicate clip left %d clips", len(clips(c, "video-1")))
+	}
+	tt.RightClickAt(timelineAt(t, tt, c, 9*sec, laneVideo))
+	choose("Delete")
+	if len(clips(c, "video-1")) != 1 {
+		t.Fatalf("Delete left %d clips", len(clips(c, "video-1")))
+	}
+
+	// The header of a track, and a lane beside its clips, open the menu of
+	// the track.
+	tt.RightClickAt(headerAt(t, tt, 30, laneAudio))
+	if want := []string{"Add video track", "Add audio track", "Add music track", "-", "Mute track", "Delete track"}; !slices.Equal(offered(tt), want) {
+		t.Fatalf("the menu of a track is %q", offered(tt))
+	}
+	choose("Mute track")
+	if tr, _ := c.Project().Track("audio-1"); !tr.Muted || !tt.Checked("Mute A1") {
+		t.Fatal("Mute track did not mute the track, or the mixer does not show it")
+	}
+	tt.RightClickAt(timelineAt(t, tt, c, 12*sec, laneAudio))
+	if got := offered(tt); !slices.Contains(got, "Unmute track") {
+		t.Fatalf("the menu of a muted track is %q", got)
+	}
+	choose("Add music track")
+	if len(c.Project().Tracks) != 5 || !tt.HasExactText("Music 2") {
+		t.Fatalf("Add music track: %d tracks", len(c.Project().Tracks))
+	}
+	// A track with nothing on it is deleted from its menu; the one video
+	// track a film must have is not.
+	tt.RightClickAt(timelineAt(t, tt, c, 2*sec, 4))
+	choose("Delete track")
+	if len(c.Project().Tracks) != 4 {
+		t.Fatalf("Delete track left %d tracks", len(c.Project().Tracks))
+	}
+	tt.RightClickAt(headerAt(t, tt, 30, laneVideo))
+	last := tt.AccessAll()
+	off := false
+	for _, a := range last {
+		off = off || a.Role == gui.RoleMenuItem && a.Name == "Delete track" && a.Disabled
+	}
+	if !off {
+		t.Fatalf("the only video track can be deleted: %q", offered(tt))
+	}
+	tt.Key(0, gui.KeyEscape)
+	// the ruler has no menu
+	box := named(t, tt, "Timeline")
+	tt.RightClickAt(gui.Point{X: box.Bounds.X + c.Geometry().X(2*sec), Y: box.Bounds.Y + 6})
+	if offered(tt) != nil {
+		t.Fatalf("the ruler opened the menu %q", offered(tt))
+	}
+	if got := tt.Untracked(); len(got) != 0 {
+		t.Errorf("signals read where nothing follows them: %v", got)
+	}
+}
+
 func TestMediaListButtonsAndMissingBadge(t *testing.T) {
-	tt, c, h := window(t, Options{}, video, song)
-	for _, want := range []string{"[video] holiday.mp4", "[audio] song.mp3", "+ Video", "+ Audio", "+ Music"} {
-		if !tt.HasText(want) {
+	tt, c, h := window(t, Options{}, video, voice, song)
+	for _, want := range []string{"VIDEO", "holiday.mp4", "6.0s · 1280×720", "AUDIO", "voice-over.wav", "MUSIC", "soundtrack.mp3", "8.0s", "+ Video", "+ Audio", "+ Music", "3"} {
+		if !tt.HasExactText(want) {
 			t.Fatalf("missing %q in %v", want, tt.Texts())
 		}
 	}
-	if tt.HasText("[missing]") {
+	if count(tt, "missing") != 0 {
 		t.Fatal("a file at hand is shown as missing")
 	}
-	// the music track is reachable from the list
+	// What a file is decides where it went, and which track its card offers
+	// first; the other kind of sound track is one click away all the same.
+	if len(clips(c, "audio-1")) != 1 || len(clips(c, "music-1")) != 1 || len(clips(c, "video-1")) != 1 {
+		t.Fatalf("the files went to %d video, %d audio and %d music clips", len(clips(c, "video-1")), len(clips(c, "audio-1")), len(clips(c, "music-1")))
+	}
+	first := func(asset string) string {
+		t.Helper()
+		var names []string
+		for name := range c.State().Places {
+			if strings.HasPrefix(name, "add:"+asset+":") {
+				names = append(names, name)
+			}
+		}
+		slices.SortFunc(names, func(a, b string) int { return int(c.State().Places[a].X - c.State().Places[b].X) })
+		if len(names) == 0 {
+			t.Fatalf("the card of %s has no button: %v", asset, c.State().Places)
+		}
+		return strings.Join(names, " ")
+	}
+	film, speech, music := asset(t, c, video.Name), asset(t, c, voice.Name), asset(t, c, song.Name)
+	if got, want := []string{first(film), first(speech), first(music)}, []string{"add:" + film + ":video", "add:" + speech + ":audio add:" + speech + ":music", "add:" + music + ":music add:" + music + ":audio"}; !slices.Equal(got, want) {
+		t.Fatalf("the cards offer %q, want %q", got, want)
+	}
 	c.Seek(8 * sec)
-	if err := tt.Click("+ Music"); err != nil {
+	if err := tt.Click("Add voice-over.wav to the timeline: + Music"); err != nil {
 		t.Fatal(err)
 	}
-	if m := clips(c, "music-1"); len(m) != 1 || m[0].Start != 8*sec {
+	if m := clips(c, "music-1"); len(m) != 2 || m[1].Start != 8*sec {
 		t.Fatalf("music %+v", m)
 	}
-	if err := tt.Click("+ Audio"); err != nil || len(clips(c, "audio-1")) != 2 {
+	if err := tt.Click("Add soundtrack.mp3 to the timeline: + Audio"); err != nil || len(clips(c, "audio-1")) != 2 {
 		t.Fatalf("+ Audio: %v", err)
 	}
-	if err := tt.Click("+ Video"); err != nil || len(clips(c, "video-1")) != 2 {
+	if err := tt.Click("Add holiday.mp4 to the timeline: + Video"); err != nil || len(clips(c, "video-1")) != 2 {
 		t.Fatalf("+ Video: %v", err)
+	}
+	// a file is taken out with its clips, and undo brings them back
+	if err := tt.Click("Remove holiday.mp4"); err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Project().Assets) != 2 || len(clips(c, "video-1")) != 0 || tt.HasExactText("holiday.mp4") || !tt.HasExactText("2") {
+		t.Fatalf("after Remove: %d assets, %d video clips, %v", len(c.Project().Assets), len(clips(c, "video-1")), tt.Texts())
+	}
+	if c.Status() != "Removed holiday.mp4 and its 2 clips. Undo brings them back." {
+		t.Fatal(c.Status())
+	}
+	if _, told := c.State().Places["card:"+film]; told {
+		t.Fatal("the place of a card that is gone is still told")
+	}
+	c.Undo()
+	tt.Frame()
+	if len(clips(c, "video-1")) != 2 || !tt.HasExactText("holiday.mp4") || count(tt, "missing") != 0 {
+		t.Fatalf("after undo: %d video clips, %v", len(clips(c, "video-1")), tt.Texts())
 	}
 	// a project that was opened has none of its files
 	c.Save()
@@ -220,84 +1013,488 @@ func TestMediaListButtonsAndMissingBadge(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if n := strings.Count(strings.Join(tt.Texts(), "\n"), "[missing]"); n != 2 {
+	if n := count(tt, "missing"); n != 3 {
 		t.Fatalf("%d files shown as missing: %v", n, tt.Texts())
 	}
 	c.ImportAssets([]editor.Media{song})
 	tt.Frame()
-	if n := strings.Count(strings.Join(tt.Texts(), "\n"), "[missing]"); n != 1 || len(c.Project().Assets) != 2 {
+	if n := count(tt, "missing"); n != 2 || len(c.Project().Assets) != 3 {
 		t.Fatalf("after relinking one: %d missing, %d assets", n, len(c.Project().Assets))
+	}
+
+	// with no media, the list says how to get some
+	empty, ec, _ := window(t, Options{})
+	if !empty.HasText("Drop video, picture or sound files anywhere in the window") {
+		t.Fatalf("an empty list: %v", empty.Texts())
+	}
+	v := painter(ec)
+	for kind, want := range map[timeline.Asset]string{
+		{Kind: timeline.AssetVideo, Duration: 65 * sec, Width: 640, Height: 360}: "1:05 · 640×360",
+		{Kind: timeline.AssetImage, Duration: 99, Width: 800, Height: 600}:       "800×600",
+		{Kind: timeline.AssetAudio, Duration: 1500 * timeline.Millisecond}:       "1.5s",
+		{Kind: timeline.AssetImage}: "",
+	} {
+		if got := v.assetMeta(kind); got != want {
+			t.Errorf("assetMeta(%+v) = %q, want %q", kind, got, want)
+		}
 	}
 }
 
-func TestTextPanelFollowsSelectionAndUndo(t *testing.T) {
-	tt, c, _ := window(t, Options{}, video)
-	value := func() string {
-		info, ok := tt.AccessNamed("Overlay text")
-		if !ok {
-			t.Fatal("no text field")
+// The list shows the kinds of media asked for, and the files whose names
+// hold what is typed in its search field.
+func TestMediaListFiltersAndSearches(t *testing.T) {
+	tt, c, _ := window(t, Options{}, video, voice, song, photo)
+	c.Select("") // the inspector is about the film: a file's name shows in the list alone
+	tt.Frame()
+	shown := func() (names []string) {
+		for _, name := range []string{video.Name, voice.Name, song.Name, photo.Name} {
+			if tt.HasExactText(name) {
+				names = append(names, name)
+			}
 		}
-		return info.Value
+		return names
 	}
-	if value() != editor.DefaultText {
-		t.Fatalf("field shows %q", value())
+	if !tt.Checked("All") || len(shown()) != 4 || !tt.HasExactText("4") || !tt.HasExactText("IMAGE") {
+		t.Fatalf("a new list shows %v", shown())
 	}
-	if err := tt.Click("Add at playhead"); err != nil {
+	for _, tc := range []struct {
+		pill string
+		want []string
+	}{{"Video", []string{video.Name}}, {"Image", []string{photo.Name}}, {"Audio", []string{voice.Name, song.Name}}} {
+		if err := tt.Click(tc.pill); err != nil {
+			t.Fatalf("%s: %v", tc.pill, err)
+		}
+		if got := shown(); !slices.Equal(got, tc.want) || !tt.Checked(tc.pill) || tt.Checked("All") {
+			t.Errorf("%s shows %v, want %v", tc.pill, got, tc.want)
+		}
+		if want := fmt.Sprintf("%d/4", len(tc.want)); !tt.HasExactText(want) {
+			t.Errorf("%s: the list does not count %s: %v", tc.pill, want, tt.Texts())
+		}
+	}
+	// A file of the list is still added with one click, to the track of its kind.
+	if err := tt.Click("Add soundtrack.mp3 to the timeline: + Music"); err != nil || len(clips(c, "music-1")) != 2 {
+		t.Fatalf("+ Music in a filtered list: %v", err)
+	}
+	c.Select("")
+	if err := tt.Click("All"); err != nil || len(shown()) != 4 {
+		t.Fatalf("All: %v, %v", err, shown())
+	}
+
+	// The search is instant: each letter narrows the list, whatever its case.
+	if err := tt.Focus("Search media"); err != nil {
 		t.Fatal(err)
 	}
-	first, ok := c.SelectedText()
-	if !ok || first.Overlay.Text != editor.DefaultText || first.Overlay.FadeIn != editor.DefaultFade {
-		t.Fatalf("%+v", first)
+	tt.Type("O")
+	if got := shown(); !slices.Equal(got, []string{video.Name, voice.Name, song.Name, photo.Name}) {
+		t.Fatalf("searching for O shows %v", got)
 	}
-	c.UpdateSelectedText("Chapter one", sec, 0)
+	tt.Type("V")
+	if got := shown(); !slices.Equal(got, []string{voice.Name}) || c.MediaQuery() != "OV" || !tt.HasExactText("1/4") {
+		t.Fatalf("searching for OV shows %v", got)
+	}
+	// The keys that are shortcuts elsewhere type here: none cut, played or
+	// took a tool.
+	tt.Type("c s n")
+	if c.Tool() != editor.ToolSelect || !c.Snap() || c.Playing() || len(clips(c, "audio-1")) != 1 {
+		t.Fatal("typing in the search field ran shortcuts")
+	}
+	if !tt.HasExactText("No file of the list matches.") || len(shown()) != 0 {
+		t.Fatalf("a search that finds nothing: %v", tt.Texts())
+	}
+	tt.Key(gui.Cmd, gui.KeyA)
+	tt.Key(0, gui.KeyBackspace)
+	if len(shown()) != 4 || c.MediaQuery() != "" {
+		t.Fatalf("an emptied search shows %v", shown())
+	}
+	// Search and kind narrow together.
+	tt.Type("o")
+	if err := tt.Click("Audio"); err != nil {
+		t.Fatal(err)
+	}
+	if got := shown(); !slices.Equal(got, []string{voice.Name, song.Name}) {
+		t.Fatalf("o among the sounds shows %v", got)
+	}
+	if got := tt.Untracked(); len(got) != 0 {
+		t.Errorf("signals read where nothing follows them: %v", got)
+	}
+}
+
+// A card shows a small picture of its file: a frame of a video or a picture
+// made small, once the host has it, and the waveform of a sound.
+func TestMediaCardsShowTheirFiles(t *testing.T) {
+	if runtime.GOOS == "js" {
+		t.Skip("the tests of a js build run outside a browser, where the window is not drawn")
+	}
+	tt, c, _ := window(t, Options{}, video, voice)
+	film, speech := asset(t, c, video.Name), asset(t, c, voice.Name)
+	// middle is the pixel in the middle of the small picture of a card.
+	middle := func(asset string) color.RGBA {
+		t.Helper()
+		tt.Frame()
+		card, ok := c.State().Places["card:"+asset]
+		if !ok {
+			t.Fatalf("the place of the card of %s is not told: %v", asset, c.State().Places)
+		}
+		return tt.Image().RGBAAt(int(card.X+7+thumbW/2), int(card.Y+7+thumbH/2))
+	}
+	// Before the host has read a file: a mark of what it is, on the matte
+	// for a picture, on the colour of its clips for a sound.
+	if got := middle(speech); light(got) < light(color.RGBA{R: colAudio.R, G: colAudio.G, B: colAudio.B})-1 {
+		t.Errorf("the card of a sound is %v before its waveform comes", got)
+	}
+	teal := []byte{0, 200, 180, 255}
+	px := make([]byte, 0, 4*8*6)
+	for range 8 * 6 {
+		px = append(px, teal...)
+	}
+	if !c.SetThumb(film, 8, 6, px) {
+		t.Fatal("the picture was not taken")
+	}
+	if got := middle(film); got != (color.RGBA{R: 0, G: 200, B: 180, A: 255}) {
+		t.Errorf("the card of the video shows %v, not its picture", got)
+	}
+	// The waveform of a sound, loud all along: its bars fill the picture.
+	if !c.SetWaveform(speech, loud(8, 8), 50) {
+		t.Fatal("the waveform was not taken")
+	}
 	tt.Frame()
-	if value() != "Chapter one" || !tt.HasText("Fade in: 1.0s") || !tt.HasText("Fade out: 0.0s") {
-		t.Fatalf("after update: %q %v", value(), tt.Texts())
+	card := c.State().Places["card:"+speech]
+	img, bars := tt.Image(), 0
+	for x := int(card.X) + 7 + 6; x < int(card.X)+7+thumbW-6; x++ {
+		if got := img.RGBAAt(x, int(card.Y)+7+thumbH/2); light(got) > 200 {
+			bars++
+		}
 	}
-	// undo changes the clip under the form: the form follows
+	if bars < thumbW/4 {
+		t.Errorf("the card of a sound shows %d units of waveform", bars)
+	}
+	if st := c.State(); st.Pictures != 1 || st.Waveforms != 1 {
+		t.Errorf("the editor counts %d pictures and %d waveforms", st.Pictures, st.Waveforms)
+	}
+}
+
+// A card of the list is dragged onto a lane: its file lands there, where
+// the lane takes its kind.
+func TestCardsAreDraggedOntoTheTimeline(t *testing.T) {
+	tt, c, _ := window(t, Options{}, video, voice)
+	tt.Frame()
+	speech := asset(t, c, voice.Name)
+	card, ok := c.State().Places["card:"+speech]
+	if !ok {
+		t.Fatalf("the place of the card of %s is not told", voice.Name)
+	}
+	from := gui.Point{X: card.X + card.W/2, Y: card.Y + 14} // on its name
+	tt.Drag(from, timelineAt(t, tt, c, 10*sec, laneMusic))
+	if m := clips(c, "music-1"); len(m) != 1 || m[0].AssetID != speech || m[0].Start < 9*sec || m[0].Start > 11*sec {
+		t.Fatalf("the voice dropped on the music lane: %+v", m)
+	}
+	// a sound has no place on a video track
+	tt.Drag(from, timelineAt(t, tt, c, 10*sec, laneVideo))
+	if len(clips(c, "video-1")) != 1 || len(clips(c, "music-1")) != 1 {
+		t.Fatalf("a sound dropped on the video lane: %d video and %d music clips", len(clips(c, "video-1")), len(clips(c, "music-1")))
+	}
+}
+
+// With no clip selected the inspector is about the film; with one, about it.
+func TestInspectorFollowsTheSelection(t *testing.T) {
+	tt, c, h := window(t, Options{}, video, photo)
+	c.Select("")
+	tt.Frame()
+	if !tt.HasExactText("INSPECTOR") || !tt.HasExactText("720p 16:9 · 1280×720 · 30 fps") || !tt.Checked("720p") {
+		t.Fatalf("the film's inspector: %v", tt.Texts())
+	}
+	// the film takes another shape, and the preview takes it with it
+	if err := tt.Click("9:16"); err != nil {
+		t.Fatal(err)
+	}
+	if p := c.Project(); p.Width != 1080 || p.Height != 1920 || !tt.HasExactText("Vertical 9:16 · 1080×1920 · 30 fps") {
+		t.Fatalf("after 9:16: %d by %d, %v", p.Width, p.Height, tt.Texts())
+	}
+	if r := h.rect; math.Abs(float64(r[2]/r[3])-9.0/16) > 0.01 {
+		t.Fatalf("the preview is at %v: not 9:16", r)
+	}
 	c.Undo()
 	tt.Frame()
-	if value() != editor.DefaultText || !tt.HasText("Fade in: 0.5s") {
+	if !tt.Checked("720p") || tt.Checked("9:16") || !tt.HasExactText("720p 16:9 · 1280×720 · 30 fps") {
+		t.Fatalf("after undo: %v", tt.Texts())
+	}
+	// a size that is none of those on offer shows as none of them
+	odd, err := c.Project().SetFrame(640, 362)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, _ := project.Save(odd)
+	if err := c.LoadProject(data); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasExactText("Custom size · 640×362 · 30 fps") || tt.Checked("720p") || tt.Checked("1080p") {
+		t.Fatalf("a custom size: %v", tt.Texts())
+	}
+	c.ImportAssets([]editor.Media{video, photo}) // relinks
+
+	// A clip of media: what it is, where, whether it is heard and its
+	// fades, under a legend of their own. To cut it and to delete it are
+	// not here: the rail of the timeline and the menu of the clip have them.
+	id := clips(c, "video-1")[0].ID
+	c.Select(id)
+	tt.Frame()
+	for _, want := range []string{"CLIP", "holiday.mp4", "Track", "V1", "Start", "0:00.0 · 6.0s long", "Mute", "Off", "FADES", "In", "Out", "0.0s"} {
+		if !tt.HasExactText(want) {
+			t.Fatalf("missing %q in the clip's inspector: %v", want, tt.Texts())
+		}
+	}
+	if tt.HasExactText("INSPECTOR") || tt.HasExactText("Split") || buttons(tt, "Delete") != 1 {
+		t.Fatalf("the inspector of a clip offers to split or to delete it: %v", tt.Texts())
+	}
+	for _, gone := range []string{"Split the clip at the playhead", "Delete the clip"} {
+		if _, ok := tt.AccessNamed(gone); ok {
+			t.Errorf("the inspector still has %q", gone)
+		}
+	}
+	// it follows the clip as it is dragged
+	tt.Drag(timelineAt(t, tt, c, 2*sec, laneVideo), timelineAt(t, tt, c, 14*sec, laneVideo))
+	if got := clips(c, "video-1"); len(got) != 2 || got[1].ID != id || !tt.HasExactText(editor.FormatTime(got[1].Start)+" · 6.0s long") {
+		t.Fatalf("after a drag: %+v, %v", got, tt.Texts())
+	}
+	c.Undo()
+	tt.Frame()
+
+	// A drag of a fade's slider is one step of history, the clip shows the
+	// fade, and the slider follows what the timeline or undo make of it.
+	steps := func() (n int) {
+		for c.CanUndo() {
+			c.Undo()
+			n++
+		}
+		for range n {
+			c.Redo()
+		}
+		c.Select(id)
+		tt.Frame()
+		return n
+	}
+	before := steps()
+	slider := named(t, tt, "Fade in time")
+	if slider.Now != 0 || slider.Min != 0 || slider.Max != maxFade {
+		t.Fatalf("the fade in slider reads %v of %v to %v", slider.Now, slider.Min, slider.Max)
+	}
+	b := slider.Bounds
+	y := b.Y + b.H/2
+	tt.Press(gui.Point{X: b.X + b.W/8, Y: y}, 0)
+	for _, f := range []float32{0.2, 0.3, 0.5, 0.4} {
+		tt.MoveTo(gui.Point{X: b.X + b.W*f, Y: y})
+	}
+	tt.Release(gui.Point{X: b.X + b.W*0.4, Y: y})
+	in, out := clips(c, "video-1")[0].Fades()
+	if in < 1500*timeline.Millisecond || in > 2500*timeline.Millisecond || out != 0 || !tt.HasExactText(c.Length(in)) {
+		t.Fatalf("the fade in is %s, the fade out %s: %v", in, out, tt.Texts())
+	}
+	if got := steps(); got != before+1 {
+		t.Fatalf("the drag left %d steps, want one", got-before)
+	}
+	// the handle of the fade, drawn out on the clip itself
+	g := c.Geometry()
+	box := named(t, tt, "Timeline")
+	_, outX, ok := g.FadeHandles(clips(c, "video-1")[0])
+	if !ok {
+		t.Fatal("the clip is too narrow for fade handles")
+	}
+	grip := gui.Point{X: box.Bounds.X + outX, Y: box.Bounds.Y + editor.LaneY(laneVideo) + editor.ClipInset + editor.FadeTop}
+	tt.MoveTo(grip)
+	if got := tt.Cursor(); got != s.CursorResizeEW {
+		t.Errorf("over the handle of a fade the pointer is %v", got)
+	}
+	tt.Drag(grip, gui.Point{X: grip.X - g.Width(sec), Y: grip.Y})
+	if _, out = clips(c, "video-1")[0].Fades(); out != sec {
+		t.Fatalf("the handle drew the fade out to %s", out)
+	}
+	if got := named(t, tt, "Fade out time").Now; got != 1 {
+		t.Fatalf("the fade out slider reads %v after the handle was drawn out", got)
+	}
+	c.Undo()
+	c.Undo()
+	tt.Frame()
+	if in, out := named(t, tt, "Fade in time").Now, named(t, tt, "Fade out time").Now; in != 0 || out != 0 {
+		t.Fatalf("after two undos the sliders read %v and %v", in, out)
+	}
+
+	// The clip alone is muted, and heard again.
+	if tt.Checked("Mute clip") {
+		t.Fatal("a new clip is muted")
+	}
+	if err := tt.Click("Mute clip"); err != nil || !clips(c, "video-1")[0].Muted || !tt.Checked("Mute clip") || !tt.HasExactText("On") {
+		t.Fatalf("Mute clip: %v, %+v", err, clips(c, "video-1")[0])
+	}
+	c.Undo()
+	tt.Frame()
+	if tt.Checked("Mute clip") || clips(c, "video-1")[0].Muted {
+		t.Fatal("the switch did not follow undo")
+	}
+	// A picture has fades and no sound to mute; neither has a video whose
+	// file holds none.
+	c.Select(clips(c, "video-1")[1].ID)
+	tt.Frame()
+	if _, ok := tt.AccessNamed("Mute clip"); ok || !tt.HasExactText("forest.jpg") {
+		t.Fatalf("the inspector of a picture: %v", tt.Texts())
+	}
+	named(t, tt, "Fade in time")
+	if got := tt.Untracked(); len(got) != 0 {
+		t.Errorf("signals read where nothing follows them: %v", got)
+	}
+}
+
+func TestTextIsEditedInTheInspector(t *testing.T) {
+	tt, c, _ := window(t, Options{}, video)
+	value := func() string { return named(t, tt, "Overlay text").Value }
+	look := func() editor.TextLook {
+		cl, ok := c.SelectedText()
+		if !ok {
+			t.Fatal("no text selected")
+		}
+		return editor.LookOf(*cl.Overlay)
+	}
+	words := func() string {
+		cl, _ := c.SelectedText()
+		return cl.Overlay.Text
+	}
+	// steps counts the steps of history that can be undone, and leaves
+	// the editor as it was.
+	steps := func() (n int) {
+		id := c.Selected()
+		for c.CanUndo() {
+			c.Undo()
+			n++
+		}
+		for range n {
+			c.Redo()
+		}
+		c.Select(id)
+		tt.Frame()
+		return n
+	}
+	c.AddText(editor.DefaultText, editor.DefaultFade, editor.DefaultFade)
+	tt.Frame()
+	first := c.Selected()
+	if !tt.HasExactText("TEXT") || value() != editor.DefaultText || !tt.Checked("M") || !tt.Checked("Bottom") || !tt.Checked("White") || tt.Checked("Readable backdrop") {
+		t.Fatalf("a new text in the inspector: %q, %v", value(), tt.Texts())
+	}
+	base := steps()
+
+	// The words are typed in place. The keys that are shortcuts elsewhere
+	// type here: S does not split, Space does not play, C takes no blade.
+	if err := tt.Focus("Overlay text"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Key(gui.Cmd, gui.KeyA)
+	tt.Type("Sea side sunset, in cinema")
+	if words() != "Sea side sunset, in cinema" || c.Playing() || c.Tool() != editor.ToolSelect || !c.Snap() || len(clips(c, "video-1")) != 1 || len(clips(c, "text-1")) != 1 {
+		t.Fatalf("typed %q: playing %v, tool %v, %d video clips", words(), c.Playing(), c.Tool(), len(clips(c, "video-1")))
+	}
+	tt.Key(gui.Cmd, gui.KeyA)
+	tt.Type("Sea side sunset")
+	// Emptied, the field keeps nothing: the clip keeps its words, and
+	// leaving the field shows them again.
+	tt.Key(gui.Cmd, gui.KeyA)
+	tt.Key(0, gui.KeyBackspace)
+	if value() != "" || words() != "Sea side sunset" || c.Status() != "A text needs some words: type them first." || len(clips(c, "text-1")) != 1 {
+		t.Fatalf("emptied: field %q, clip %q, %q", value(), words(), c.Status())
+	}
+	if err := tt.Focus("Fade in time"); err != nil {
+		t.Fatal(err)
+	}
+	if value() != "Sea side sunset" {
+		t.Fatalf("after leaving the field it shows %q", value())
+	}
+	// All of the typing is one step of history, which the form follows.
+	if got := steps(); got != base+1 {
+		t.Fatalf("typing left %d steps, want one", got-base)
+	}
+	c.Undo()
+	tt.Frame()
+	if value() != editor.DefaultText {
 		t.Fatalf("after undo: %q", value())
 	}
 	c.Redo()
 	tt.Frame()
-	if value() != "Chapter one" {
+	if value() != "Sea side sunset" {
 		t.Fatalf("after redo: %q", value())
 	}
-	// another text clip selected: its words show
+
+	// The look, one choice at a time.
+	for _, pick := range []string{"L", "Top", "Coral", "Readable backdrop"} {
+		if err := tt.Click(pick); err != nil {
+			t.Fatalf("%s: %v", pick, err)
+		}
+	}
+	if got := look(); got != (editor.TextLook{Size: 2, Position: 2, Color: 4, Backdrop: true}) {
+		t.Fatalf("the look is %+v", got)
+	}
+	if !tt.Checked("L") || tt.Checked("M") || !tt.Checked("Top") || !tt.Checked("Coral") || !tt.Checked("Readable backdrop") || !tt.HasExactText("On") {
+		t.Fatalf("the controls do not show the look: %v", tt.Texts())
+	}
+	c.Undo() // the backdrop
+	c.Undo() // the colour
+	tt.Frame()
+	if got := look(); got != (editor.TextLook{Size: 2, Position: 2}) || tt.Checked("Readable backdrop") || !tt.Checked("White") || !tt.HasExactText("Off") {
+		t.Fatalf("after two undos the look is %+v", got)
+	}
+
+	// A drag of a fade's slider is one step, and a fade never outlasts the clip.
+	before := steps()
+	slider := named(t, tt, "Fade out time")
+	if slider.Now != 0.5 || slider.Min != 0 || slider.Max != maxFade {
+		t.Fatalf("the fade out slider reads %v of %v to %v", slider.Now, slider.Min, slider.Max)
+	}
+	b := slider.Bounds
+	y := b.Y + b.H/2
+	tt.Press(gui.Point{X: b.X + b.W/4, Y: y}, 0)
+	for _, f := range []float32{0.4, 0.6, 0.8, 0.75} {
+		tt.MoveTo(gui.Point{X: b.X + b.W*f, Y: y})
+	}
+	tt.Release(gui.Point{X: b.X + b.W*0.75, Y: y})
+	// the slider was dragged to 3.75 s: the clip is 3 s long and fades in for half a second
+	cl, _ := c.SelectedText()
+	if out := cl.Overlay.FadeOut; out != cl.Duration-cl.Overlay.FadeIn || out != 2500*timeline.Millisecond || !tt.HasExactText("2.5s") {
+		t.Fatalf("the fade out is %s: %v", out, tt.Texts())
+	}
+	if got := named(t, tt, "Fade out time").Now; got != 2.5 {
+		t.Fatalf("the slider of the fade out reads %v, not what the clip took", got)
+	}
+	if got := steps(); got != before+1 {
+		t.Fatalf("the drag left %d steps, want one", got-before)
+	}
+
+	// Another text selected: its words and its look show.
 	c.Seek(4 * sec)
 	c.AddText("Chapter two", 0, 0)
 	tt.Frame()
-	if value() != "Chapter two" {
-		t.Fatalf("second clip: %q", value())
+	if value() != "Chapter two" || !tt.Checked("M") || !tt.Checked("Bottom") || !tt.HasExactText("0:04.0 · 3.0s long") {
+		t.Fatalf("second clip: %q %v", value(), tt.Texts())
 	}
-	c.Select(first.ID)
+	c.Select(first)
 	tt.Frame()
-	if value() != "Chapter one" {
+	if value() != "Sea side sunset" || !tt.Checked("L") || !tt.Checked("Top") {
 		t.Fatalf("first clip again: %q", value())
 	}
-	// with a video clip selected the form keeps its words, to add them again
+	// A clip of media has no words to type.
 	c.Select(clips(c, "video-1")[0].ID)
 	tt.Frame()
-	if value() != "Chapter one" {
-		t.Fatalf("no text selected: %q", value())
+	if _, ok := tt.AccessNamed("Overlay text"); ok || !tt.HasExactText("CLIP") {
+		t.Fatalf("a video clip is selected: %v", tt.Texts())
 	}
-	if err := tt.Click("Update"); err != nil || c.Status() != "Select a text clip first." {
-		t.Fatalf("%v %q", err, c.Status())
+	if got := tt.Untracked(); len(got) != 0 {
+		t.Errorf("signals read where nothing follows them: %v", got)
 	}
 }
 
 func TestMixerSliderDragIsOneUndoStep(t *testing.T) {
-	tt, c, _ := window(t, Options{}, song)
+	tt, c, _ := window(t, Options{}, voice)
 	for c.CanUndo() {
 		c.Undo()
 	}
 	c.Redo()
-	slider, ok := tt.AccessNamed("Audio volume")
-	if !ok {
-		t.Fatalf("no slider: %v", tt.Texts())
-	}
+	slider := named(t, tt, "Volume of A1")
 	b := slider.Bounds
 	y := b.Y + b.H/2
 	tt.Press(gui.Point{X: b.X + b.W/2, Y: y}, 0)
@@ -308,6 +1505,10 @@ func TestMixerSliderDragIsOneUndoStep(t *testing.T) {
 	tr, _ := c.Project().Track("audio-1")
 	if tr.Volume <= 0 || tr.Volume >= 0.8 {
 		t.Fatalf("volume %v after dragging the slider to its first quarter", tr.Volume)
+	}
+	// the volume is written beside the slider
+	if want := fmt.Sprintf("%d%%", int(math.Round(tr.Volume*100))); !tt.HasExactText(want) || count(tt, "100%") != 2 {
+		t.Fatalf("no %s beside the slider: %v", want, tt.Texts())
 	}
 	c.Undo()
 	if tr, _ = c.Project().Track("audio-1"); tr.Volume != 1 {
@@ -322,40 +1523,48 @@ func TestMixerSliderDragIsOneUndoStep(t *testing.T) {
 	// the slider follows the project when history moves it
 	tt.Frame()
 	tr, _ = c.Project().Track("audio-1")
-	if got, _ := tt.AccessNamed("Audio volume"); got.Now != tr.Volume || got.Min != 0 || got.Max != 2 {
+	if got := named(t, tt, "Volume of A1"); got.Now != tr.Volume || got.Min != 0 || got.Max != 2 {
 		t.Fatalf("slider reads %v after redo, the track is at %v", got.Now, tr.Volume)
 	}
 	c.Undo()
 	tt.Frame()
-	if got, _ := tt.AccessNamed("Audio volume"); got.Now != 1 {
+	if got := named(t, tt, "Volume of A1"); got.Now != 1 || count(tt, "100%") != 3 {
 		t.Fatalf("slider reads %v after undo", got.Now)
 	}
 	c.Redo()
-	if err := tt.Click("Mute"); err != nil {
+	if err := tt.Click("Mute Music"); err != nil {
 		t.Fatal(err)
 	}
-	muted := 0
 	for _, tr := range c.Project().Tracks {
-		if tr.Muted {
-			muted++
+		if tr.Muted != (tr.Kind == timeline.TrackMusic) {
+			t.Fatalf("%s: muted %v", tr.Kind, tr.Muted)
 		}
 	}
-	if muted != 1 {
-		t.Fatalf("%d tracks muted", muted)
+	if !tt.Checked("Mute Music") || tt.Checked("Mute A1") || tt.Checked("Mute V1") {
+		t.Fatal("the toggles do not show which track is muted")
+	}
+	c.Undo()
+	tt.Frame()
+	if tt.Checked("Mute Music") {
+		t.Fatal("the toggle did not follow undo")
+	}
+	// The text track sounds nothing, and has no row.
+	if _, ok := tt.AccessNamed("Volume of Text"); ok {
+		t.Fatal("the mixer has a row for the text track")
 	}
 }
 
 func TestTimelinePointerAndWheel(t *testing.T) {
-	tt, c, _ := window(t, Options{}, video, song)
+	tt, c, _ := window(t, Options{}, video, voice)
 	// drag the video clip 2 s later
-	from, to := timelineAt(t, tt, c, 3*sec, 0), timelineAt(t, tt, c, 5*sec, 0)
+	from, to := timelineAt(t, tt, c, 3*sec, laneVideo), timelineAt(t, tt, c, 5*sec, laneVideo)
 	tt.Drag(from, to)
 	if v := clips(c, "video-1"); v[0].Start != 2*sec || c.Selected() != v[0].ID {
 		t.Fatalf("drag: %+v", v)
 	}
 	// a drag the system takes away is discarded
-	tt.Press(timelineAt(t, tt, c, 3*sec, 0), 0)
-	tt.MoveTo(timelineAt(t, tt, c, 9*sec, 0))
+	tt.Press(timelineAt(t, tt, c, 3*sec, laneVideo), 0)
+	tt.MoveTo(timelineAt(t, tt, c, 9*sec, laneVideo))
 	if !c.Dragging() || clips(c, "video-1")[0].Start == 2*sec {
 		t.Fatal("no drag under way")
 	}
@@ -363,20 +1572,71 @@ func TestTimelinePointerAndWheel(t *testing.T) {
 	if c.Dragging() || clips(c, "video-1")[0].Start != 2*sec {
 		t.Fatalf("cancel kept the drag: %+v", clips(c, "video-1"))
 	}
+	// and so is one that Escape drops, whatever the pointer does next
+	tt.Press(timelineAt(t, tt, c, 3*sec, laneVideo), 0)
+	tt.MoveTo(timelineAt(t, tt, c, 9*sec, laneVideo))
+	tt.Key(0, gui.KeyEscape)
+	tt.MoveTo(timelineAt(t, tt, c, 10*sec, laneVideo))
+	tt.Release(timelineAt(t, tt, c, 10*sec, laneVideo))
+	if c.Dragging() || clips(c, "video-1")[0].Start != 2*sec || c.Selected() == "" {
+		t.Fatalf("Escape kept the drag: %+v", clips(c, "video-1"))
+	}
 	// the sound goes to the Music lane when dragged there
-	tt.Drag(timelineAt(t, tt, c, 4*sec, 1), timelineAt(t, tt, c, 4*sec, 2))
+	tt.Drag(timelineAt(t, tt, c, 4*sec, laneAudio), timelineAt(t, tt, c, 4*sec, laneMusic))
 	if len(clips(c, "audio-1")) != 0 || len(clips(c, "music-1")) != 1 {
 		t.Fatal("drag from Audio to Music")
 	}
 	// a press on the ruler moves the playhead
-	box, _ := tt.AccessNamed("Timeline")
+	box := named(t, tt, "Timeline")
 	tt.ClickAt(gui.Point{X: box.Bounds.X + c.Geometry().X(6*sec), Y: box.Bounds.Y + 6})
 	if c.Playhead() != 6*sec {
 		t.Fatalf("playhead %s", c.Playhead())
 	}
+	// the mark in the header of a track that sounds mutes it, and lets it be heard again
+	mark := headerAt(t, tt, editor.HeaderW-editor.MuteW/2-2, laneMusic)
+	tt.ClickAt(mark)
+	if tr, _ := c.Project().Track("music-1"); !tr.Muted || !tt.Checked("Mute Music") {
+		t.Fatal("the mark in the header did not mute its track")
+	}
+	tt.ClickAt(mark)
+	if tr, _ := c.Project().Track("music-1"); tr.Muted {
+		t.Fatal("the mark in the header did not let its track be heard again")
+	}
+	// the timeline told the editor how wide it is
+	c.Fit()
+	if g := c.Geometry(); math.Abs(float64(g.X(8*sec)-(box.Bounds.W-editor.FitPad))) > 0.5 {
+		t.Fatalf("Fit: the end of the film is drawn at %v of %v", g.X(8*sec), box.Bounds.W)
+	}
+	c.ZoomAt(60/c.Geometry().PxPerSec, 0)
+
+	// the pointer shows what a press would take hold of
+	edge := timelineAt(t, tt, c, 2*sec, laneVideo)
+	in, _, ok := c.Geometry().FadeHandles(clips(c, "video-1")[0])
+	if !ok {
+		t.Fatal("the clip is too narrow for fade handles")
+	}
+	for _, tc := range []struct {
+		name string
+		at   gui.Point
+		want s.CursorShape
+	}{
+		{"the body of a clip", timelineAt(t, tt, c, 5*sec, laneVideo), s.CursorGrab},
+		{"the start of a clip", gui.Point{X: edge.X + 3, Y: edge.Y}, s.CursorResizeEW},
+		{"the end of a clip", gui.Point{X: timelineAt(t, tt, c, 8*sec, laneVideo).X - 3, Y: edge.Y}, s.CursorResizeEW},
+		{"the handle of a fade", gui.Point{X: box.Bounds.X + in, Y: box.Bounds.Y + editor.LaneY(laneVideo) + editor.ClipInset + editor.FadeTop}, s.CursorResizeEW},
+		{"the ruler", gui.Point{X: edge.X, Y: box.Bounds.Y + 6}, s.CursorPointer},
+		{"the mark that mutes a track", mark, s.CursorPointer},
+		{"the name of a track", headerAt(t, tt, 30, laneVideo), s.CursorDefault},
+		{"an empty lane", timelineAt(t, tt, c, 3*sec, laneAudio), s.CursorDefault},
+	} {
+		tt.MoveTo(tc.at)
+		if got := tt.Cursor(); got != tc.want {
+			t.Errorf("over %s the pointer is %v, want %v", tc.name, got, tc.want)
+		}
+	}
 
 	// Ctrl and the wheel zoom about the pointer
-	at := timelineAt(t, tt, c, 4*sec, 0)
+	at := timelineAt(t, tt, c, 4*sec, laneVideo)
 	tt.Wheel(at, 0, -200, true, gui.Cmd)
 	g := c.Geometry()
 	if want := float32(60 * math.Exp(0.3)); math.Abs(float64(g.PxPerSec-want)) > 0.01 {
@@ -397,43 +1657,105 @@ func TestTimelinePointerAndWheel(t *testing.T) {
 }
 
 func TestPaintTimeline(t *testing.T) {
-	_, c, _ := window(t, Options{}, video, song)
-	c.Seek(7 * sec)
-	c.AddToTimeline("a3", timeline.TrackMusic)
+	_, c, _ := window(t, Options{}, video, voice, song)
 	c.Seek(0)
 	c.AddText("Title", 0, 0)
 	c.Seek(7500 * timeline.Millisecond)
-	v := &view{c: c, labels: map[string]*gui.TextLayout{}}
-	render := func() func(at timeline.Us, lane int) color.RGBA {
+	v := painter(c)
+	render := func() *image.RGBA {
 		img := gui.RenderDraw(1000, int(editor.Height(4)), 1, v.paintTimeline)
 		if img == nil || img.Bounds().Dx() != 1000 {
 			t.Fatal("no image")
 		}
-		return func(at timeline.Us, lane int) color.RGBA {
-			return img.RGBAAt(int(c.Geometry().X(at)), int(editor.LaneY(lane)+editor.LaneH-8))
+		return img
+	}
+	// low is a point of a lane under what is written on a clip.
+	low := func(img *image.RGBA, at timeline.Us, lane int) color.RGBA {
+		return img.RGBAAt(int(c.Geometry().X(at)), int(editor.LaneY(lane)+editor.LaneH-8))
+	}
+	img := render()
+	for lane, want := range []s.Color{colText, colVideo, colAudio, colMusic} {
+		if got := low(img, sec, lane); !same(got, want) {
+			t.Errorf("lane %d at 1 s is %v, want %v", lane, got, want)
 		}
 	}
-	px := render()
-	same := func(got color.RGBA, want s.Color) bool {
-		return got.R == want.R && got.G == want.G && got.B == want.B
-	}
-	for lane, want := range []s.Color{colVideo, colAudio, colMusic, colText} {
-		at := sec
-		if lane == 2 {
-			at = 9 * sec
-		}
-		if got := px(at, lane); !same(got, want) {
-			t.Errorf("lane %d at %s is %v, want %v", lane, at, got, want)
-		}
-	}
-	if got := px(10*sec, 0); same(got, colVideo) {
+	if got := low(img, 10*sec, laneVideo); same(got, colVideo) {
 		t.Error("a clip is drawn where the video lane is empty")
 	}
-	if got := px(7500*timeline.Millisecond, 0); !same(got, colHead) {
+	// the window is light here: the playhead and the ring are those of a light page
+	head, ring := s.Hex(palette.PlayheadLight), s.Hex(palette.Light.Text)
+	if got := low(img, 7500*timeline.Millisecond, laneVideo); !same(got, head) {
 		t.Errorf("no playhead at 7.5 s: %v", got)
 	}
+	if got := img.RGBAAt(int(c.Geometry().X(7500*timeline.Millisecond)), 8); !same(got, head) {
+		t.Errorf("no cap on the playhead in the ruler: %v", got)
+	}
+	// the ruler has a tick at every labelled step and smaller ones between
+	tickAt := func(at timeline.Us, y float32) bool {
+		x := int(c.Geometry().X(at))
+		return img.RGBAAt(x, int(y)) != img.RGBAAt(x+6, int(y))
+	}
+	if !tickAt(2*sec, editor.RulerH-9) || !tickAt(2*sec, editor.RulerH-3) {
+		t.Error("no long tick at 2 s")
+	}
+	if tickAt(2500*timeline.Millisecond, editor.RulerH-9) || !tickAt(2500*timeline.Millisecond, editor.RulerH-3) {
+		t.Error("no short tick at 2.5 s")
+	}
+
+	// The selected clip (the text, 0 s to 3 s) has a ring around it and a
+	// handle at each end; the others have neither.
+	g := c.Geometry()
+	mid := int(editor.LaneY(laneText) + editor.LaneH/2 + 9) // beside the grip of a handle
+	if got := img.RGBAAt(int(g.X(0))+2, mid); !same(got, ring) {
+		t.Errorf("no handle at the start of the selected clip: %v", got)
+	}
+	if got := img.RGBAAt(int(g.X(3*sec))-4, mid); !same(got, ring) {
+		t.Errorf("no handle at the end of the selected clip: %v", got)
+	}
+	if got := img.RGBAAt(int(g.X(sec)), int(editor.LaneY(laneText))+editor.ClipInset); !same(got, ring) {
+		t.Errorf("no ring along the top of the selected clip: %v", got)
+	}
+	if got := img.RGBAAt(int(g.X(0))+2, int(editor.LaneY(laneVideo)+editor.LaneH/2+9)); !same(got, colVideo) {
+		t.Errorf("a handle on a clip that is not selected: %v", got)
+	}
+	// A clip too narrow for handles keeps its ring.
+	c.Zoom(0.01)
+	img = render()
+	g = c.Geometry()
+	if w := g.Width(3 * sec); editor.Handled(w) {
+		t.Fatalf("at the least zoom the text is %v wide", w)
+	}
+	if got := img.RGBAAt(int(g.X(1500*timeline.Millisecond)), int(editor.LaneY(laneText)+editor.LaneH/2)); !same(got, colText) {
+		t.Errorf("a narrow selected clip is covered by handles: %v", got)
+	}
+	c.ZoomAt(editor.DefaultZoom/c.Geometry().PxPerSec, editor.HeaderW)
+	if c.Geometry().PxPerSec != editor.DefaultZoom || c.Geometry().Scroll != 0 {
+		t.Fatalf("%+v", c.Geometry())
+	}
+
+	// While an edge is snapped, a line shows where to.
+	g = c.Geometry()
+	c.Seek(0)
+	c.Press(g.X(sec), editor.LaneY(laneVideo)+editor.LaneH/2) // the video, 0 s to 6 s: its end to where the sounds end
+	c.Move(g.X(3*sec)-4, editor.LaneY(laneVideo)+editor.LaneH/2)
+	at, ok := c.SnapGuide()
+	if !ok || at != 8*sec {
+		t.Fatalf("the drag did not snap to the end of the sounds: %s %v", at, ok)
+	}
+	img = render()
+	guide := gui.LightTheme().Resolve(s.Palette.Accent)
+	if got := img.RGBAAt(int(g.X(8*sec)), int(editor.LaneY(laneVideo)+10)); !same(got, guide) {
+		t.Errorf("no guide at 8 s: %v, want %v", got, guide)
+	}
+	c.CancelPointer()
+	if got := render().RGBAAt(int(g.X(8*sec))+3, int(editor.LaneY(laneVideo)+10)); same(got, guide) {
+		t.Error("the guide outlived the drag")
+	}
+	c.Seek(7500 * timeline.Millisecond)
+
 	// every text is shaped once: painting again, or with the playhead
 	// elsewhere, shapes nothing new
+	render()
 	n := len(v.labels)
 	if n == 0 {
 		t.Fatal("no labels kept")
@@ -453,6 +1775,29 @@ func TestPaintTimeline(t *testing.T) {
 	if len(v.labels) > maxLabels {
 		t.Fatalf("%d labels kept", len(v.labels))
 	}
+	c.ScrollBy(-1e9)
+
+	// The header of a track that sounds has the mark that mutes it, lit
+	// while it does; the text track has none.
+	accent := gui.LightTheme().Resolve(s.Palette.Accent)
+	lamp := func(img *image.RGBA, lane int) color.RGBA {
+		return img.RGBAAt(editor.HeaderW-editor.MuteW+(editor.MuteW-muteBox)/2, int(editor.LaneY(lane)+editor.LaneH/2))
+	}
+	img = render()
+	for lane := range 4 {
+		if got := lamp(img, lane); same(got, accent) {
+			t.Errorf("the mark of lane %d is lit though its track sounds: %v", lane, got)
+		}
+	}
+	c.SetMute("audio-1", true)
+	img = render()
+	if got := lamp(img, laneAudio); !same(got, accent) {
+		t.Errorf("the mark of a muted track is %v, want %v", got, accent)
+	}
+	if got := lamp(img, laneMusic); same(got, accent) {
+		t.Errorf("the mark of the track under a muted one is lit: %v", got)
+	}
+	c.Undo()
 
 	// lanes follow the project's track order
 	p := c.Project()
@@ -464,36 +1809,501 @@ func TestPaintTimeline(t *testing.T) {
 	if err := c.LoadProject(data); err != nil {
 		t.Fatal(err)
 	}
-	px = render()
-	if !same(px(sec, 0), colText) || !same(px(sec, 3), colVideo) {
-		t.Fatalf("lanes after reordering: %v %v", px(sec, 0), px(sec, 3))
+	img = render()
+	if !same(low(img, sec, 0), colMusic) || !same(low(img, sec, 3), colText) {
+		t.Fatalf("lanes after reordering: %v %v", low(img, sec, 0), low(img, sec, 3))
 	}
-}
 
-// luminance is the relative luminance of WCAG 2.
-func luminance(c s.Color) float64 {
-	lin := func(v uint8) float64 {
-		x := float64(v) / 255
-		if x <= 0.03928 {
-			return x / 12.92
+	// an empty timeline says what it is for
+	e := painter(editor.NewController(&host{}, &clock{}, timeline.New("e")))
+	gui.RenderDraw(1000, int(editor.Height(4)), 1, e.paintTimeline)
+	said := false
+	for key := range e.labels {
+		said = said || strings.HasSuffix(key, "|"+emptyHint)
+	}
+	if !said {
+		t.Fatal("an empty timeline says nothing")
+	}
+	for key := range v.labels {
+		if strings.HasSuffix(key, "|"+emptyHint) {
+			t.Fatal("a timeline with clips still says it is empty")
 		}
-		return math.Pow((x+0.055)/1.055, 2.4)
 	}
-	return 0.2126*lin(c.R) + 0.7152*lin(c.G) + 0.0722*lin(c.B)
 }
 
-func TestClipColoursMeetAA(t *testing.T) {
-	white := luminance(colWhite)
-	for kind, want := range map[timeline.TrackKind]float64{
-		timeline.TrackVideo: 5.17, timeline.TrackAudio: 5.02, timeline.TrackMusic: 5.70, timeline.TrackText: 5.02,
+// A clip that plays a file shows the waveform of the stretch it plays: a
+// sound in all of it, a video along its foot.
+func TestClipsShowTheirWaveforms(t *testing.T) {
+	_, c, _ := window(t, Options{}, video, voice)
+	c.Select("")
+	v := painter(c)
+	render := func() *image.RGBA { return gui.RenderDraw(1000, int(editor.Height(4)), 1, v.paintTimeline) }
+	g := c.Geometry()
+	// bar is how light the clip of a lane is where the bar of a waveform
+	// stands at a time, dy above the foot of the clip.
+	bar := func(img *image.RGBA, at timeline.Us, lane int, dy float32) float64 {
+		x := editor.HeaderW + int((g.X(at)-editor.HeaderW)/barStep)*barStep
+		return light(img.RGBAAt(x, int(editor.LaneY(lane)+editor.LaneH-editor.ClipInset-dy)))
+	}
+	plainVideo, plainAudio := light(color.RGBA{R: colVideo.R, G: colVideo.G, B: colVideo.B}), light(color.RGBA{R: colAudio.R, G: colAudio.G, B: colAudio.B})
+	img := render()
+	if got := bar(img, sec, laneVideo, 4); got != plainVideo {
+		t.Fatalf("a video whose sound is not read yet shows a waveform: %v", got)
+	}
+	// The video is loud for its first three seconds and silent after; the
+	// voice is loud all along.
+	if !c.SetWaveform(asset(t, c, video.Name), loud(3, 6), 50) || !c.SetWaveform(asset(t, c, voice.Name), loud(8, 8), 50) {
+		t.Fatal("the waveforms were not taken")
+	}
+	img = render()
+	if loudAt, quietAt := bar(img, sec, laneVideo, 6), bar(img, 5*sec, laneVideo, 6); loudAt < plainVideo+40 || quietAt > plainVideo {
+		t.Errorf("the foot of the video is %v where it is loud and %v where it is silent, on %v", loudAt, quietAt, plainVideo)
+	}
+	// above its foot the video keeps its colour: the picture is what it is
+	if got := bar(img, sec, laneVideo, stripH+6); got != plainVideo {
+		t.Errorf("the waveform of a video is drawn above its foot: %v", got)
+	}
+	// a sound shows its waveform in all of the clip under its name
+	if mid, top := bar(img, sec, laneAudio, 12), bar(img, sec, laneAudio, editor.LaneH-2*editor.ClipInset-nameBand-1); mid < plainAudio+40 || top < plainAudio+40 {
+		t.Errorf("the voice is %v in its middle and %v under its name, on %v", mid, top, plainAudio)
+	}
+
+	// Cut from the front, a clip shows what it still plays: the video from
+	// its fourth second on is silent.
+	c.Seek(4 * sec)
+	c.SplitAtPlayhead()
+	second := clips(c, "video-1")[1]
+	if second.In != 4*sec {
+		t.Fatalf("the second part plays from %s", second.In)
+	}
+	c.Select("")
+	img = render()
+	if first, rest := bar(img, sec, laneVideo, 6), bar(img, 5*sec, laneVideo, 6); first < plainVideo+40 || rest > plainVideo {
+		t.Errorf("after the cut the foot of the video is %v in its first part and %v in its second", first, rest)
+	}
+	c.Undo()
+
+	// A muted clip, and the clips of a muted track, show their waveforms
+	// faintly: they are there, and not heard.
+	heard := bar(render(), sec, laneAudio, 12)
+	c.SetMute("audio-1", true)
+	if faint := bar(render(), sec, laneAudio, 12); faint >= heard || faint <= plainAudio {
+		t.Errorf("the waveform of a muted track is %v, of one that sounds %v, on %v", faint, heard, plainAudio)
+	}
+}
+
+// The fades of a clip are drawn over it: a curve, with what the fade has
+// not shown yet darkened, and a handle where each fade ends on the clip
+// that is selected or under the pointer.
+func TestClipsShowTheirFades(t *testing.T) {
+	_, c, _ := window(t, Options{}, video)
+	id := clips(c, "video-1")[0].ID
+	v := painter(c)
+	render := func() *image.RGBA { return gui.RenderDraw(1000, int(editor.Height(4)), 1, v.paintTimeline) }
+	g := c.Geometry()
+	top, foot := int(editor.LaneY(laneVideo))+editor.ClipInset, int(editor.LaneY(laneVideo)+editor.LaneH)-editor.ClipInset
+	plain := light(color.RGBA{R: colVideo.R, G: colVideo.G, B: colVideo.B})
+	c.Select("")
+	img := render()
+	if a, b := light(img.RGBAAt(int(g.X(0))+20, top+8)), light(img.RGBAAt(int(g.X(6*sec))-20, top+8)); a != plain || b != plain {
+		t.Fatalf("a clip with no fades is %v and %v at its ends, on %v", a, b, plain)
+	}
+	c.Select(id)
+	c.SetFades(2*sec, sec)
+	c.EndEdit()
+	c.Select("")
+	img = render()
+	// what the fade in has not shown yet, and what the fade out has taken
+	// away, are darker; the middle of the clip is as it was
+	if got := light(img.RGBAAt(int(g.X(0))+20, top+8)); got > plain-20 {
+		t.Errorf("the start of a clip that fades in is %v, on %v", got, plain)
+	}
+	if got := light(img.RGBAAt(int(g.X(6*sec))-12, top+8)); got > plain-20 {
+		t.Errorf("the end of a clip that fades out is %v, on %v", got, plain)
+	}
+	if got := light(img.RGBAAt(int(g.X(3500*timeline.Millisecond)), foot-6)); got != plain {
+		t.Errorf("the middle of a clip with fades is %v, on %v", got, plain)
+	}
+	// under the curve the clip shows: at the foot of the fade's end
+	if got := light(img.RGBAAt(int(g.X(2*sec))-8, foot-4)); got != plain {
+		t.Errorf("under the curve of its fade the clip is %v, on %v", got, plain)
+	}
+	// the curve itself is a light line, which crosses the middle of the
+	// clip's height in the middle of the fade
+	crossed := false
+	for x := int(g.X(sec)) - 4; x <= int(g.X(sec))+4; x++ {
+		crossed = crossed || light(img.RGBAAt(x, (top+foot)/2)) > plain+60
+	}
+	if !crossed {
+		t.Error("no curve crosses the middle of the fade in")
+	}
+
+	// The handles: none on a clip that is neither selected nor under the
+	// pointer, one at the end of each fade on one that is, and none while
+	// the blade is in hand.
+	in, out, ok := g.FadeHandles(clips(c, "video-1")[0])
+	if !ok || in != g.X(2*sec) || out != g.X(5*sec) {
+		t.Fatalf("the handles of the fades are at %v and %v", in, out)
+	}
+	knob := func(img *image.RGBA, x float32) bool {
+		return same(img.RGBAAt(int(x), top+editor.FadeTop), colOnClip)
+	}
+	if knob(img, in) || knob(img, out) {
+		t.Error("a clip that is not selected shows the handles of its fades")
+	}
+	c.Select(id)
+	if img = render(); !knob(img, in) || !knob(img, out) {
+		t.Error("the selected clip does not show the handles of its fades")
+	}
+	c.Select("")
+	v.hot = hover{clip: id}
+	if img = render(); !knob(img, in) || !knob(img, out) {
+		t.Error("the clip under the pointer does not show the handles of its fades")
+	}
+	c.SetTool(editor.ToolBlade)
+	if img = render(); knob(img, in) || knob(img, out) {
+		t.Error("the handles of the fades show with the blade in hand")
+	}
+	// The blade's line: where it would cut the clip under the pointer.
+	v.hot = hover{clip: id, cut: 3500 * timeline.Millisecond, ok: true}
+	img = render()
+	if got := img.RGBAAt(int(g.X(3500*timeline.Millisecond)), (top+foot)/2); !same(got, s.Hex(palette.PlayheadLight)) {
+		t.Errorf("no line where the blade would cut: %v", got)
+	}
+}
+
+// A file dragged from the list shows where it would land: an outline as
+// long as its clip, in the accent where the lane takes it.
+func TestDraggedFileShowsWhereItLands(t *testing.T) {
+	_, c, _ := window(t, Options{}, video, voice)
+	v := painter(c)
+	g := c.Geometry()
+	accent, danger := gui.LightTheme().Resolve(s.Palette.Accent), gui.LightTheme().Resolve(s.Palette.Danger)
+	edge := func(lane int) color.RGBA {
+		v.ghost = ghost{on: true, asset: asset(t, c, voice.Name), x: g.X(10 * sec), y: editor.LaneY(lane) + 10}
+		img := gui.RenderDraw(1000, int(editor.Height(4)), 1, v.paintTimeline)
+		return img.RGBAAt(int(g.X(12*sec)), int(editor.LaneY(lane))+editor.ClipInset)
+	}
+	if got := edge(laneMusic); !same(got, accent) {
+		t.Errorf("the outline of a sound over the music lane is %v, want %v", got, accent)
+	}
+	if got := edge(laneVideo); !same(got, danger) {
+		t.Errorf("the outline of a sound over the video lane is %v, want %v", got, danger)
+	}
+	v.ghost = ghost{}
+	img := gui.RenderDraw(1000, int(editor.Height(4)), 1, v.paintTimeline)
+	if got := img.RGBAAt(int(g.X(12*sec)), int(editor.LaneY(laneMusic))+editor.ClipInset); same(got, accent) {
+		t.Error("the outline outlived the drag")
+	}
+}
+
+// The names of long clips end in "…" inside their clip, and a clip that
+// starts out of sight still shows its name in what shows of it.
+func TestClipNamesStayInsideTheirClips(t *testing.T) {
+	long := editor.Media{Key: "k9", Name: "a-very-long-file-name-from-a-camera-2026-12-31.mp4", Kind: timeline.AssetVideo, Duration: 2 * sec, Width: 1280, Height: 720}
+	_, c, _ := window(t, Options{}, long)
+	v := painter(c)
+	c.Escape() // no clip selected: no handle over the end of the clip
+	img := gui.RenderDraw(1000, int(editor.Height(4)), 1, v.paintTimeline)
+	width := c.Geometry().Width(2 * sec) // 120
+	found := false
+	for key, l := range v.labels {
+		if !strings.HasSuffix(key, "|"+long.Name) || strings.HasSuffix(key, "|0|false|"+long.Name) {
+			continue // another text, or the whole name, which is shaped to be measured
+		}
+		found = true
+		if !l.Truncated || l.Width > width-2*clipPad {
+			t.Fatalf("the name is %v wide in a clip of %v, cut %v", l.Width, width, l.Truncated)
+		}
+	}
+	if !found {
+		t.Fatalf("the clip has no name cut to fit it: %d labels", len(v.labels))
+	}
+	// and what is drawn of it ends before the clip does: the last of the
+	// block is all in the clip's colour
+	lane := int(editor.LaneY(laneVideo))
+	for x := editor.HeaderW + int(width) - clipPad + 2; x < editor.HeaderW+int(width)-3; x++ {
+		for y := lane + editor.ClipInset + 3; y < lane+editor.LaneH-editor.ClipInset-3; y++ {
+			if got := img.RGBAAt(x, y); !same(got, colVideo) {
+				t.Fatalf("the name runs to the end of its clip: %v at %d, %d", got, x, y)
+			}
+		}
+	}
+	// scrolled so that the clip starts out of sight, its colour and its
+	// name are still drawn from the left edge of the lanes
+	c.ScrollBy(60)
+	img = gui.RenderDraw(1000, int(editor.Height(4)), 1, v.paintTimeline)
+	if got := img.RGBAAt(editor.HeaderW+2, lane+editor.LaneH-8); !same(got, colVideo) {
+		t.Fatalf("the clip is not drawn at the left edge of the lanes: %v", got)
+	}
+	if got := img.RGBAAt(editor.HeaderW-4, lane+editor.LaneH-8); same(got, colVideo) {
+		t.Fatal("the clip is drawn over the header column")
+	}
+}
+
+// The editor says everything in the language chosen, at once, and keeps
+// the film it is working on.
+func TestLanguageChangesWhatIsWritten(t *testing.T) {
+	tt, c, _ := window(t, Options{Chrome: true}, video, voice, song)
+	c.Seek(2 * sec)
+	c.Select(clips(c, "video-1")[0].ID)
+	tt.Frame()
+	// english is every sentence the window shows that the catalog has in
+	// other words for another language.
+	english := func(l i18n.Lang) (out []string) {
+		for _, text := range tt.Texts() {
+			if i18n.App.Has(text) && i18n.App.T(l, text) != text {
+				out = append(out, text)
+			}
+		}
+		return out
+	}
+	for _, l := range i18n.Langs()[1:] {
+		if len(english(l)) < 20 {
+			t.Fatalf("in English the window shows only %q of what %s says otherwise", english(l), l)
+		}
+	}
+	for _, tc := range []struct {
+		lang i18n.Lang
+		want []string
+	}{
+		{i18n.ES, []string{"MEDIOS", "Abrir medios…", "Selección", "Cuchilla", "Imán", "Eliminar", "Supr", "PISTAS", "+ Vídeo", "MEZCLADOR DE AUDIO", "Música", "VÍDEO", "MÚSICA", "Añadir texto", "ES"}},
+		{i18n.FR, []string{"MÉDIAS", "Ouvrir des médias…", "Sélection", "Lame", "Aimant", "Supprimer", "Suppr", "PISTES", "+ Vidéo", "MIXEUR AUDIO", "Musique", "VIDÉO", "MUSIQUE", "FR"}},
+		{i18n.DE, []string{"MEDIEN", "Medien öffnen…", "Auswahl", "Klinge", "Einrasten", "Löschen", "Entf", "SPUREN", "AUDIOMIXER", "Musik", "MUSIK", "DE"}},
+		{i18n.PT, []string{"MÍDIA", "Abrir mídia…", "Seleção", "Lâmina", "Encaixe", "Excluir", "FAIXAS", "+ Vídeo", "+ Áudio", "MIXER DE ÁUDIO", "Música", "VÍDEO", "ÁUDIO", "PT"}},
+		{i18n.IT, []string{"MEDIA", "Apri media…", "Selezione", "Lama", "Aggancio", "Elimina", "Canc", "TRACCE", "MIXER AUDIO", "Musica", "MUSICA", "IT"}},
 	} {
-		ratio := (white + 0.05) / (luminance(trackColor(kind)) + 0.05)
-		if ratio < 4.5 || math.Abs(ratio-want) > 0.01 {
-			t.Errorf("%s: white text has a contrast of %.2f:1, want %.2f", kind, ratio, want)
+		c.SetLanguage(tc.lang, false)
+		tt.Frame()
+		for _, want := range tc.want {
+			if !tt.HasExactText(want) {
+				t.Errorf("%s: missing %q; have %v", tc.lang, want, tt.Texts())
+			}
+		}
+		if left := english(tc.lang); len(left) > 0 {
+			t.Errorf("%s: still in English: %q", tc.lang, left)
+		}
+		// what is told of the window is in the language too
+		named(t, tt, i18n.App.T(tc.lang, "Timeline"))
+		named(t, tt, i18n.App.T(tc.lang, "Preview"))
+		// and the film is as it was: its clips, the playhead, the selection, its history
+		if st := c.State(); st.Clips != 3 || st.Playhead != 2*sec || st.Selected == "" || !st.CanUndo || st.Language != string(tc.lang) {
+			t.Fatalf("%s: the editor is %+v", tc.lang, st)
 		}
 	}
-	if trackColor("other") != colVideo {
-		t.Fatal("unknown kind")
+	// The menu of the bar lists each language by its own name, and
+	// choosing one says so in it.
+	if err := tt.Click("IT"); err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, l := range i18n.Langs() {
+		names = append(names, l.Name())
+	}
+	if !slices.Equal(tt.Menu(), names) {
+		t.Fatalf("the languages on offer are %q", tt.Menu())
+	}
+	if err := tt.ChooseMenuItem("Español"); err != nil || c.Language() != i18n.ES || c.Status() != "Idioma: Español." || !tt.HasText("Idioma: Español.") {
+		t.Fatalf("choosing Español: %v, %s, %q", err, c.Language(), c.Status())
+	}
+	// A menu of the timeline is in the language as well, the name of the
+	// key that deletes with it: the rail says it once, the menu once more.
+	if got := count(tt, "Supr"); got != 1 {
+		t.Fatalf("the key that deletes is named %d times with no menu open", got)
+	}
+	tt.RightClickAt(timelineAt(t, tt, c, 3*sec, laneVideo))
+	if got := offered(tt); len(got) == 0 || got[0] != "Dividir aquí" || !slices.Contains(got, "Separar audio") || !slices.Contains(got, "Eliminar") {
+		t.Fatalf("the menu of a clip in Spanish is %q", got)
+	}
+	if got := count(tt, "Supr"); got != 2 || tt.HasExactText("Delete") || tt.HasExactText("Del") {
+		t.Fatalf("the menu names the key that deletes %d times in Spanish: %v", got-1, tt.Texts())
+	}
+	tt.Key(0, gui.KeyEscape)
+	if got := tt.Untracked(); len(got) != 0 {
+		t.Errorf("signals read where nothing follows them: %v", got)
+	}
+}
+
+// TestNamesHaveTheirRoom: what names a row of the inspector, a track or a
+// choice is written whole in every language, in the room the view keeps
+// for it. A translation that outgrows that room fails here.
+func TestNamesHaveTheirRoom(t *testing.T) {
+	c := editor.NewController(&host{}, &clock{}, timeline.New("Untitled"))
+	t.Cleanup(c.Pause)
+	// As many tracks of each kind as a project takes: the longest names.
+	for _, kind := range timeline.TrackKinds() {
+		for range timeline.MaxLanes {
+			c.AddTrack(kind)
+		}
+	}
+	if got := len(c.Project().Tracks); got != 4*timeline.MaxLanes {
+		t.Fatalf("the project has %d tracks", got)
+	}
+	v := painter(c)
+	for _, l := range i18n.Langs() {
+		c.SetLanguage(l, false)
+		clear(v.labels)
+		say := func(key string) string { return i18n.App.T(l, key) }
+		// The names of the inspector's rows have a column as wide as the
+		// longest of them.
+		column := v.nameColumn()
+		for _, key := range []string{"Track", "Start", "Mute", "In", "Out", "Size", "Position", "Color", "Backdrop"} {
+			if w := width(say(key), 12, s.Regular); w > column || column < nameMin || column > nameMax {
+				t.Errorf("%s: %q is %v wide in a column of %v", l, say(key), w, column)
+			}
+		}
+		// The names of the tracks fit the header of their lane, beside the
+		// mark that mutes it where there is one, and the mixer.
+		for _, tr := range c.Project().Tracks {
+			name := c.TrackLabel(c.Project(), tr.ID)
+			w, room := width(name, trackNameSize, s.Semibold), float32(editor.HeaderW-26)
+			if tr.Kind != timeline.TrackText {
+				room -= editor.MuteW
+				if w > mixerNameMax {
+					t.Errorf("%s: the track %q is %v wide, and the mixer has %v for it", l, name, w, float32(mixerNameMax))
+				}
+			}
+			if w > room {
+				t.Errorf("%s: the track %q is %v wide, and its header has %v for it", l, name, w, room)
+			}
+		}
+		// The choices fit their panel in each shape of the window: the
+		// kinds of media in one row, the places and the sizes of a text
+		// and those of the film beside their name or under it.
+		for _, sh := range []struct{ media, side float32 }{{mediaW, sideW}, {mediaNarrow, sideNarrow}, {sideNarrow, sideNarrow}} {
+			var kinds, places []string
+			for _, k := range editor.MediaFilters() {
+				kinds = append(kinds, say(k))
+			}
+			for _, k := range editor.TextPositions() {
+				places = append(places, say(k))
+			}
+			if _, all := v.needs(11, kinds); all > sh.media-panelEdge {
+				t.Errorf("%s: the kinds of media need %v of the %v a panel %v wide has", l, all, sh.media-panelEdge, sh.media)
+			}
+			for _, labels := range [][]string{places, editor.TextSizes(), {"1080p", "720p", "9:16", "1:1"}} {
+				if _, all := v.needs(12, labels); all > sh.side-panelEdge {
+					t.Errorf("%s: %q need %v of the %v a panel %v wide has", l, labels, all, sh.side-panelEdge, sh.side)
+				}
+			}
+		}
+	}
+}
+
+// The view tells the editor where it drew what a test, or the page, may
+// want to point at.
+func TestPlacesAreTold(t *testing.T) {
+	tt, c, _ := window(t, Options{}, video)
+	tt.Frame()
+	places := c.State().Places
+	for name, label := range map[string]string{
+		"timeline": "Timeline", "select": "Select", "blade": "Blade", "snap": "Snap", "delete": "Delete",
+		"add-video": "Add video track", "add-audio": "Add audio track", "search": "Search media",
+		"add:" + asset(t, c, video.Name) + ":video": "Add holiday.mp4 to the timeline: + Video",
+	} {
+		got, ok := places[name]
+		want := named(t, tt, label).UnclippedBounds
+		if !ok || got != (editor.Rect{X: want.X, Y: want.Y, W: want.W, H: want.H}) {
+			t.Errorf("%s is told at %+v; %s is at %+v", name, got, label, want)
+		}
+	}
+	for _, name := range []string{"filter-all", "filter-video", "filter-image", "filter-audio", "card:" + asset(t, c, video.Name)} {
+		if r, ok := places[name]; !ok || r.W <= 0 || r.H <= 0 {
+			t.Errorf("%s is told at %+v", name, r)
+		}
+	}
+	// the pills stand in the order they are offered in
+	if places["filter-all"].X >= places["filter-video"].X || places["filter-video"].X >= places["filter-image"].X || places["filter-image"].X >= places["filter-audio"].X {
+		t.Errorf("the kinds of media stand at %+v", places)
+	}
+	// a click where a place is told does what is there
+	blade := places["blade"]
+	tt.ClickAt(gui.Point{X: blade.X + blade.W/2, Y: blade.Y + blade.H/2})
+	if c.Tool() != editor.ToolBlade {
+		t.Fatal("a click at the place told for the blade did not take it")
+	}
+}
+
+func TestThemesAreThePalette(t *testing.T) {
+	light, dark := themes()
+	for name, tc := range map[string]struct {
+		theme *gui.Theme
+		want  palette.Colors
+		dark  bool
+	}{"light": {light, palette.Light, false}, "dark": {dark, palette.Dark, true}} {
+		th, w := tc.theme, tc.want
+		for token, pair := range map[string][2]s.Color{
+			"background": {th.Background, s.Hex(w.Background)}, "surface": {th.Surface, s.Hex(w.Surface)},
+			"hover": {th.SurfaceHover, s.Hex(w.SurfaceHover)}, "pressed": {th.SurfacePressed, s.Hex(w.SurfacePressed)},
+			"border": {th.Border, s.Hex(w.Border)}, "strong border": {th.BorderStrong, s.Hex(w.BorderStrong)},
+			"text": {th.Text, s.Hex(w.Text)}, "muted text": {th.TextMuted, s.Hex(w.TextMuted)},
+			"accent": {th.Accent, s.Hex(w.Accent)}, "accent hover": {th.AccentHover, s.Hex(w.AccentHover)},
+			"accent pressed": {th.AccentPressed, s.Hex(w.AccentPressed)}, "accent text": {th.AccentText, s.Hex(w.AccentText)},
+			"danger": {th.Danger, s.Hex(w.Danger)}, "warning": {th.Warning, s.Hex(w.Warning)}, "success": {th.Success, s.Hex(w.Success)},
+			"focus": {th.Focus, s.Hex(w.Focus)},
+		} {
+			if pair[0] != pair[1] {
+				t.Errorf("%s theme: %s is %v, the palette has %v", name, token, pair[0], pair[1])
+			}
+		}
+		if th.Dark != tc.dark || th.Radius != palette.Radius || th.FontSize != palette.FontSize {
+			t.Errorf("%s theme: dark %v, radius %v, font size %v", name, th.Dark, th.Radius, th.FontSize)
+		}
+	}
+	// the window wears them: its background is the page's in either look
+	tt, _, _ := window(t, Options{})
+	for isDark, want := range map[bool]string{false: palette.Light.Background, true: palette.Dark.Background} {
+		tt.SetDark(isDark)
+		if got := tt.Image().RGBAAt(2, 2); !same(got, s.Hex(want)) {
+			t.Errorf("dark %v: the window's background is %v, want %s", isDark, got, want)
+		}
+	}
+	for kind, want := range map[timeline.TrackKind]string{
+		timeline.TrackVideo: palette.ClipVideo, timeline.TrackAudio: palette.ClipAudio,
+		timeline.TrackMusic: palette.ClipMusic, timeline.TrackText: palette.ClipText, "other": palette.ClipVideo,
+	} {
+		ratio, err := palette.Contrast(palette.OnClip, want)
+		if trackColor(kind) != s.Hex(want) || err != nil || ratio < 4.5 {
+			t.Errorf("%s clips are %v: what is written on them has a contrast of %.2f:1", kind, trackColor(kind), ratio)
+		}
+	}
+	// A file has the colour of the clips it makes where it goes by itself.
+	for a, want := range map[timeline.Asset]s.Color{
+		{Kind: timeline.AssetVideo}: colVideo, {Kind: timeline.AssetImage}: colVideo,
+		{Kind: timeline.AssetAudio}: colAudio, {Kind: timeline.AssetAudio, Music: true}: colMusic,
+	} {
+		if got := assetColor(a); got != want {
+			t.Errorf("the colour of %+v is %v", a, got)
+		}
+	}
+}
+
+// The stage writes its hint on the film's frame while there is no film,
+// and leaves the frame to the picture once there is one.
+func TestStageHintIsDrawnOnAnEmptyFrame(t *testing.T) {
+	if runtime.GOOS == "js" {
+		t.Skip("the tests of a js build run outside a browser, where MyGo lays text out and draws none of it")
+	}
+	tt, c, h := window(t, Options{})
+	lit := func() (n int) {
+		img := tt.Image()
+		x0, y0 := int(h.rect[0])+2, int(h.rect[1])+2
+		for y := y0; y < int(h.rect[1]+h.rect[3])-2; y++ {
+			for x := x0; x < int(h.rect[0]+h.rect[2])-2; x++ {
+				if px := img.RGBAAt(x, y); px.R > 96 && px.G > 96 && px.B > 96 {
+					n++
+				}
+			}
+		}
+		return n
+	}
+	if n := lit(); n < 200 {
+		t.Fatalf("an empty frame has %d lit pixels: no hint is written on it", n)
+	}
+	c.ImportAssets([]editor.Media{video})
+	tt.Frame()
+	if n := lit(); n != 0 {
+		t.Fatalf("a frame with a film has %d lit pixels under the picture", n)
 	}
 }
 
@@ -508,30 +2318,50 @@ func TestHelpers(t *testing.T) {
 	if fitRect(gui.Rect{W: 5, H: 5}, 0, 0).W != 5 || fitRect(gui.Rect{}, 16, 9).W != 0 {
 		t.Fatal("degenerate fit")
 	}
-	for kind, want := range map[timeline.TrackKind]string{timeline.TrackVideo: "Video", timeline.TrackAudio: "Audio", timeline.TrackMusic: "Music", timeline.TrackText: "Text", "x": "x"} {
-		if got := trackTitle(timeline.Track{Kind: kind}); got != want {
-			t.Errorf("%s: %q", kind, got)
-		}
+	if got := inset(gui.Rect{X: 10, Y: 20, W: 100, H: 50}, 14); got != (gui.Rect{X: 24, Y: 34, W: 72, H: 22}) {
+		t.Fatalf("inset: %+v", got)
 	}
-	if trackTitle(timeline.Track{Kind: timeline.TrackAudio, Name: "Voice"}) != "Voice" {
-		t.Fatal("a named track")
+	if got := inset(gui.Rect{W: 10, H: 4}, 14); got.W != 6 || got.H != 0 || got.X != 2 {
+		t.Fatalf("inset of a box with no room: %+v", got)
 	}
 	if micros(seconds(1234567)) != 1234567 || micros(0.5) != sec/2 || seconds(sec/4) != 0.25 {
 		t.Fatal("seconds")
 	}
+	if caps("Audio mixer") != "AUDIO MIXER" || caps("Vídeo") != "VÍDEO" {
+		t.Fatal("caps")
+	}
 	p, _, _ := timeline.New("n").AddText("text-1", 0, sec, timeline.Overlay{Text: "words"})
-	if clipName(p, p.Tracks[3].Clips[0]) != "words" || clipName(p, timeline.Clip{ID: "c9", AssetID: "gone"}) != "c9" {
+	v := painter(editor.NewController(&host{}, &clock{}, p))
+	text, _ := p.Track("text-1")
+	if v.clipName(p, text.Clips[0]) != "words" || v.clipName(p, timeline.Clip{ID: "c9", AssetID: "gone"}) != "c9" {
 		t.Fatal("clip names")
+	}
+	for kind, want := range map[editor.HitKind]s.CursorShape{
+		editor.HitNone: s.CursorDefault, editor.HitLane: s.CursorDefault, editor.HitHeader: s.CursorDefault,
+		editor.HitRuler: s.CursorPointer, editor.HitMute: s.CursorPointer, editor.HitClip: s.CursorGrab,
+		editor.HitHead: s.CursorResizeEW, editor.HitTail: s.CursorResizeEW, editor.HitFadeIn: s.CursorResizeEW, editor.HitFadeOut: s.CursorResizeEW,
+	} {
+		if got := cursorOver(kind); got != want {
+			t.Errorf("cursorOver(%v) = %v", kind, got)
+		}
+	}
+	// A small picture is drawn from the pixels the host sent, as they are.
+	thumb := &editor.Thumb{W: 2, H: 1, RGBA: []byte{255, 0, 0, 255, 0, 0, 255, 128}}
+	img := rgba(thumb)
+	if img.Bounds() != image.Rect(0, 0, 2, 1) || img.At(0, 0) != (color.NRGBA{R: 255, A: 255}) || img.At(1, 0) != (color.NRGBA{B: 255, A: 128}) {
+		t.Fatalf("the picture is %v: %v, %v", img.Bounds(), img.At(0, 0), img.At(1, 0))
 	}
 }
 
 func TestChangesReachOnlyTheirSignals(t *testing.T) {
 	v := &view{}
-	sigs := []**gui.Signal[int]{&v.projectRev, &v.playheadSig, &v.selectionSig, &v.statusSig, &v.viewSig, &v.transportSig, &v.mediaSig}
+	sigs := []**gui.Signal[int]{&v.projectRev, &v.playheadSig, &v.selectionSig, &v.statusSig, &v.viewSig, &v.transportSig, &v.mediaSig,
+		&v.listSig, &v.toolSig, &v.langSig}
 	for _, sp := range sigs {
 		*sp = gui.NewSignal(0)
 	}
-	bits := []editor.Change{editor.ChangedProject, editor.ChangedPlayhead, editor.ChangedSelection, editor.ChangedStatus, editor.ChangedView, editor.ChangedTransport, editor.ChangedMedia}
+	bits := []editor.Change{editor.ChangedProject, editor.ChangedPlayhead, editor.ChangedSelection, editor.ChangedStatus, editor.ChangedView,
+		editor.ChangedTransport, editor.ChangedMedia, editor.ChangedList, editor.ChangedTools, editor.ChangedLanguage}
 	for i, bit := range bits {
 		v.changed(bit)
 		for j, sp := range sigs {
@@ -548,5 +2378,65 @@ func TestChangesReachOnlyTheirSignals(t *testing.T) {
 	v.changed(0)
 	if v.playheadSig.Peek() != 2 || v.statusSig.Peek() != 2 || v.projectRev.Peek() != 1 {
 		t.Fatal("a mask of two")
+	}
+	// The line of the blade goes with the blade, and with nothing else.
+	v.hot = hover{clip: "c1", cut: sec, ok: true}
+	v.changed(editor.ChangedPlayhead | editor.ChangedProject)
+	if !v.hot.ok {
+		t.Fatal("the line of the blade went as the playhead moved")
+	}
+	v.changed(editor.ChangedTools)
+	if v.hot.ok || v.hot.clip != "c1" {
+		t.Fatalf("after the tool changed the pointer is on %+v", v.hot)
+	}
+}
+
+// MyGo says a few things itself, as the lines of the menu of a field that
+// is typed in. It says them in the editor's words and in the language its
+// host has it show, and the window follows the editor as before once that
+// language changed.
+func TestMyGoSpeaksTheEditorsLanguage(t *testing.T) {
+	tt, c, _ := window(t, Options{}, video)
+	t.Cleanup(func() { tt.SetLocale("") })
+	for _, l := range i18n.Langs() {
+		c.SetLanguage(l, false)
+		tt.SetLocale(string(l))
+		tt.Frame()
+		say := func(key string) string { return i18n.App.T(l, key) }
+		for name, words := range builtin(l) {
+			if strings.ContainsAny(words, "{}'") || words == "" {
+				t.Errorf("%s: MyGo would not say %q as it is written: %q", l, name, words)
+			}
+		}
+		if err := tt.Click(say("Search media")); err != nil {
+			t.Fatalf("%s: %v", l, err)
+		}
+		tt.Type("holiday")
+		if _, ok := tt.AccessNamed(say("Clear the search")); !ok {
+			t.Errorf("%s: no button is named %q", l, say("Clear the search"))
+		}
+		if err := tt.RightClick(say("Search media")); err != nil {
+			t.Fatalf("%s: %v", l, err)
+		}
+		want := []string{say("Cut"), say("Copy"), say("Paste"), say("Delete"), "-", say("Select all")}
+		if got := tt.Menu(); !slices.Equal(got, want) {
+			t.Errorf("%s: the menu of the search field is %q, want %q", l, got, want)
+		}
+		tt.CloseMenu()
+		tt.Key(gui.Cmd, gui.KeyA)
+		tt.Key(0, gui.KeyBackspace)
+		if c.MediaQuery() != "" || len(clips(c, "video-1")) != 1 {
+			t.Fatalf("%s: the search is %q, with %d clips", l, c.MediaQuery(), len(clips(c, "video-1")))
+		}
+		// the window made anew for the language follows the editor
+		c.SetTool(editor.ToolBlade)
+		tt.Frame()
+		if !tt.Checked(say("Blade")) || tt.Checked(say("Select")) {
+			t.Fatalf("%s: the window does not show the tool in hand", l)
+		}
+		c.SetTool(editor.ToolSelect)
+	}
+	if got := tt.Untracked(); len(got) != 0 {
+		t.Errorf("signals read where nothing follows them: %v", got)
 	}
 }

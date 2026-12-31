@@ -14,6 +14,7 @@ import (
 	"syscall/js"
 
 	"github.com/FumingPower3925/ssve.org/internal/editor"
+	"github.com/FumingPower3925/ssve.org/internal/i18n"
 	"github.com/egoist/mygo"
 )
 
@@ -37,10 +38,28 @@ func NewHost() *Host {
 }
 
 // Attach gives the host its editor and offers it to the page as
-// window.SSVEGo. The page does not call it before Ready.
+// window.SSVEGo. The page does not call it before Ready. The editor starts
+// in the language the page speaks (SSVE.lang), so that its window is never
+// seen in another one.
 func (h *Host) Attach(c *editor.Controller) {
 	h.c = c
+	if h.page.Type() == js.TypeObject {
+		if v := h.page.Get("lang"); short(v, 16) {
+			if l, ok := i18n.Parse(v.String()); ok {
+				h.speak(l, false)
+			}
+		}
+	}
 	h.register()
+}
+
+// speak has the editor speak a language, and say so when announce is set.
+// MyGo is told the same language: it writes it on the page (<html lang>),
+// which it would otherwise call English as it starts, and says what it
+// says itself in it, as the menu of a field that is typed in.
+func (h *Host) speak(l i18n.Lang, announce bool) {
+	h.c.SetLanguage(l, announce)
+	mygo.App.SetLocale(string(l))
 }
 
 // Ready tells the page that the editor is on screen and takes calls. Call
@@ -120,3 +139,11 @@ func (h *Host) Export() error {
 
 // Status implements editor.Host.
 func (h *Host) Status(msg string) { h.call("status", msg) }
+
+// Toolbar implements editor.Host: the page shows on its buttons which
+// commands would do something.
+func (h *Host) Toolbar(t editor.Toolbar) { h.call("toolbar", t.CanUndo, t.CanRedo) }
+
+// Help implements editor.Host: the page has a dialog that lists the
+// shortcuts, and answers true when it opens it.
+func (h *Host) Help() bool { return h.call("help").Truthy() }

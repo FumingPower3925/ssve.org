@@ -13,15 +13,38 @@
 //   1. a page that does not exist answers 404; the pages and the files they
 //      load carry the headers they should;
 //   2. the editor starts, and its loading notice goes away;
-//   3. a file chosen on the landing page arrives in the editor and shows in
-//      the preview;
-//   4. a film of pictures is exported, then that film and a sound file are
-//      exported together: the result plays, shows the right pictures and
-//      has a sound track that is heard;
+//   3. the look chosen on the landing page is the editor's too, and a file
+//      chosen there arrives in the editor and shows in the preview;
+//   4. the keys of the editor do what the list of shortcuts says; a film of
+//      pictures is exported, then that film and a sound file are exported
+//      together: the result plays, shows the right pictures and has a
+//      sound track that is heard;
 //   5. the project is saved and, in a new page, opened again: the preview
 //      stays, the media is found again without a second copy of any clip,
 //      and the film is exported once more;
-//   6. calls the editor cannot make sense of are refused, and it lives on.
+//   6. calls the editor cannot make sense of are refused, and it lives on;
+//   7. a project with a clip on each of the four tracks, one of them a text
+//      on a backdrop, is opened and exported as a square film in the high
+//      quality: the text and its backdrop are in the picture, the music is
+//      heard as loud as its track says, and the project is saved as it was
+//      opened;
+//   8. a project file of the first format opens, with its titles on top,
+//      and is saved in the format of today;
+//   9. a film is cut by hand, with the pointer and the keys, as its user
+//      does: the media list shows a picture and a waveform of each file,
+//      filters and searches them, and tells music from a voice; the blade
+//      cuts where it is clicked, and at the playhead when edges snap; the
+//      menus of a right click split, duplicate, mute and delete clips, set
+//      the sound of a video apart and add, mute and delete tracks; fades
+//      are drawn out by their handles; a picture on a second video track
+//      shows over the first; while the playhead is dragged along a playing
+//      film nothing sounds, the picture follows, and the sound is back when
+//      it is let go; and the film that is exported has the fades, the
+//      picture over the other and the sound of each track that is not muted;
+//  10. another language chosen in the editor is spoken at once, by the page
+//      and by the editor, with the project untouched; it is the language of
+//      the landing page too, and with no choice made the pages speak the
+//      language of the browser.
 //
 // Any error on a page fails the check: an exception, console.error, a failed
 // or refused request, a crash of the Go program.
@@ -253,6 +276,22 @@ function describe(file) {
   return { bytes: buf.length, order: top.map((b) => b.type), tracks };
 }
 
+/* ---------- writing a sound file ---------- */
+
+// wave writes a sound file that holds one steady tone: so many seconds of
+// a pitch, 16 bits to the sample, on one channel or two.
+function wave(file, { seconds, hertz, channels = 1, rate = 48000, level = 12000 }) {
+  const n = Math.round(seconds * rate), size = 2 * channels * n, wav = Buffer.alloc(44 + size);
+  wav.write('RIFF', 0); wav.writeUInt32LE(36 + size, 4); wav.write('WAVEfmt ', 8); wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(channels, 22);
+  wav.writeUInt32LE(rate, 24); wav.writeUInt32LE(2 * channels * rate, 28); wav.writeUInt16LE(2 * channels, 32); wav.writeUInt16LE(16, 34); wav.write('data', 36); wav.writeUInt32LE(size, 40);
+  for (let i = 0; i < n; i++) {
+    const v = Math.round(level * Math.sin((2 * Math.PI * hertz * i) / rate));
+    for (let c = 0; c < channels; c++) wav.writeInt16LE(v, 44 + 2 * (i * channels + c));
+  }
+  fs.writeFileSync(file, wav);
+  return file;
+}
+
 /* ---------- what runs in the page ---------- */
 
 // The page's side of the checks. These are sent as text, so they use
@@ -278,21 +317,46 @@ const inPage = {
     if (!c || getComputedStyle(c).display === 'none' || !c.width) return null;
     return Array.from(c.getContext('2d').getImageData(c.width >> 1, c.height >> 1, 1, 1).data.slice(0, 3));
   })()`,
+  // seen is what the preview shows of the film: the colors at some spots of
+  // it (each as fractions of its width and height), and how much of the
+  // preview is of about the color like.
+  seen: `((spots, like) => {
+    const c = document.getElementById('preview');
+    if (!c || getComputedStyle(c).display === 'none' || !c.width) return null;
+    const s = SSVEGo.state().value, k = Math.min(c.width / s.width, c.height / s.height), x0 = (c.width - s.width * k) / 2, y0 = (c.height - s.height * k) / 2;
+    const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+    const at = (fx, fy) => { const i = 4 * (Math.floor(y0 + fy * s.height * k) * c.width + Math.floor(x0 + fx * s.width * k)); return [d[i], d[i + 1], d[i + 2]]; };
+    let n = 0;
+    for (let i = 0; i < d.length; i += 4) if (Math.abs(d[i] - like[0]) <= 60 && Math.abs(d[i + 1] - like[1]) <= 60 && Math.abs(d[i + 2] - like[2]) <= 60) n++;
+    return { shape: c.width / c.height, spots: spots.map(([fx, fy]) => at(fx, fy)), like: n / (d.length / 4) };
+  })`,
   // watch plays a film file given to the input #smoke-film: the color in
-  // its middle at some times, and how loud its sound is in the first
-  // seconds and later.
-  watch: `(async (times) => {
+  // its middle at some times, at other spots of the picture if asked (each
+  // as fractions of its width and height) and how much of the picture is
+  // of about the color like; how loud its sound is in the first seconds
+  // and later; and, for each of the tones asked about (a pitch in hertz,
+  // and the seconds a stretch of the film starts and ends at), how loud a
+  // tone of that pitch is in that stretch, 1 being as loud as a sound gets.
+  watch: `(async (times, spots, like, tones) => {
     const file = document.getElementById('smoke-film').files[0];
     const v = document.createElement('video'); v.muted = true; v.preload = 'auto';
     v.src = URL.createObjectURL(file);
     await new Promise((res, rej) => { v.onloadeddata = res; v.onerror = () => rej(new Error('the film does not play: ' + (v.error && v.error.message))); setTimeout(() => rej(new Error('the film did not load')), 20000); });
-    const out = { seconds: v.duration, width: v.videoWidth, height: v.videoHeight, colors: [] };
-    const c = document.createElement('canvas'); c.width = 64; c.height = 36; const x = c.getContext('2d');
+    const out = { seconds: v.duration, width: v.videoWidth, height: v.videoHeight, colors: [], spots: [], like: [] };
+    const c = document.createElement('canvas'); c.width = 128; c.height = 72; const x = c.getContext('2d', { willReadFrequently: true });
+    const at = (fx, fy) => Array.from(x.getImageData(Math.min(127, Math.floor(fx * 128)), Math.min(71, Math.floor(fy * 72)), 1, 1).data.slice(0, 3));
     for (const t of times) {
       await new Promise((res, rej) => { v.onseeked = res; setTimeout(() => rej(new Error('the film did not seek to ' + t)), 20000); v.currentTime = t; });
       await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-      x.drawImage(v, 0, 0, 64, 36);
-      out.colors.push(Array.from(x.getImageData(32, 18, 1, 1).data.slice(0, 3)));
+      x.drawImage(v, 0, 0, 128, 72);
+      out.colors.push(at(0.5, 0.5));
+      out.spots.push((spots || []).map(([fx, fy]) => at(fx, fy)));
+      if (like) {
+        const d = x.getImageData(0, 0, 128, 72).data;
+        let n = 0;
+        for (let i = 0; i < d.length; i += 4) if (Math.abs(d[i] - like[0]) <= 60 && Math.abs(d[i + 1] - like[1]) <= 60 && Math.abs(d[i + 2] - like[2]) <= 60) n++;
+        out.like.push(n / (128 * 72));
+      }
     }
     try {
       const ctx = new OfflineAudioContext(2, 1, 48000);
@@ -300,6 +364,14 @@ const inPage = {
       const data = sound.getChannelData(0), rate = sound.sampleRate;
       const rms = (a, b) => { let s = 0, n = 0; for (let i = Math.floor(a * rate); i < Math.min(data.length, Math.floor(b * rate)); i++) { s += data[i] * data[i]; n++; } return n ? Math.sqrt(s / n) : 0; };
       out.sound = { seconds: sound.duration, early: rms(0.5, 2.5), late: rms(5, 8) };
+      // A pitch is picked out of a stretch by Goertzel's sum, which the other pitches leave alone.
+      const tone = (hz, a, b) => {
+        const from = Math.floor(a * rate), to = Math.min(data.length, Math.floor(b * rate)), k = 2 * Math.cos((2 * Math.PI * hz) / rate);
+        let s1 = 0, s2 = 0;
+        for (let i = from; i < to; i++) { const s0 = data[i] + k * s1 - s2; s2 = s1; s1 = s0; }
+        return to > from ? (2 * Math.sqrt(Math.max(0, s1 * s1 + s2 * s2 - k * s1 * s2))) / (to - from) : 0;
+      };
+      if (tones) out.sound.tones = tones.map(([hz, a, b]) => tone(hz, a, b));
     } catch (e) { out.sound = { error: String(e && e.message || e) }; }
     URL.revokeObjectURL(v.src);
     return out;
@@ -309,34 +381,232 @@ const state = () => ev(inPage.state);
 const click = (selector) => ev(`document.querySelector(${JSON.stringify(selector)}).click()`, true);
 const near = (c, want) => Array.isArray(c) && c.every((v, i) => Math.abs(v - want[i]) <= 60);
 
-// editor opens the editor in a new page and waits until it runs.
-async function editor(base) {
+// press presses a key as a keyboard does, in what has the focus. A key
+// that writes a character says which; the others are named. With mods it is
+// held with Ctrl (2), Shift (8) or both.
+const keys = {
+  Escape: [27, 'Escape'], Home: [36, 'Home'], End: [35, 'End'], ArrowLeft: [37, 'ArrowLeft'], ArrowRight: [39, 'ArrowRight'], ArrowUp: [38, 'ArrowUp'], ArrowDown: [40, 'ArrowDown'],
+  Delete: [46, 'Delete'], Backspace: [8, 'Backspace'], Enter: [13, 'Enter'], ' ': [32, 'Space'], '?': [191, 'Slash'],
+};
+async function press(name, mods = 0) {
+  const [vk, code] = keys[name] || [name.toUpperCase().charCodeAt(0), 'Key' + name.toUpperCase()];
+  const key = mods & 8 && !keys[name] ? name.toUpperCase() : name;
+  const text = key.length === 1 && !(mods & 2) ? key : undefined;
+  await send('Input.dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', key, code, modifiers: mods, windowsVirtualKeyCode: vk, text });
+  await send('Input.dispatchKeyEvent', { type: 'keyUp', key, code, modifiers: mods, windowsVirtualKeyCode: vk });
+}
+const CTRL = 2, SHIFT = 8;
+// toEditor gives the keyboard to the editor, as a click in it does.
+const toEditor = () => ev(`document.querySelector('#mygo textarea').focus()`);
+const inEditor = `document.activeElement === document.querySelector('#mygo textarea')`;
+// key presses a key and waits for what it should do: want is asked of the
+// editor's account of itself, s.
+async function key(name, mods, want, what) {
+  await press(name, mods);
+  await until(`(() => { const s = ${inPage.state}; return ${want}; })()`, 10000, what);
+}
+
+/* ---------- the pointer, and where the editor drew what it is pointed at ---------- */
+
+// mouse does what a mouse does at a place of the page: it moves there
+// (with its button held, while something is dragged), or its button goes
+// down or up there.
+function mouse(type, x, y, { button = 'left', held = false } = {}) {
+  const down = button === 'right' ? 2 : 1;
+  return send('Input.dispatchMouseEvent', { type, x, y, button, buttons: type === 'mousePressed' || (type === 'mouseMoved' && held) ? down : 0, clickCount: 1, pointerType: 'mouse' });
+}
+async function clickAt({ x, y }) {
+  await mouse('mouseMoved', x, y);
+  await mouse('mousePressed', x, y);
+  await mouse('mouseReleased', x, y);
+}
+// dragTo presses at one place and lets go at another, by way of the places between.
+async function dragTo(from, to, steps = 12) {
+  await mouse('mouseMoved', from.x, from.y);
+  await mouse('mousePressed', from.x, from.y);
+  for (let i = 1; i <= steps; i++) {
+    await mouse('mouseMoved', from.x + ((to.x - from.x) * i) / steps, from.y + ((to.y - from.y) * i) / steps, { held: true });
+    await sleep(16);
+  }
+  await mouse('mouseReleased', to.x, to.y);
+}
+
+// The measures of the timeline, as internal/editor/geometry.go has them:
+// the column of the lanes' headers, the ruler above the lanes, a lane and
+// the gap under it, the mark at the end of a header that mutes its track,
+// and where the handle of a fade of no length is: so far inside the end of
+// its clip, so far below the top of its lane.
+const HEADER = 124, RULER = 28, LANE = 44, LANE_GAP = 4, MUTE = 26, FADE_INSET = 15, FADE_TOP = 10;
+const SECOND = 1000000; // the editor counts time in microseconds
+
+// drawn is the editor's account of itself, with where the timeline is on
+// the page: the editor says where it drew it in its window, which starts
+// where its canvas does.
+// The editor tells its places with each frame it draws, so after a change
+// that moves them (a track more, a media list filtered) the frame that
+// shows it is waited for: the timeline is then as tall as its lanes.
+async function drawn() {
+  const tall = (s) => RULER + s.tracks.length * (LANE + LANE_GAP) + 4;
+  await until(`(() => { const s = ${inPage.state}, tl = s.places.timeline; return !!tl && tl.h === ${RULER} + s.tracks.length * ${LANE + LANE_GAP} + 4; })()`, 10000, 'the editor to draw its timeline as tall as its lanes');
+  const [s, at] = await Promise.all([state(), ev(`(() => { const r = document.getElementById('mygo').getBoundingClientRect(); return { x: r.x, y: r.y }; })()`)]);
+  const tl = s.places.timeline;
+  if (!tl || tl.h !== tall(s)) throw new Error('the editor does not say where its timeline is: ' + JSON.stringify(s.places));
+  return { s, at, left: at.x + tl.x, top: at.y + tl.y };
+}
+// named is the middle of a part of the editor that has a name: a button of
+// the rail above the timeline, or a part of the media list. A part that was
+// just made, as the cards of a list that changed, is waited for.
+async function named(name) {
+  await until(`${JSON.stringify(name)} in ${inPage.state}.places`, 10000, 'the editor to draw what it names ' + name);
+  const { s, at } = await drawn(), r = s.places[name];
+  if (!r) throw new Error('the editor drew nothing named ' + name + ': ' + Object.keys(s.places).sort().join(' '));
+  return { x: at.x + r.x + r.w / 2, y: at.y + r.y + r.h / 2 };
+}
+const laneOf = (s, track) => {
+  const i = s.tracks.findIndex((t) => t.id === track);
+  if (i < 0) throw new Error('no track ' + track + ' among ' + s.tracks.map((t) => t.id).join(' '));
+  return i;
+};
+const clipsOn = (s, track) => s.tracks[laneOf(s, track)].clips;
+const laid = (s) => s.tracks.map((t) => t.label + (t.muted ? ' (muted)' : '') + ': ' + t.clips.map((c) => c.start + '+' + c.duration + (c.muted ? ' muted' : '') + (c.fadeIn ? ' in ' + c.fadeIn : '') + (c.fadeOut ? ' out ' + c.fadeOut : '')).join(', ')).join(' | ');
+// spot is the place of a time on the lane of a track, so far below the top
+// of the lane (its middle, if not said); onRuler that of a time on the
+// ruler; onHeader the name of a track in the header of its lane, and
+// onMute the mark beside it that mutes the track.
+async function spot(track, us, dy = LANE / 2) {
+  const { s, left, top } = await drawn();
+  return { x: left + HEADER + ((us - s.scroll) / SECOND) * s.zoom, y: top + RULER + laneOf(s, track) * (LANE + LANE_GAP) + dy };
+}
+async function onRuler(us) {
+  const { s, left, top } = await drawn();
+  return { x: Math.round(left + HEADER + ((us - s.scroll) / SECOND) * s.zoom), y: top + RULER / 2 };
+}
+async function onHeader(track, mark = false) {
+  const { s, left, top } = await drawn();
+  return { x: left + (mark ? HEADER - MUTE / 2 : 36), y: top + RULER + laneOf(s, track) * (LANE + LANE_GAP) + LANE / 2 };
+}
+// timeAt is the time the editor reads at a place of the timeline (as
+// Geometry.T does: the zoom is a float32, and the time a whole number of
+// microseconds), and span the length of time so many pixels cover.
+async function timeAt(x) {
+  const { s, left } = await drawn();
+  return s.scroll + Math.round(((x - left - HEADER) * SECOND) / Math.fround(s.zoom));
+}
+const span = (s, px) => Math.round((px * SECOND) / Math.fround(s.zoom));
+// seekTo puts the playhead at about a time with a click on the ruler, and
+// returns the time it is then at.
+async function seekTo(us, what) {
+  const p = await onRuler(us), t = await timeAt(p.x);
+  await clickAt(p);
+  await until(`${inPage.state}.playhead === ${t}`, 10000, what + ': a click on the ruler to move the playhead to ' + t);
+  return t;
+}
+// openMenu opens the menu of what is at a place of the timeline, with a
+// right click. menu opens it and chooses a line of it with the keyboard:
+// so many lines down from its top or, with up, so many up from its bottom.
+// The lines that cannot be chosen, and the rules between the lines, are
+// stepped over. The editor draws the menu itself, so it is given a moment
+// to open, and each key a moment to be taken.
+async function openMenu(p) {
+  await mouse('mouseMoved', p.x, p.y);
+  await mouse('mousePressed', p.x, p.y, { button: 'right' });
+  await mouse('mouseReleased', p.x, p.y, { button: 'right' });
+  await sleep(350);
+}
+async function menu(p, down, up = 0) {
+  await openMenu(p);
+  for (let i = 0; i < down; i++) { await press('ArrowDown'); await sleep(70); }
+  for (let i = 0; i < up; i++) { await press('ArrowUp'); await sleep(70); }
+  await press('Enter');
+}
+// did waits for what the last thing done should have done: want is asked of
+// the editor's account of itself, s.
+const did = (want, what, ms = 10000) => until(`(() => { const s = ${inPage.state}; return ${want}; })()`, ms, what);
+// ease is the curve of a fade (internal/timeline: Ease).
+const ease = (x) => { x = Math.max(0, Math.min(1, x)); return x * x * (3 - 2 * x); };
+// about says whether a color is within reach of another.
+const about = (c, want, reach = 45) => Array.isArray(c) && c.every((v, i) => Math.abs(v - want[i]) <= reach);
+
+// barAgrees says whether the buttons of the bar that can have nothing to
+// do, Undo and Redo, are off exactly when the editor says their commands
+// would do nothing.
+const barAgrees = `(() => {
+  const s = ${inPage.state}, off = (cmd) => document.querySelector('#bar button[data-cmd="' + cmd + '"]').getAttribute('aria-disabled') === 'true';
+  return off('undo') === !s.canUndo && off('redo') === !s.canRedo;
+})()`;
+const READY = 'Ready. Press ? for the keyboard shortcuts.';
+
+// editor opens the editor in a new page and waits until it runs and says,
+// in the language it starts in, that it is ready.
+async function editor(base, ready = READY) {
   await navigate(base + '/editor/');
   await until(`!!window.SSVEGo && getComputedStyle(document.getElementById('loading')).display === 'none'`, 120000, 'the editor to start');
   check(await ev(`document.getElementById('fatal').hidden && document.querySelectorAll('#mygo canvas').length === 1 && !!document.querySelector('#mygo textarea')`), 'the editor started without its canvas, or with its crash notice');
+  // A new editor says that it is ready, and has nothing to undo, redo, split
+  // or delete. To split and to delete are tools of the timeline, in the
+  // editor's own rail: the bar has no button for either.
+  await until(`${inPage.status} === ${JSON.stringify(ready)}`, 10000, 'the editor to say that it is ready');
+  check(await ev(`${barAgrees} && ['undo', 'redo'].every((cmd) => document.querySelector('#bar button[data-cmd="' + cmd + '"]').getAttribute('aria-disabled') === 'true') &&
+    (() => { const s = ${inPage.state}; return !s.canSplit && !s.canDelete && s.tool === 'select' && s.snap; })()`), 'a new editor offers to undo, redo, split or delete, or starts without the selection tool and snapping');
+  check(await ev(`!document.querySelector('#bar [data-cmd="split"], #bar [data-cmd="delete"]')`), 'the bar has a button to split or to delete: these are tools of the timeline');
   if (!(await ev(`document.getElementById('smoke-film')`))) {
     await ev(`document.body.appendChild(Object.assign(document.createElement('input'), { type: 'file', id: 'smoke-film', hidden: true })) && true`);
   }
 }
 
-// exportFilm asks for the film as a user does, checks that the editor is
-// locked while it is made, and returns the file the page saved.
-async function exportFilm(seen, what) {
+// asked is true once the export has asked what film to make and found what
+// would encode it.
+const asked = `(document.getElementById('export-dialog').open && !document.getElementById('export-options').hidden && document.getElementById('export-run').hidden && /H\\.264/.test(document.getElementById('export-plan').textContent))`;
+// choices is what the export's dialog shows chosen, beside what the editor
+// says of the film.
+const choices = `(() => {
+  const s = ${inPage.state}, f = document.querySelector('input[name="export-format"]:checked'), q = document.querySelector('input[name="export-quality"]:checked');
+  return { exporting: s.exporting, size: s.width + 'x' + s.height, format: f ? f.value : '', quality: q ? q.value : '',
+    summary: document.getElementById('export-summary').textContent, plan: document.getElementById('export-plan').textContent, ready: !document.getElementById('export-start').disabled };
+})()`;
+
+// askExport asks for the film as a user does, and waits for the dialog.
+async function askExport(what) {
   await click('button[data-cmd="export"]');
-  await until(`document.getElementById('export-dialog').open`, 20000, what + ': the export to start');
+  await until(asked, 20000, what + ': the export to ask what film to make');
+}
+const exportClosed = `!document.getElementById('export-dialog').open && !SSVEGo.state().value.exporting`;
+
+// exportFilm asks for the film: in the dialog it chooses the format and
+// the quality given, if any, and starts. It checks that the editor is
+// locked while the film is made, and returns the file the page saved.
+async function exportFilm(seen, what, { format, quality } = {}) {
+  await askExport(what);
+  if (format) await click(`input[name="export-format"][value="${format}"]`);
+  if (quality) await click(`input[name="export-quality"][value="${quality}"]`);
+  const chosen = await ev(choices);
+  check(!chosen.exporting && chosen.ready && chosen.format === chosen.size && (!format || chosen.format === format) && chosen.quality === (quality || 'standard') &&
+    chosen.summary.startsWith(chosen.size.replace('x', ' × ') + ' · 30 fps · ') && /about [0-9.]+ (kB|MB|GB)$/.test(chosen.summary),
+  what + ': the dialog offers ' + JSON.stringify(chosen));
+  await click('#export-start');
+  await until(`SSVEGo.state().value.exporting && !document.getElementById('export-run').hidden`, 20000, what + ': the export to start');
   const during = await ev(`(() => {
     const before = SSVEGo.state().value;
-    SSVEGo.command('text'); SSVEGo.command('delete'); SSVEGo.command('undo');
+    SSVEGo.command('text'); SSVEGo.command('delete'); SSVEGo.command('undo'); SSVEGo.setFormat(1920, 1080);
     const after = SSVEGo.state().value;
-    return { exporting: before.exporting, kept: before.clips === after.clips, said: after.status,
-      locked: Array.from(document.querySelectorAll('#bar button[data-cmd]')).every((b) => b.disabled),
-      progress: !!document.querySelector('#export-dialog progress'), cancel: document.getElementById('export-cancel').textContent };
+    // A browser tells of the closing of a dialog a frame after it. Such a
+    // late word of an earlier closing, come while the dialog is open again
+    // for this film, is not to cancel it.
+    document.getElementById('export-dialog').dispatchEvent(new Event('close'));
+    return { exporting: before.exporting, kept: before.clips === after.clips && before.width === after.width && before.height === after.height, said: after.status,
+      locked: Array.from(document.querySelectorAll('#bar button[data-cmd]')).every((b) => b.disabled), options: document.getElementById('export-options').hidden,
+      progress: !!document.querySelector('#export-run progress'), cancel: document.getElementById('export-cancel').textContent, step: document.getElementById('export-step').textContent };
   })()`);
-  check(during.exporting && during.kept && during.locked && during.progress && during.cancel === 'Cancel' && /export is running/.test(during.said),
+  check(during.exporting && during.kept && during.locked && during.options && during.progress && during.cancel === 'Cancel' && /export is running/.test(during.said),
     what + ': the editor is not locked while the film is made: ' + JSON.stringify(during));
+  check(during.step !== 'Cancelling…', what + ': the late word of an earlier closing of the dialog cancels the export');
+  // While the frames are made the dialog says how far it is, for how long, and with what.
+  await until(`Number(document.getElementById('export-progress').value) > 0 || !document.getElementById('export-dialog').open`, 120000, what + ': the export to get somewhere');
+  const told = await ev(`({ open: document.getElementById('export-dialog').open, percent: document.getElementById('export-percent').textContent, elapsed: document.getElementById('export-elapsed').textContent, codec: document.getElementById('export-codec').textContent })`);
+  check(!told.open || (/^\d+%$/.test(told.percent) && /^\d+:\d\d$/.test(told.elapsed) && /^H\.264( \+ (AAC|Opus))? · \d+ × \d+ · 30 fps$/.test(told.codec)), what + ': the dialog says of the export: ' + JSON.stringify(told));
   const file = await download(seen, 'ssve-export.mp4', 300000);
-  await until(`!document.getElementById('export-dialog').open && !SSVEGo.state().value.exporting`, 10000, what + ': the export to end');
-  check(await ev(`Array.from(document.querySelectorAll('#bar button[data-cmd]')).every((b) => !b.disabled)`), what + ': the bar stays locked after the export');
+  await until(exportClosed, 10000, what + ': the export to end');
+  check(await ev(`Array.from(document.querySelectorAll('#bar button[data-cmd]')).every((b) => !b.disabled) && ${inEditor}`), what + ': after the export the bar stays locked, or the keyboard is not in the editor');
   return file;
 }
 
@@ -354,8 +624,9 @@ async function run() {
       check(/default-src 'self'/.test(r.csp) && /script-src 'self' 'wasm-unsafe-eval'/.test(r.csp) && /require-trusted-types-for 'script'/.test(r.csp) && /frame-ancestors 'none'/.test(r.csp), name + ': Content-Security-Policy: ' + r.csp);
     }
     check(index.status === 200 && index.cache === 'no-cache' && ed.status === 200 && ed.cache === 'no-cache', 'the pages are not served with Cache-Control: no-cache');
-    const loaded = [...(index.body + ed.body).matchAll(/(?:src|data-wasm)="(\/[^"]+)"/g)].map((m) => m[1]);
-    check(new Set(loaded).size === 4 && loaded.every((u) => /\.[0-9a-f]{8}\.(js|wasm)$/.test(u)), 'the pages load files not named by their hash: ' + loaded.join(' '));
+    const loaded = [...(index.body + ed.body + nope.body).matchAll(/(?:src|data-wasm)="(\/[^"]+)"/g)].map((m) => m[1]);
+    // The look, the language, the landing page's script, the program, what runs it and the bridge.
+    check(new Set(loaded).size === 6 && loaded.every((u) => /\.[0-9a-f]{8}\.(js|wasm)$/.test(u)), 'the pages load files not named by their hash: ' + loaded.join(' '));
     for (const u of new Set(loaded)) {
       const r = await fetch(base + u, { method: 'HEAD' });
       check(r.status === 200 && r.headers.get('cache-control') === 'public, max-age=31536000, immutable', u + ': Cache-Control: ' + r.headers.get('cache-control'));
@@ -369,7 +640,7 @@ async function run() {
   downloads = path.join(profile, 'saved');
   fs.mkdirSync(downloads);
   const args = ['--no-sandbox', '--disable-gpu-sandbox', '--use-angle=swiftshader', '--use-gl=angle', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist',
-    '--no-first-run', '--no-default-browser-check', '--mute-audio', '--autoplay-policy=no-user-gesture-required', '--window-size=1280,800',
+    '--no-first-run', '--no-default-browser-check', '--mute-audio', '--autoplay-policy=no-user-gesture-required', '--window-size=1280,800', '--lang=en-US',
     '--remote-debugging-port=0', '--user-data-dir=' + profile, 'about:blank'];
   if (!/headless[-_]shell/.test(path.basename(chrome))) args.unshift('--headless=new');
   // In a group of its own, so that all of it can be ended at the end.
@@ -404,6 +675,12 @@ async function run() {
   await until(`document.getElementById('engine').dataset.state === 'ready'`, 120000, 'the landing page to fetch the editor ahead');
   results.landing = await ev(`({ title: document.title, engine: document.getElementById('engine').textContent, canonical: document.querySelector('link[rel=canonical]').href })`);
   check(results.landing.title === 'SSVE – Super Simple Video Editor' && results.landing.canonical === 'https://ssve.org/', 'the landing page: ' + JSON.stringify(results.landing));
+  // The look: as the system has it, then light, then dark. The choice is kept.
+  const look = `({ name: document.getElementById('theme-name').textContent, page: document.documentElement.dataset.theme || '', editor: document.documentElement.dataset.mygoTheme || '', kept: localStorage.getItem('ssve-theme') })`;
+  const looks = [await ev(look)];
+  for (let i = 0; i < 2; i++) { await click('#btn-theme'); looks.push(await ev(look)); }
+  results.look = { landing: looks.map((l) => l.name + ':' + l.page + ':' + l.kept).join(' ') };
+  check(results.look.landing === 'Auto::null Light:light:light Dark:dark:dark' && looks[2].editor === 'dark', 'the look on the landing page: ' + JSON.stringify(looks));
   await ev(`(async () => { ${inPage.choose}('files', [await ${inPage.png}('card.png', 'rgb(40, 140, 220)')]); })()`);
   await until(`location.pathname === '/editor/' && !!window.SSVEGo && getComputedStyle(document.getElementById('loading')).display === 'none'`, 120000, 'the editor to open with the file chosen on the landing page');
 
@@ -411,6 +688,11 @@ async function run() {
   results.started = await ev(`({ loading: getComputedStyle(document.getElementById('loading')).display, fatal: document.getElementById('fatal').hidden, canvases: document.querySelectorAll('#mygo canvas').length,
     live: document.getElementById('status').getAttribute('aria-live'), api: Object.keys(SSVEGo).sort().join(' ') })`);
   check(results.started.loading === 'none' && results.started.fatal && results.started.canvases === 1 && results.started.live === 'polite', 'the editor did not start cleanly: ' + JSON.stringify(results.started));
+  // The look chosen on the landing page is the editor's, page and canvas; back to the system's, nothing is kept.
+  results.look.editor = await ev(look);
+  check(results.look.editor.name === 'Dark' && results.look.editor.page === 'dark' && results.look.editor.editor === 'dark', 'the look in the editor: ' + JSON.stringify(results.look.editor));
+  await click('#btn-theme');
+  check(await ev(`(() => { const l = ${look}; return l.name === 'Auto' && !l.page && !l.editor && l.kept === null; })()`), 'the look, given back to the system: ' + JSON.stringify(await ev(look)));
   await until(`${inPage.state}.assets === 1`, 30000, 'the file from the landing page to arrive in the editor');
   await until(`(() => { const p = ${inPage.pixel}; return !!p && p[2] > 150 && p[0] < 110; })()`, 30000, 'the file from the landing page to show in the preview');
   results.handoff = { state: await state(), pixel: await ev(inPage.pixel) };
@@ -425,6 +707,8 @@ async function run() {
   await until(`${inPage.state}.clips === 2`, 10000, 'Add text to add a clip');
   await click('button[data-cmd="undo"]');
   await until(`${inPage.state}.clips === 1 && ${inPage.state}.canRedo`, 10000, 'Undo to take the text away');
+  // The bar shows which of its commands have something to do: Redo has, now.
+  check(await ev(barAgrees) && await ev(`!document.querySelector('#bar button[data-cmd="redo"]').hasAttribute('aria-disabled')`), 'the bar does not say what can be undone and redone');
   // Leaving now would lose work: the page says so to the browser.
   check(await ev(`(() => { const e = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(e); return e.defaultPrevented && ${inPage.state}.dirty; })()`), 'leaving a changed project is not warned about');
 
@@ -440,6 +724,7 @@ async function run() {
       'exportCompose()': () => SSVEGo.exportCompose(), 'exportCompose(x)': () => SSVEGo.exportCompose('x', 0), 'exportCompose(export-1)': () => SSVEGo.exportCompose('export-1', 0),
       'muxBegin(1,2,3,x)': () => SSVEGo.muxBegin(1, 2, 3, 'x'), 'muxBegin(export-1)': () => SSVEGo.muxBegin('export-1', new Uint8Array(8), null, null),
       'muxVideo()': () => SSVEGo.muxVideo(), 'muxVideo(x,[])': () => SSVEGo.muxVideo('export-1', [1, 1]), 'muxAudio({},1)': () => SSVEGo.muxAudio({}, 1), 'muxFinish()': () => SSVEGo.muxFinish(), 'muxFinish(x)': () => SSVEGo.muxFinish('x'),
+      'setFormat()': () => SSVEGo.setFormat(), 'setFormat(x,y)': () => SSVEGo.setFormat('1280', '720'), 'setFormat(1.5,2)': () => SSVEGo.setFormat(1.5, 2), 'setFormat(0,720)': () => SSVEGo.setFormat(0, 720), 'setFormat(1280,1e9)': () => SSVEGo.setFormat(1280, 1e9),
     };
     const accepted = [];
     for (const [name, call] of Object.entries(calls)) {
@@ -447,10 +732,13 @@ async function run() {
       if (!r || typeof r.error !== 'string' || !r.error || 'value' in r) accepted.push(name + ' -> ' + JSON.stringify(r));
     }
     const aborted = SSVEGo.muxAbort('export-999'); // ending an export that is not running is not an error
+    SSVEGo.setFormat(123, 45); // a size that is not on offer is refused in words, and the film keeps its own
     const s = SSVEGo.state();
-    return { calls: Object.keys(calls).length, accepted, aborted: 'error' in aborted ? aborted.error : 'ok', alive: !!s.value && s.value.assets === 1 && s.value.clips === 1 };
+    return { calls: Object.keys(calls).length, accepted, aborted: 'error' in aborted ? aborted.error : 'ok', alive: !!s.value && s.value.assets === 1 && s.value.clips === 1,
+      size: s.value.width + 'x' + s.value.height, said: s.value.status };
   })()`);
   check(results.malformed.accepted.length === 0 && results.malformed.aborted === 'ok' && results.malformed.alive, 'malformed calls: ' + JSON.stringify(results.malformed));
+  check(results.malformed.size === '1280x720' && /123 × 45 is not a video size on offer/.test(results.malformed.said), 'a video size that is not on offer: ' + JSON.stringify(results.malformed));
 
   // Files dropped on the page, or pasted, are taken by the page and reach the editor once.
   await ev(`(async () => {
@@ -467,12 +755,64 @@ async function run() {
   await ev(`(async () => { ${inPage.choose}('file-input', [await ${inPage.png}('red.png', '#e00000'), await ${inPage.png}('green.png', '#00c000'), await ${inPage.png}('blue.png', '#0000e0')]); })()`);
   await until(`${inPage.state}.clips === 3`, 30000, 'three pictures to be added');
   check((await state()).duration === 15000000, 'three pictures do not make a film of 15 s: ' + JSON.stringify(await state()));
-  // An export that is cancelled saves nothing and gives the editor back.
-  await click('button[data-cmd="export"]');
-  await until(`document.getElementById('export-dialog').open`, 20000, 'the export to start');
-  await click('#export-cancel');
-  await until(`${inPage.status} === 'Export cancelled.' && !document.getElementById('export-dialog').open && !${inPage.state}.exporting`, 20000, 'the export to be cancelled');
-  check(downloaded.size === 0 && (await state()).clips === 3, 'a cancelled export saved a file, or changed the project');
+
+  // The keys of the editor, pressed as on a keyboard, with the keyboard in it.
+  await toEditor();
+  await key('End', 0, 's.playhead === 15000000', 'End to go to the end of the film');
+  await key('Home', 0, 's.playhead === 0', 'Home to go to its start');
+  await key('ArrowRight', 0, 's.playhead === 33333', 'Right to step a frame');
+  await key('ArrowRight', SHIFT, 's.playhead === 1033333', 'Shift+Right to step a second');
+  await key('ArrowLeft', SHIFT, 's.playhead === 33333', 'Shift+Left to step a second back');
+  await key('ArrowLeft', 0, 's.playhead === 0', 'Left to step a frame back');
+  await key('ArrowRight', SHIFT, 's.playhead === 1000000', 'Shift+Right to step a second');
+  await key('s', 0, `s.clips === 4 && s.canUndo && s.selected !== ''`, 'S to split the clip under the playhead');
+  check(await ev(barAgrees), 'after a split the bar does not say what can be done');
+  await key('Escape', 0, `s.selected === '' && !s.canDelete`, 'Escape to deselect');
+  await key('z', CTRL, 's.clips === 3 && s.canRedo', 'Ctrl+Z to undo the split');
+  await key('z', CTRL | SHIFT, 's.clips === 4 && !s.canRedo', 'Ctrl+Shift+Z to redo it');
+  await key('z', CTRL, 's.clips === 3', 'Ctrl+Z to undo it again');
+  await key('y', CTRL, 's.clips === 4', 'Ctrl+Y to redo it');
+  await key('z', CTRL, 's.clips === 3 && s.canRedo', 'Ctrl+Z to undo it once more');
+  await key(' ', 0, 's.playing', 'Space to play');
+  await key(' ', 0, '!s.playing', 'Space to pause');
+  check(await ev(barAgrees), 'after the keys the bar does not say what can be done');
+  // ? shows the shortcuts, Escape closes them, and the keyboard is where it was: in the editor, or on the bar.
+  const shown = `document.getElementById('shortcuts').open`;
+  await press('?', SHIFT);
+  await until(shown, 10000, '? in the editor to show the shortcuts');
+  results.keys = await ev(`({ groups: document.querySelectorAll('#shortcuts h3').length, lines: document.querySelectorAll('#shortcuts tr').length })`);
+  check(results.keys.groups >= 3 && results.keys.lines >= 15, 'the list of shortcuts: ' + JSON.stringify(results.keys));
+  await press('Escape');
+  await until(`!${shown} && ${inEditor}`, 10000, 'Escape to close the shortcuts and give the keyboard back to the editor');
+  await ev(`document.getElementById('btn-shortcuts').focus()`);
+  await press('?', SHIFT);
+  await until(shown, 10000, '? on the bar to show the shortcuts');
+  await press('Escape');
+  await until(`!${shown} && document.activeElement === document.getElementById('btn-shortcuts')`, 10000, 'Escape to close the shortcuts and leave the keyboard on the bar');
+  await toEditor();
+
+  // The export asks first what film to make. Closed there, by its button or with Escape, it makes none.
+  const savedBefore = downloaded.size;
+  await askExport('closed');
+  await click('#export-close');
+  await until(exportClosed, 10000, 'Close to close the export');
+  await askExport('escaped');
+  await press('Escape');
+  await until(`${exportClosed} && ${inEditor}`, 10000, 'Escape to close the export');
+  // Started and then cancelled, by its button or with Escape, it saves nothing and gives the editor back.
+  for (const how of ['#export-cancel', 'Escape']) {
+    await askExport('cancelled');
+    await click('#export-start');
+    await until(`SSVEGo.state().value.exporting && !document.getElementById('export-run').hidden`, 20000, 'the export to start');
+    if (how === 'Escape') await press('Escape'); else await click(how);
+    await until(`${exportClosed} && !document.querySelector('#bar button[data-cmd]:disabled')`, 20000, 'the export to be cancelled with ' + how);
+    check(await ev(inPage.status) === 'Export cancelled.', 'an export cancelled with ' + how + ' says: ' + await ev(inPage.status));
+    await click('button[data-cmd="text"]'); // the status of the next one is told apart from this one's
+    await until(`${inPage.state}.clips === 4`, 10000, 'Add text to add a clip');
+    await click('button[data-cmd="undo"]');
+    await until(`${inPage.state}.clips === 3`, 10000, 'Undo to take the text away');
+  }
+  check(downloaded.size === savedBefore && (await state()).clips === 3, 'a closed or cancelled export saved a file, or changed the project');
   const pictures = await exportFilm(seen, 'pictures');
   results.pictures = { status: await ev(inPage.status), film: describe(pictures) };
   {
@@ -483,15 +823,8 @@ async function run() {
   }
 
   /* 4b. That film and a sound file, exported together. */
-  const tone = path.join(profile, 'tone.wav');
-  {
-    // Three seconds of a 440 Hz tone: 16-bit, one channel, 48 kHz.
-    const rate = 48000, n = 3 * rate, wav = Buffer.alloc(44 + 2 * n);
-    wav.write('RIFF', 0); wav.writeUInt32LE(36 + 2 * n, 4); wav.write('WAVEfmt ', 8); wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
-    wav.writeUInt32LE(rate, 24); wav.writeUInt32LE(2 * rate, 28); wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34); wav.write('data', 36); wav.writeUInt32LE(2 * n, 40);
-    for (let i = 0; i < n; i++) wav.writeInt16LE(Math.round(12000 * Math.sin((2 * Math.PI * 440 * i) / rate)), 44 + 2 * i);
-    fs.writeFileSync(tone, wav);
-  }
+  // Three seconds of a 440 Hz tone: 16-bit, one channel, 48 kHz.
+  const tone = wave(path.join(profile, 'tone.wav'), { seconds: 3, hertz: 440 });
   const film = path.join(profile, 'film.mp4');
   fs.copyFileSync(pictures, film);
   await editor(base);
@@ -527,7 +860,7 @@ async function run() {
   const saved = await download(seen, 'project.ssve.json', 20000);
   const project = JSON.parse(fs.readFileSync(saved, 'utf8'));
   results.saved = { version: project.version, assets: project.assets.map((a) => [a.name, a.kind, a.hash.slice(0, 11)]), clips: project.tracks.map((t) => t.kind + ':' + t.clips.length).join(' ') };
-  check(project.version === 1 && project.assets.length === 2 && project.assets.every((a) => /^s1:[0-9a-f]{64}$/.test(a.hash) && a.size > 0) && !JSON.stringify(project).includes('blob:'), 'the saved project: ' + JSON.stringify(results.saved));
+  check(project.version === 2 && project.assets.length === 2 && project.assets.every((a) => /^s1:[0-9a-f]{64}$/.test(a.hash) && a.size > 0) && !JSON.stringify(project).includes('blob:'), 'the saved project: ' + JSON.stringify(results.saved));
   check(await ev(`(() => { const e = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(e); return !e.defaultPrevented && !${inPage.state}.dirty; })()`), 'leaving a saved project is warned about');
   const projectFile = path.join(profile, 'project.ssve.json');
   fs.copyFileSync(saved, projectFile);
@@ -561,7 +894,576 @@ async function run() {
   await until(`${inPage.state}.clips === 3 && ${inPage.state}.dirty`, 10000, 'Add text to add a clip');
   await setFiles('#project-input', [legacy]);
   await until(`/older version of SSVE/.test(${inPage.status})`, 10000, 'the old project to be refused');
-  check((await state()).clips === 3 && dialogs.length === 1 && /^confirm: Open "old\.ssve"\?/.test(dialogs[0]), 'opening over unsaved changes: ' + JSON.stringify(dialogs) + ' ' + JSON.stringify(await state()));
+  check((await state()).clips === 3 && dialogs.length === 1 && /^confirm: Open “old\.ssve”\?/.test(dialogs[0]), 'opening over unsaved changes: ' + JSON.stringify(dialogs) + ' ' + JSON.stringify(await state()));
+
+  /* 7. A clip on each of the four tracks, one of them a text on a backdrop, as a square film. */
+  {
+    // The saved project, changed by hand as its format allows: six seconds
+    // of the film, the tone as voice at its start and again as music, at
+    // half the volume, three seconds in; and from the first second to the
+    // fourth a large amber word on a backdrop, in the middle of the picture.
+    const styled = structuredClone(project), track = (kind) => styled.tracks.find((t) => t.kind === kind);
+    const amber = [251, 191, 36], overlay = { text: 'SSVE', fadeIn: 0, fadeOut: 0, x: 0.5, y: 0.5, size: 0.2, color: '#fbbf24', backdrop: true };
+    track('video').clips[0].duration = 6000000;
+    track('music').clips.push({ id: 'smoke-music', assetId: track('audio').clips[0].assetId, start: 3000000, in: 0, duration: 3000000 });
+    track('music').volume = 0.5;
+    track('text').clips.push({ id: 'smoke-title', start: 1000000, in: 0, duration: 3000000, overlay });
+    const styledFile = path.join(profile, 'styled.ssve.json');
+    fs.writeFileSync(styledFile, JSON.stringify(styled));
+
+    await editor(base);
+    await setFiles('#project-input', [styledFile]);
+    await until(`${inPage.state}.clips === 4`, 20000, 'the project of four tracks to open');
+    await setFiles('#file-input', [film, tone]);
+    await until(`${inPage.state}.missing.length === 0`, 60000, 'the media of the project of four tracks to be found again');
+    check((await state()).duration === 6000000 && (await state()).width === 1280, 'the project of four tracks: ' + JSON.stringify(await state()));
+    // In the preview, two seconds in: the word, on its backdrop, over the red picture.
+    const spots = [[0.5, 0.05], [0.5, 0.26], [0.5, 0.36]];
+    const seenNow = `${inPage.seen}(${JSON.stringify(spots)}, ${JSON.stringify(amber)})`;
+    await toEditor();
+    await key('ArrowRight', SHIFT, 's.playhead === 1000000', 'Shift+Right to step a second');
+    await key('ArrowRight', SHIFT, 's.playhead === 2000000', 'Shift+Right to step a second');
+    await until(`(() => { const p = ${seenNow}; return !!p && p.like > 0.004 && p.spots[1][0] > 150 && p.spots[2][0] < 110; })()`, 30000, 'the text on its backdrop to show in the preview');
+    results.styled = { preview: await ev(seenNow) };
+    check(Math.abs(results.styled.preview.shape - 16 / 9) < 0.02 && near(results.styled.preview.spots[0], [224, 0, 0]) && results.styled.preview.spots[2].reduce((a, b) => a + b) < 150,
+      'four tracks: the preview shows ' + JSON.stringify(results.styled.preview));
+
+    // The export offers the formats: one chosen is the film's at once, in
+    // the preview behind the dialog too. A larger picture, and a higher
+    // quality, make a larger file, and the dialog says so.
+    await askExport('four tracks');
+    const wide = await ev(choices);
+    await click('input[name="export-format"][value="1080x1920"]');
+    await until(`(() => { const p = ${seenNow}; return !!p && Math.abs(p.shape - 9 / 16) < 0.02; })()`, 20000, 'the preview to be as tall as a vertical film');
+    const vertical = await ev(choices);
+    await click('input[name="export-quality"][value="high"]');
+    const high = await ev(choices);
+    const megabytes = (c) => Number(/about ([0-9.]+) MB$/.exec(c.summary)?.[1]);
+    results.styled.sizes = { wide: megabytes(wide), vertical: megabytes(vertical), high: megabytes(high) };
+    check(vertical.size === '1080x1920' && vertical.format === '1080x1920' && vertical.summary.startsWith('1080 × 1920 · 30 fps · 0:06 · about ') && high.quality === 'high' &&
+      results.styled.sizes.wide < results.styled.sizes.vertical && results.styled.sizes.vertical < results.styled.sizes.high, 'four tracks: the vertical format: ' + JSON.stringify([wide, vertical, high]));
+    await click('#export-close');
+    await until(exportClosed, 10000, 'Close to close the export');
+    check(/^The video is now Vertical 9:16, 1080 × 1920\.$/.test(await ev(inPage.status)), 'four tracks: after the vertical format the status says: ' + await ev(inPage.status));
+
+    const square = await exportFilm(seen, 'four tracks', { format: '1080x1080', quality: 'high' });
+    results.styled.status = await ev(inPage.status);
+    results.styled.film = describe(square);
+    await setFiles('#smoke-film', [square]);
+    const w = results.styled.played = await ev(`${inPage.watch}([2.5, 5.5], ${JSON.stringify(spots)}, ${JSON.stringify(amber)})`);
+    {
+      const f = results.styled.film, v = f.tracks.vide, a = f.tracks.soun, dark = (c) => c[0] + c[1] + c[2] < 150;
+      check(/^Exported ssve-export\.mp4 \(/.test(results.styled.status), 'four tracks: the status says: ' + results.styled.status);
+      check(!!v && v.codec === 'avc1' && v.samples === 180 && Math.abs(v.seconds - 6) < 0.05, 'four tracks: the video track is ' + JSON.stringify(v));
+      check(!!a && a.samples > 100 && Math.abs(a.seconds - 6) < 0.2, 'four tracks: the sound track is ' + JSON.stringify(a));
+      check(Math.abs(w.seconds - 6) < 0.2 && w.width === 1080 && w.height === 1080, 'four tracks: the film plays as ' + JSON.stringify(w));
+      // The picture, as wide as the square and in its middle; above and below it, black.
+      check(dark(w.spots[0][0]) && dark(w.spots[1][0]) && near(w.spots[0][1], [224, 0, 0]) && near(w.spots[1][1], [0, 192, 0]), 'four tracks: the picture is not in the middle of the square: ' + JSON.stringify(w.spots));
+      // The word on its backdrop while its clip lasts, and neither after it.
+      check(w.like[0] > 0.004 && dark(w.spots[0][2]) && !near(w.colors[0], [224, 0, 0]), 'four tracks: the text on its backdrop is not in the film: ' + JSON.stringify(w));
+      check(w.like[1] === 0 && near(w.spots[1][2], [0, 192, 0]) && near(w.colors[1], [0, 192, 0]), 'four tracks: the text outlasts its clip: ' + JSON.stringify(w));
+      // The voice, then the music at half its volume.
+      check(!!w.sound && !w.sound.error && w.sound.early > 0.05 && w.sound.late > 0.3 * w.sound.early && w.sound.late < 0.7 * w.sound.early, 'four tracks: the sound, heard, is ' + JSON.stringify(w.sound));
+    }
+
+    // Saved with the keyboard, in the editor and on the bar: the same file, and all of the film in it.
+    await toEditor();
+    await press('s', CTRL);
+    const kept = fs.readFileSync(await download(seen, 'project.ssve.json', 20000), 'utf8');
+    await ev(`document.getElementById('btn-shortcuts').focus()`);
+    await press('s', CTRL);
+    const fromBar = fs.readFileSync(await download(seen, 'project.ssve.json', 20000), 'utf8');
+    const back = JSON.parse(kept), text = back.tracks.find((t) => t.kind === 'text').clips[0];
+    results.styled.saved = { size: back.width + 'x' + back.height, clips: back.tracks.map((t) => t.kind + ':' + t.clips.length).join(' '), music: back.tracks.find((t) => t.kind === 'music').volume, overlay: text && text.overlay };
+    check(kept === fromBar && results.styled.saved.size === '1080x1080' && results.styled.saved.clips === 'text:1 video:1 audio:1 music:1' && results.styled.saved.music === 0.5 &&
+      JSON.stringify(results.styled.saved.overlay) === JSON.stringify(overlay), 'four tracks: the saved project: ' + JSON.stringify(results.styled.saved));
+  }
+
+  /* 8. A project of the first format: its titles go on top, and it is saved in the format of today. */
+  {
+    // The saved project as the first format wrote it: the text track below
+    // the others, and nothing of what the formats after it added.
+    const lane = (kind) => project.tracks.find((t) => t.kind === kind);
+    const title = { text: 'Opening', fadeIn: 400000, fadeOut: 400000, x: 0.5, y: 0.8, size: 0.12, color: '#ffffff' };
+    const first = {
+      version: 1, name: project.name, width: project.width, height: project.height, fpsNum: project.fpsNum, fpsDen: project.fpsDen, nextId: project.nextId,
+      assets: project.assets.map((a) => ({ id: a.id, name: a.name, kind: a.kind, duration: a.duration, ...(a.width ? { width: a.width, height: a.height } : {}), size: a.size, hash: a.hash })),
+      tracks: ['video', 'audio', 'music', 'text'].map((kind) => ({ id: lane(kind).id, name: lane(kind).name, kind, volume: 1, muted: false,
+        clips: lane(kind).clips.map((c) => ({ id: c.id, assetId: c.assetId, start: c.start, in: c.in, duration: c.duration })) })),
+    };
+    first.tracks[3].clips.push({ id: 'first-title', start: 1000000, in: 0, duration: 3000000, overlay: title });
+    const firstFile = path.join(profile, 'first.ssve.json');
+    fs.writeFileSync(firstFile, JSON.stringify(first, null, 2));
+
+    await editor(base);
+    await setFiles('#project-input', [firstFile]);
+    await did('s.clips === 3', 'the project of the first format to open', 20000);
+    await setFiles('#file-input', [film, tone]);
+    await did('s.missing.length === 0', 'the media of the project of the first format to be found again', 60000);
+    const opened = await state();
+    results.first = { tracks: opened.tracks.map((t) => t.kind + ':' + t.clips.length).join(' '), labels: opened.tracks.map((t) => t.label).join(' '), duration: opened.duration, dirty: opened.dirty };
+    check(results.first.tracks === 'text:1 video:1 audio:1 music:0' && results.first.labels === 'Text V1 A1 Music' && opened.duration === 15000000 && !opened.dirty,
+      'the project of the first format, opened: ' + JSON.stringify(results.first));
+    // Two seconds in, its title is over the red picture; five seconds in, after its clip, the green picture has none.
+    const white = `${inPage.seen}([[0.5, 0.2]], [255, 255, 255])`;
+    await toEditor();
+    await key('ArrowRight', SHIFT, 's.playhead === 1000000', 'Shift+Right to step a second');
+    await key('ArrowRight', SHIFT, 's.playhead === 2000000', 'Shift+Right to step a second');
+    await until(`(() => { const p = ${white}; return !!p && p.like > 0.001 && p.spots[0][0] > 150 && p.spots[0][1] < 90; })()`, 30000, 'the title of the project of the first format to show over its picture');
+    results.first.title = (await ev(white)).like;
+    await key('ArrowRight', SHIFT, 's.playhead === 3000000', 'Shift+Right to step a second');
+    await key('ArrowRight', SHIFT, 's.playhead === 4000000', 'Shift+Right to step a second');
+    await key('ArrowRight', SHIFT, 's.playhead === 5000000', 'Shift+Right to step a second');
+    await until(`(() => { const p = ${white}; return !!p && p.like === 0 && p.spots[0][1] > 150; })()`, 30000, 'the title of the project of the first format to be gone after its clip, over the green picture');
+    // Saved, it is a project of the format of today, with every clip it had.
+    await press('s', CTRL);
+    const today = JSON.parse(fs.readFileSync(await download(seen, 'project.ssve.json', 20000), 'utf8'));
+    const kept = today.tracks.find((t) => t.kind === 'text').clips[0];
+    results.first.saved = { version: today.version, tracks: today.tracks.map((t) => t.kind + ':' + t.clips.map((c) => c.id).join(',')).join(' '), overlay: kept && kept.overlay };
+    check(today.version === 2 && results.first.saved.tracks === 'text:first-title video:' + lane('video').clips[0].id + ' audio:' + lane('audio').clips[0].id + ' music:' &&
+      !!kept && Object.entries(title).every(([name, value]) => kept.overlay[name] === value), 'the project of the first format, saved: ' + JSON.stringify(results.first.saved));
+  }
+
+  /* 9. A film cut by hand: the media list, the tools, the menus, the tracks, the fades, the playhead dragged, and what is exported. */
+  {
+    const what = 'cutting';
+    const CUT = 'Blade: click a clip to cut it there. Press V for the selection tool.', HAND = 'Selection tool: drag a clip to move it, an end to trim it, a corner to fade it.';
+    const V1 = 'video-1', A1 = 'audio-1', MUSIC = 'music-1';
+    const RED = [224, 0, 0], YELLOW = [224, 224, 0];
+    const cursor = `getComputedStyle(document.querySelector('#mygo canvas')).cursor`;
+    // on is a track, and clip a clip, in what did asks of the editor.
+    const on = (id) => `s.tracks.find((t) => t.id === ${JSON.stringify(id)})`;
+    const clip = (id) => `s.tracks.flatMap((t) => t.clips).find((c) => c.id === ${JSON.stringify(id)})`;
+    const undo = (want, why) => key('z', CTRL, want, 'Ctrl+Z to ' + why);
+    const find = (s, id) => { for (const t of s.tracks) for (const c of t.clips) if (c.id === id) return { track: t.id, clip: c }; throw new Error('no clip ' + id + ' in ' + laid(s)); };
+    // middle is the middle of a clip, and select a click there, which selects it.
+    const middle = async (id) => { const { track, clip: c } = find(await state(), id); return spot(track, c.start + c.duration / 2); };
+    const select = async (id) => { await clickAt(await middle(id)); await did(`s.selected === ${JSON.stringify(id)} && s.canDelete`, what + ': a click on a clip to select it'); };
+    const corner = async () => { const { left, top } = await drawn(); return { x: left + 30, y: top + RULER / 2 }; }; // above the headers, where a click does nothing
+    const labels = (s) => s.tracks.map((t) => t.label).join(' ');
+
+    // The film with its sound, a voice and music. They are told apart by
+    // their pitch: the sound of the film is the tone of 440 Hz in its first
+    // three seconds, the voice one of 660 Hz and the music one of 990 Hz.
+    const clipFile = path.join(profile, 'clip.mp4');
+    fs.copyFileSync(withSound, clipFile);
+    const voiceFile = wave(path.join(profile, 'voice-over.wav'), { seconds: 6, hertz: 660, level: 6500 });
+    const musicFile = wave(path.join(profile, 'soundtrack.wav'), { seconds: 8, hertz: 990, channels: 2, level: 6500 });
+
+    await editor(base);
+    // Where the name of a sound file says nothing, music is what is in stereo and lasts.
+    await setFiles('#file-input', [wave(path.join(profile, 'room.wav'), { seconds: 31, hertz: 220, channels: 2, rate: 8000 }), wave(path.join(profile, 'take.wav'), { seconds: 32, hertz: 220, rate: 8000 })]);
+    await did('s.clips === 2', what + ': two sound files to be added', 60000);
+    let s = await state();
+    results.cut = { byEar: laid(s) };
+    check(clipsOn(s, MUSIC).length === 1 && clipsOn(s, MUSIC)[0].duration === 31 * SECOND && clipsOn(s, A1).length === 1 && clipsOn(s, A1)[0].duration === 32 * SECOND,
+      what + ': a long sound in stereo is not taken for music, or one on a single channel is: ' + results.cut.byEar);
+    await toEditor();
+    await undo('s.clips === 0 && s.assets === 0', 'take the two sound files out again');
+
+    await setFiles('#file-input', [clipFile, voiceFile, musicFile]);
+    await did('s.clips === 3', what + ': the film, the voice and the music to be added', 60000);
+    await ev(`(async () => { ${inPage.choose}('file-input', [await ${inPage.png}('photo.png', '#e0e000')]); })()`);
+    await did('s.clips === 4', what + ': the photo to be added', 30000);
+    // Each file is looked into: a small picture of the film and of the photo, a waveform of what has sound.
+    await did('s.pictures === 2 && s.waveforms === 3', what + ': a picture of the film and of the photo, and a waveform of each of the three files with sound', 60000);
+    s = await state();
+    const film0 = clipsOn(s, V1)[0], photo = clipsOn(s, V1)[1], voice = clipsOn(s, A1)[0], music = clipsOn(s, MUSIC)[0];
+    results.cut.added = laid(s);
+    // The film and the photo are on the video track, the voice on the audio track and the soundtrack on the music track.
+    check(s.tracks.map((t) => t.id + ':' + t.clips.length).join(' ') === 'text-1:0 video-1:2 audio-1:1 music-1:1' && labels(s) === 'Text V1 A1 Music' && !!film0 && !!photo && !!voice && !!music &&
+      Math.abs(film0.duration - 15 * SECOND) < 0.2 * SECOND && photo.start === film0.duration && photo.duration === 5 * SECOND && voice.duration === 6 * SECOND && music.duration === 8 * SECOND && s.listed === 4,
+    what + ': the files landed as ' + results.cut.added);
+
+    // The media list shows one kind of file at a time, and the files whose
+    // names hold what is typed. What is typed there is not a key of the
+    // editor: C does not take the blade, Backspace deletes no clip.
+    for (const [name, n] of [['filter-video', 1], ['filter-image', 1], ['filter-audio', 2]]) {
+      await clickAt(await named(name));
+      await did(`s.listed === ${n}`, what + ': ' + name + ' to list ' + n + ' file(s)');
+    }
+    await clickAt(await named('search'));
+    await sleep(200);
+    for (const letter of 'voice') await press(letter);
+    await did('s.listed === 1', what + ': the search to list the one sound file with voice in its name');
+    for (let i = 0; i < 5; i++) await press('Backspace');
+    await did('s.listed === 2', what + ': the search, emptied, to list the two sound files again');
+    s = await state();
+    check(s.tool === 'select' && s.clips === 4, what + ': what is typed in the search is taken for keys of the editor: ' + JSON.stringify({ tool: s.tool, clips: s.clips }));
+    await clickAt(await named('filter-all'));
+    await did(`s.listed === 4 && ${JSON.stringify([film0, photo, voice, music].map((c) => 'card:' + c.assetId))}.every((n) => n in s.places)`, what + ': All to list every file');
+    // The card of a sound file adds it to an audio track or to a music track, whatever it was taken for.
+    s = await state();
+    const offered = Object.keys(s.places).filter((n) => n.startsWith('add:')).sort().join(' ');
+    check(['audio', 'music'].every((k) => ('add:' + voice.assetId + ':' + k) in s.places && ('add:' + music.assetId + ':' + k) in s.places) && ('add:' + film0.assetId + ':video') in s.places && ('add:' + photo.assetId + ':video') in s.places,
+      what + ': the cards of the media list offer to add ' + offered);
+    await clickAt(await named('add:' + voice.assetId + ':music'));
+    await did(`${on(MUSIC)}.clips.length === 2`, what + ': the card of the voice to add it to the music track');
+    s = await state();
+    check(clipsOn(s, MUSIC)[1].assetId === voice.assetId && clipsOn(s, MUSIC)[1].start === music.duration && s.status === 'No room at the playhead: added at the end of Music.', what + ': the voice, added to the music track: ' + laid(s) + ' ' + s.status);
+    await undo(`${on(MUSIC)}.clips.length === 1`, 'take the voice off the music track');
+
+    // Tracks. The rail adds an audio track; the menu of its header mutes
+    // it, lets it sound again and deletes it, and adds a music track.
+    await clickAt(await named('add-audio'));
+    await did(`s.tracks.length === 5 && s.status === 'Added track A2.'`, what + ': + Audio to add an audio track');
+    s = await state();
+    const spare = s.tracks[3].id;
+    check(labels(s) === 'Text V1 A1 A2 Music' && s.tracks[3].kind === 'audio', what + ': the tracks, with one more for sound: ' + labels(s));
+    await menu(await onHeader(spare), 4);
+    await did(`${on(spare)}.muted && s.status === 'A2 is muted.'`, what + ': Mute track, in the menu of a track, to mute it');
+    await menu(await onHeader(spare), 4);
+    await did(`!${on(spare)}.muted && s.status === 'A2 sounds again.'`, what + ': Unmute track, in the menu of a track, to let it sound again');
+    await menu(await onHeader(spare), 3);
+    await did(`s.tracks.length === 6 && s.status === 'Added track Music 2.'`, what + ': Add music track, in the menu of a track, to add one');
+    s = await state();
+    check(labels(s) === 'Text V1 A1 A2 Music Music 2', what + ': the tracks, with a second one for music: ' + labels(s));
+    await menu(await onHeader(s.tracks[5].id), 0, 1);
+    await did(`s.tracks.length === 5 && s.status === 'Removed track Music 2. Undo brings it back.'`, what + ': Delete track, in the menu of a track, to delete it');
+    await menu(await onHeader(spare), 5);
+    await did(`s.tracks.length === 4 && s.status === 'Removed track A2. Undo brings it back.'`, what + ': Delete track, in the menu of a track, to delete it');
+
+    // The menu of a clip. Closed with Escape, or with a click beside it,
+    // it does nothing: the keys that would choose its first line go nowhere.
+    await key('ArrowRight', SHIFT, 's.playhead === 1000000', 'Shift+Right to step a second');
+    await key('ArrowRight', SHIFT, 's.playhead === 2000000', 'Shift+Right to step a second');
+    let p = await spot(V1, 6 * SECOND);
+    p.x = Math.round(p.x);
+    const here = await timeAt(p.x);
+    await openMenu(p);
+    await press('Escape');
+    await sleep(150);
+    await press('ArrowDown');
+    await press('Enter');
+    await sleep(300);
+    await openMenu(p);
+    await clickAt(await corner());
+    await sleep(150);
+    await press('ArrowDown');
+    await press('Enter');
+    await sleep(300);
+    s = await state();
+    check(clipsOn(s, V1).length === 2 && s.selected === film0.id && s.playhead === 2 * SECOND, what + ': a menu that was closed did something all the same: ' + laid(s));
+    // Its first line cuts the clip where it was clicked, its second at the playhead.
+    await menu(p, 1);
+    await did(`${on(V1)}.clips.length === 3`, what + ': Split here, in the menu of a clip, to cut it');
+    s = await state();
+    check(clipsOn(s, V1)[0].duration === here && clipsOn(s, V1)[1].start === here && clipsOn(s, V1)[1].in === here && s.playhead === 2 * SECOND, what + ': Split here cut at ' + clipsOn(s, V1)[1].start + ', not where it was clicked, at ' + here);
+    await undo(`${on(V1)}.clips.length === 2`, 'take the cut back');
+    await menu(p, 2);
+    await did(`${on(V1)}.clips.length === 3`, what + ': Split at playhead, in the menu of a clip, to cut it');
+    s = await state();
+    check(clipsOn(s, V1)[0].duration === 2 * SECOND && clipsOn(s, V1)[1].start === 2 * SECOND, what + ': Split at playhead cut at ' + clipsOn(s, V1)[1].start + ', not at the playhead');
+    await undo(`${on(V1)}.clips.length === 2`, 'take the cut back');
+
+    // The blade. C takes it and the pointer shows it; a click cuts the clip
+    // under it at the very time clicked, and leaves the playhead where it is.
+    await key('f', 0, 's.zoom < 60 && s.scroll === 0', 'F to show the whole film');
+    await key('c', 0, `s.tool === 'blade' && s.status === ${JSON.stringify(CUT)}`, 'C to take the blade');
+    p = await spot(V1, 9.3 * SECOND);
+    p.x = Math.round(p.x);
+    const cut = await timeAt(p.x);
+    await mouse('mouseMoved', p.x, p.y);
+    await until(`${cursor} === 'crosshair'`, 10000, what + ': the pointer over a clip to show the blade');
+    await clickAt(p);
+    await did(`${on(V1)}.clips.length === 3`, what + ': a click of the blade to cut the film');
+    s = await state();
+    results.cut.blade = { clicked: cut, cut: clipsOn(s, V1)[1].start };
+    check(clipsOn(s, V1)[0].duration === cut && clipsOn(s, V1)[1].start === cut && clipsOn(s, V1)[1].in === cut && clipsOn(s, V1)[1].duration === film0.duration - cut && s.playhead === 2 * SECOND && s.tool === 'blade',
+      what + ': the blade cut at ' + clipsOn(s, V1)[1].start + ', not where it was clicked, at ' + cut + ': ' + laid(s));
+    // With snapping on, a cut within a few pixels of the playhead is made
+    // at the playhead; with it off, where the blade is.
+    await key('ArrowRight', SHIFT, 's.playhead === 3000000', 'Shift+Right to step a second');
+    p = await spot(V1, 3 * SECOND);
+    p.x = Math.round(p.x) + 5;
+    const beside = await timeAt(p.x);
+    await clickAt(p);
+    await did(`${on(V1)}.clips.length === 4`, what + ': a click of the blade beside the playhead to cut the film');
+    s = await state();
+    check(clipsOn(s, V1)[0].duration === 3 * SECOND && beside !== 3 * SECOND, what + ': with snapping on, a cut beside the playhead was made at ' + clipsOn(s, V1)[0].duration);
+    await undo(`${on(V1)}.clips.length === 3`, 'take the cut back');
+    await clickAt(await named('snap'));
+    await did(`!s.snap && s.status === 'Snapping is off.'`, what + ': Snap, in the rail, to turn snapping off');
+    await clickAt(p);
+    await did(`${on(V1)}.clips.length === 4`, what + ': a click of the blade beside the playhead to cut the film');
+    s = await state();
+    check(clipsOn(s, V1)[0].duration === beside, what + ': with snapping off, a cut beside the playhead, at ' + beside + ', was made at ' + clipsOn(s, V1)[0].duration);
+    await undo(`${on(V1)}.clips.length === 3`, 'take the cut back');
+    await key('n', 0, `s.snap && s.status === 'Snapping is on.'`, 'N to turn snapping on');
+    await clickAt(p);
+    await did(`${on(V1)}.clips.length === 4 && ${on(V1)}.clips[0].duration === 3000000`, what + ': a click of the blade beside the playhead to cut the film at the playhead');
+    // V takes the selection tool again; so does Escape, after the blade was taken in the rail.
+    await key('v', 0, `s.tool === 'select' && s.status === ${JSON.stringify(HAND)}`, 'V to take the selection tool');
+    await clickAt(await named('blade'));
+    await did(`s.tool === 'blade'`, what + ': Blade, in the rail, to take the blade');
+    await key('Escape', 0, `s.tool === 'select'`, 'Escape to put the blade down');
+    await mouse('mouseMoved', p.x + 40, p.y);
+    await until(`${cursor} === 'grab'`, 10000, what + ': the pointer over a clip to show that it can be moved');
+
+    // The film is now in three parts, before the photo. The last part is
+    // deleted with the button of the rail, with Backspace and with Delete;
+    // the middle one in its menu, and the photo with a key.
+    s = await state();
+    const [a, mid, rest] = clipsOn(s, V1);
+    await select(rest.id);
+    await clickAt(await named('delete'));
+    await did(`${on(V1)}.clips.length === 3 && s.selected === ''`, what + ': Delete, in the rail, to delete the selected clip');
+    await undo(`${on(V1)}.clips.length === 4`, 'bring the clip back');
+    await select(rest.id);
+    await key('Backspace', 0, `${on(V1)}.clips.length === 3`, 'Backspace to delete the selected clip');
+    await undo(`${on(V1)}.clips.length === 4`, 'bring the clip back');
+    await select(rest.id);
+    await key('Delete', 0, `${on(V1)}.clips.length === 3`, 'Delete to delete the selected clip');
+    await menu(await middle(mid.id), 0, 1);
+    await did(`${on(V1)}.clips.length === 2`, what + ': Delete, in the menu of a clip, to delete it');
+    await select(photo.id);
+    await key('Delete', 0, `${on(V1)}.clips.length === 1 && s.duration === 8000000`, 'Delete to delete the selected clip');
+    await key('f', 0, 's.zoom > 100 && s.scroll === 0', 'F to show the whole of the film, which is shorter now');
+
+    // The first three seconds of the film are copied, and the sound of the
+    // copy is set apart: it becomes a clip on an audio track with room for
+    // it, a new one here, and the copy itself is muted. That is one step.
+    await menu(await middle(a.id), 4);
+    await did(`${on(V1)}.clips.length === 2 && s.status === 'Clip duplicated.'`, what + ': Duplicate clip, in the menu of a clip, to copy it');
+    s = await state();
+    const b = clipsOn(s, V1)[1];
+    check(b.start === 3 * SECOND && b.duration === 3 * SECOND && b.in === 0 && b.assetId === film0.assetId && s.selected === b.id, what + ': the copy of the clip: ' + laid(s));
+    await menu(await middle(b.id), 2);
+    await did(`s.tracks.length === 5 && s.status === 'Audio detached to A2. The video clip is muted.'`, what + ': Detach audio, in the menu of a clip, to set its sound apart');
+    s = await state();
+    const A2 = s.tracks[3].id, apart = clipsOn(s, A2)[0];
+    results.cut.detached = laid(s);
+    check(s.tracks[3].kind === 'audio' && labels(s) === 'Text V1 A1 A2 Music' && !!apart && apart.assetId === film0.assetId && apart.start === b.start && apart.in === b.in && apart.duration === b.duration &&
+      clipsOn(s, V1)[1].muted === true && !clipsOn(s, V1)[0].muted && s.selected === apart.id, what + ': the sound of the clip, set apart: ' + results.cut.detached);
+    await undo(`s.tracks.length === 4 && !${clip(b.id)}.muted`, 'put the sound back in its clip');
+    await key('z', CTRL | SHIFT, `s.tracks.length === 5 && ${clip(b.id)}.muted === true && ${on(A2)}.clips.length === 1`, 'Ctrl+Shift+Z to set the sound apart again');
+    // The menu of the muted clip lets it sound again, and mutes it once more.
+    await menu(await middle(b.id), 2);
+    await did(`!${clip(b.id)}.muted && s.status === 'The clip sounds again.'`, what + ': Unmute clip, in the menu of a clip, to let it sound');
+    await menu(await middle(b.id), 3);
+    await did(`${clip(b.id)}.muted === true && s.status === 'The clip is muted.'`, what + ': Mute clip, in the menu of a clip, to mute it');
+
+    // A second video track, above the first: the photo is dragged from the
+    // media list onto it, and lands at the playhead it is dropped beside.
+    await clickAt(await named('add-video'));
+    await did(`s.tracks.length === 6 && s.status === 'Added track V2. Its clips draw over the tracks below it.'`, what + ': + Video to add a video track');
+    s = await state();
+    const V2 = s.tracks[1].id;
+    check(labels(s) === 'Text V2 V1 A1 A2 Music' && s.tracks[1].kind === 'video', what + ': the tracks, with a second one for pictures: ' + labels(s));
+    await key('Home', 0, 's.playhead === 0', 'Home to go to the start of the film');
+    await key('ArrowRight', SHIFT, 's.playhead === 1000000', 'Shift+Right to step a second');
+    await key('ArrowRight', SHIFT, 's.playhead === 2000000', 'Shift+Right to step a second');
+    await clickAt(await named('filter-image'));
+    await did(`s.listed === 1 && ('card:${photo.assetId}' in s.places) && !('card:${film0.assetId}' in s.places)`, what + ': Image to list the photo alone');
+    {
+      const { s: now, at } = await drawn(), card = now.places['card:' + photo.assetId], to = await spot(V2, 2 * SECOND);
+      await dragTo({ x: at.x + card.x + 60, y: at.y + card.y + 26 }, { x: to.x + 5, y: to.y }, 20);
+    }
+    await did(`${on(V2)}.clips.length === 1`, what + ': the card of the photo, dropped on the second video track, to put the photo there');
+    s = await state();
+    const over = clipsOn(s, V2)[0];
+    check(over.assetId === photo.assetId && over.start === 2 * SECOND && over.duration === 5 * SECOND && s.status === 'Added to V2 at 0:02.0.' && s.selected === over.id, what + ': the photo, dropped on the second video track: ' + laid(s) + ' ' + s.status);
+    await clickAt(await named('filter-all'));
+    await did(`s.listed === 4 && ('card:${film0.assetId}' in s.places)`, what + ': All to list every file');
+
+    // The sound that was set apart is dragged a second on: its end snaps to the end of the photo.
+    {
+      const from = await middle(apart.id);
+      await dragTo(from, { x: from.x + s.zoom + 3, y: from.y });
+    }
+    await did(`${clip(apart.id)}.start === 4000000`, what + ': the sound set apart, dragged a second on, to snap to the end of the photo');
+
+    // Fades are drawn out by the handles at the top corners of a clip, as
+    // long as the handle is dragged far: the first clip comes up from
+    // black, the photo comes and goes over the film, the voice comes up.
+    const fade = async (id, end, px) => {
+      const now = await state(), { track, clip: c } = find(now, id), edge = await spot(track, end === 'in' ? c.start : c.start + c.duration, FADE_TOP);
+      const from = { x: Math.round(edge.x) + (end === 'in' ? FADE_INSET : -FADE_INSET), y: Math.round(edge.y) }, want = span(now, px);
+      await mouse('mouseMoved', from.x, from.y + 14);
+      await mouse('mouseMoved', from.x, from.y);
+      await until(`${cursor} === 'ew-resize'`, 10000, what + ': the pointer over the handle of a fade to show that it is dragged sideways');
+      await dragTo(from, { x: from.x + (end === 'in' ? px : -px), y: from.y });
+      await did(`${clip(id)}.${end === 'in' ? 'fadeIn' : 'fadeOut'} === ${want}`, what + ': the handle of a fade, dragged ' + px + ' pixels, to make a fade of ' + want);
+      return want;
+    };
+    const second = Math.round((await state()).zoom);
+    const fades = { a: await fade(a.id, 'in', second), in: await fade(over.id, 'in', second), out: await fade(over.id, 'out', second), voice: await fade(voice.id, 'in', 2 * second) };
+    results.cut.fades = fades;
+    // The menu of a clip that fades takes its fades off, and Undo puts them back.
+    await menu(await middle(voice.id), 0, 2);
+    await did(`!${clip(voice.id)}.fadeIn && s.status === 'Fades removed.'`, what + ': Reset fades, in the menu of a clip, to take its fades off');
+    await undo(`${clip(voice.id)}.fadeIn === ${fades.voice}`, 'put the fade back');
+    s = await state();
+    results.cut.film = laid(s);
+    check(s.duration === 8 * SECOND && s.clips === 6 && labels(s) === 'Text V2 V1 A1 A2 Music', what + ': the film, cut: ' + results.cut.film);
+
+    // What the film shows at a time: a clip alone fades from black and to
+    // black, and one over another fades over it.
+    const shown = (t) => {
+      const base = t < 6 * SECOND ? RED.map((v) => v * (t < 3 * SECOND ? ease(t / fades.a) : 1)) : [0, 0, 0];
+      if (t < 2 * SECOND || t >= 7 * SECOND) return base.map(Math.round);
+      const k = Math.min(ease((t - 2 * SECOND) / fades.in), ease((7 * SECOND - t) / fades.out));
+      return base.map((v, i) => Math.round(v * (1 - k) + YELLOW[i] * k));
+    };
+    const moments = [0.5, 1.5, 2.5, 4.5, 6.5, 7.5];
+    results.cut.preview = [];
+    for (const m of moments) {
+      const t = await seekTo(m * SECOND, what), want = shown(t);
+      await until(`(() => { const p = ${inPage.pixel}; return !!p && ${JSON.stringify(want)}.every((v, i) => Math.abs(p[i] - v) <= 45); })()`, 30000, what + ': the preview to show about ' + want.join(' ') + ' at ' + t);
+      results.cut.preview.push({ at: t, want, shows: await ev(inPage.pixel) });
+    }
+
+    // What sounds while the film plays, four seconds in: the voice, the
+    // sound that was set apart and the music, each from its own track, and
+    // not the copy it was taken from. With the music track muted, by the
+    // mark in its header, one less.
+    const sounding = async () => {
+      await seekTo(4.2 * SECOND, what);
+      await key(' ', 0, 's.playing', 'Space to play');
+      let most = 0;
+      for (let i = 0; i < 12; i++) { most = Math.max(most, await ev(`SSVE.probe().sounding`)); await sleep(100); }
+      await key(' ', 0, '!s.playing', 'Space to pause');
+      return most;
+    };
+    results.cut.sounding = [await sounding()];
+    await clickAt(await onHeader(MUSIC, true));
+    await did(`${on(MUSIC)}.muted && s.status === 'Music is muted.'`, what + ': the mark in the header of the music track to mute it');
+    results.cut.sounding.push(await sounding());
+    check(results.cut.sounding[0] === 3 && results.cut.sounding[1] === 2, what + ': while the film plays, ' + results.cut.sounding.join(' and then ') + ' sounds are heard, not 3 and then 2');
+
+    // While the playhead is dragged along a playing film nothing sounds,
+    // and the picture follows the playhead; let go, the film plays on, with
+    // its sound, from where the playhead was left.
+    await key('Home', 0, 's.playhead === 0', 'Home to go to the start of the film');
+    await press(' ');
+    await until(`SSVE.probe().sounding > 0 && ${inPage.state}.playing`, 15000, what + ': the film to play with its sound');
+    const held = [];
+    const note = async (p) => { const want = await timeAt(p.x), now = await state(), probe = await ev(`SSVE.probe()`); held.push({ want, playhead: now.playhead, film: now.playing, ...probe }); };
+    const stops = [await onRuler(1 * SECOND), await onRuler(2.5 * SECOND), await onRuler(4.5 * SECOND)];
+    await mouse('mouseMoved', stops[0].x, stops[0].y);
+    await mouse('mousePressed', stops[0].x, stops[0].y);
+    await note(stops[0]);
+    for (let i = 1; i < stops.length; i++) {
+      for (let k = 1; k <= 6; k++) { await mouse('mouseMoved', Math.round(stops[i - 1].x + ((stops[i].x - stops[i - 1].x) * k) / 6), stops[i].y, { held: true }); await sleep(30); }
+      await note(stops[i]);
+    }
+    const left = await timeAt(stops[2].x);
+    await until(`(() => { const p = ${inPage.pixel}; return !!p && ${JSON.stringify(shown(left))}.every((v, i) => Math.abs(p[i] - v) <= 45); })()`, 30000, what + ': the picture to follow the playhead while it is dragged');
+    await sleep(400); // the film waits under a playhead that is held still
+    await note(stops[2]);
+    await mouse('mouseReleased', stops[2].x, stops[2].y);
+    const letGo = await state();
+    await until(`(() => { const p = SSVE.probe(), s = ${inPage.state}; return !p.scrubbing && p.playing && p.sounding > 0 && s.playing && s.playhead > ${left}; })()`, 15000, what + ': the film to play on, with its sound, when the playhead is let go');
+    await key(' ', 0, '!s.playing', 'Space to pause');
+    results.cut.scrub = { held, letGo: letGo.playhead, paused: (await state()).playhead };
+    check(held.length === 4 && held.every((h) => h.scrubbing && !h.playing && h.sounding === 0 && h.film && h.playhead === h.want), what + ': while the playhead was dragged along the playing film: ' + JSON.stringify(held));
+    check(letGo.playing && letGo.playhead >= left && letGo.playhead < left + 1.5 * SECOND && results.cut.scrub.paused > left && results.cut.scrub.paused < 8 * SECOND && (await ev(`SSVE.probe().sounding`)) === 0,
+      what + ': let go at ' + left + ', the film played on from ' + letGo.playhead + ' and was paused at ' + results.cut.scrub.paused);
+    // Dragged along a film that stands still, the playhead is as silent, and the film stays still.
+    await mouse('mouseMoved', stops[1].x, stops[1].y);
+    await mouse('mousePressed', stops[1].x, stops[1].y);
+    const still = { ...(await ev(`SSVE.probe()`)), film: (await state()).playing };
+    await mouse('mouseReleased', stops[1].x, stops[1].y);
+    await until(`!SSVE.probe().scrubbing`, 10000, what + ': the playhead to be let go');
+    check(still.scrubbing && still.sounding === 0 && !still.film && !(await state()).playing && (await ev(`SSVE.probe().sounding`)) === 0, what + ': while the playhead was dragged along the film standing still: ' + JSON.stringify(still));
+
+    // The film, exported: the pictures with their fades, one over the
+    // other, and the sound of every track that is not muted, each clip
+    // with its fade and none where it was muted.
+    const made = await exportFilm(seen, what);
+    results.cut.status = await ev(inPage.status);
+    results.cut.exported = describe(made);
+    await setFiles('#smoke-film', [made]);
+    // What is listened for: the tone of the film in its first clip, at full
+    // and while that clip fades in; under the copy, which is muted, before
+    // its sound that was set apart begins, while that sounds, and after the
+    // copy has ended; the voice at full, at the start and in the middle of
+    // its fade, and after its clip; and the music, whose track is muted.
+    const tones = [[440, 1.3, 2.8], [440, 0.05, 0.3], [440, 3.15, 3.85], [440, 4.3, 5.7], [440, 6.15, 6.85], [660, 3, 5.5], [660, 0.05, 0.4], [660, 0.9, 1.1], [660, 6.3, 7.7], [990, 0.5, 7.5]];
+    const w = results.cut.played = await ev(`${inPage.watch}(${JSON.stringify(moments)}, null, null, ${JSON.stringify(tones)})`);
+    {
+      const f = results.cut.exported, v = f.tracks.vide, sound = f.tracks.soun;
+      check(/^Exported ssve-export\.mp4 \(/.test(results.cut.status), what + ': the status says: ' + results.cut.status);
+      check(!!v && v.codec === 'avc1' && v.samples === 240 && Math.abs(v.seconds - 8) < 0.05, what + ': the video track is ' + JSON.stringify(v));
+      check(!!sound && sound.samples > 100 && Math.abs(sound.seconds - 8) < 0.2, what + ': the sound track is ' + JSON.stringify(sound));
+      check(Math.abs(w.seconds - 8) < 0.2 && w.width === 1280 && w.height === 720, what + ': the film plays as ' + JSON.stringify(w));
+      const want = moments.map((m) => shown(m * SECOND));
+      check(w.colors.every((c, i) => about(c, want[i])), what + ': the film shows ' + JSON.stringify(w.colors) + ' at ' + moments.join(', ') + ' s, not about ' + JSON.stringify(want));
+      const [film, rising, under, apartNow, after, said, saidEarly, saidHalf, saidAfter, played] = (w.sound && w.sound.tones) || [];
+      check(film > 0.15 && rising < 0.35 * film, what + ': the sound of the first clip, which fades in with its picture, is ' + film + ', and ' + rising + ' at its start');
+      check(under < 0.05 * film && apartNow > 0.7 * film && apartNow < 1.4 * film && after > 0.7 * film && after < 1.4 * film,
+        what + ': the sound set apart from the muted copy is ' + under + ' before it begins, ' + apartNow + ' under the copy and ' + after + ' after it, beside ' + film + ' in the first clip');
+      check(said > 0.08 && saidEarly < 0.25 * said && saidHalf > 0.3 * said && saidHalf < 0.7 * said && saidAfter < 0.05 * said,
+        what + ': the voice is ' + said + ', ' + saidEarly + ' at the start of its fade, ' + saidHalf + ' half way through it and ' + saidAfter + ' after its clip');
+      check(played < 0.1 * said, what + ': the music, whose track is muted, is heard: ' + played + ' beside a voice of ' + said);
+    }
+
+    // Saved, the project keeps all of it: the tracks in their order, the
+    // fades, what is muted, and which sound file is music.
+    await toEditor();
+    await press('s', CTRL);
+    const cutProject = JSON.parse(fs.readFileSync(await download(seen, 'project.ssve.json', 20000), 'utf8'));
+    {
+      const lane = (id) => cutProject.tracks.find((t) => t.id === id), one = (id) => cutProject.tracks.flatMap((t) => t.clips).find((c) => c.id === id), named = (name) => cutProject.assets.find((x) => x.name === name);
+      results.cut.saved = { version: cutProject.version, tracks: cutProject.tracks.map((t) => t.kind + ':' + t.clips.length + (t.muted ? ' muted' : '')).join(', '), music: cutProject.assets.filter((x) => x.music).map((x) => x.name).join(' ') };
+      check(cutProject.version === 2 && results.cut.saved.tracks === 'text:0, video:1, video:2, audio:1, audio:1, music:1 muted' && results.cut.saved.music === 'soundtrack.wav' && !named('voice-over.wav').music,
+        what + ': the saved project: ' + JSON.stringify(results.cut.saved));
+      check(one(a.id).fadeIn === fades.a && !one(a.id).muted && one(b.id).muted === true && one(over.id).fadeIn === fades.in && one(over.id).fadeOut === fades.out && one(voice.id).fadeIn === fades.voice &&
+        one(apart.id).start === 4 * SECOND && lane(A2).clips.length === 1 && lane(V2).clips[0].id === over.id, what + ': the clips of the saved project: ' + JSON.stringify(cutProject.tracks));
+    }
+  }
+
+  /* 10. Another language: chosen in the editor it is spoken at once and the project stays; the pages keep it, or speak the language of the browser. */
+  {
+    const speaks = `({ html: document.documentElement.lang, kept: localStorage.getItem('ssve-lang'), picked: document.getElementById('lang') ? document.getElementById('lang').value : '',
+      play: document.getElementById('btn-play') ? document.getElementById('btn-play').textContent : '', heading: document.querySelector('h1') ? document.querySelector('h1').textContent : '' })`;
+    const choose = (code) => ev(`(() => { const pick = document.getElementById('lang'); pick.value = ${JSON.stringify(code)}; pick.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    const project = (s) => JSON.stringify([s.tracks.map((t) => [t.id, t.kind, t.muted, t.volume, t.clips]), s.clips, s.assets, s.playhead, s.duration, s.dirty, s.canUndo, s.canRedo, s.selected, s.zoom, s.width, s.height]);
+    const before = await state(), english = await ev(speaks);
+    check(english.html === 'en' && english.kept === null && english.picked === 'en' && english.play === 'Play' && before.language === 'en', 'the language before any is chosen: ' + JSON.stringify(english));
+    // Spanish, chosen in the editor: the page and the editor speak it at once, and the film is as it was.
+    await choose('es');
+    await did(`s.language === 'es' && s.status === 'Idioma: Español.'`, 'the editor to speak Spanish');
+    const spanish = await ev(speaks), after = await state();
+    results.language = { chosen: spanish, tracks: after.tracks.map((t) => t.label).join(' '), status: await ev(inPage.status) };
+    check(spanish.html === 'es' && spanish.kept === 'es' && spanish.picked === 'es' && spanish.play === 'Reproducir' && results.language.status === 'Idioma: Español.' && results.language.tracks === 'Texto V2 V1 A1 A2 Música' &&
+      (await ev(`document.querySelector('#bar button[data-cmd="export"]').textContent.trim()`)) === 'Exportar MP4', 'Spanish, chosen in the editor: ' + JSON.stringify(results.language));
+    check(project(after) === project(before), 'choosing a language changed the project: ' + project(before) + ' became ' + project(after));
+    // The editor goes on in that language: what it says, and what Undo takes back.
+    await toEditor();
+    await key('n', 0, `!s.snap && s.status === 'El imán está desactivado.'`, 'N to turn snapping off, said in Spanish');
+    await key('n', 0, `s.snap && s.status === 'El imán está activado.'`, 'N to turn snapping on, said in Spanish');
+    // The landing page speaks the language that was chosen; French, chosen there, is the language the editor starts in.
+    await navigate(base + '/');
+    await until(`document.documentElement.lang === 'es'`, 10000, 'the landing page to speak Spanish');
+    const landing = await ev(speaks);
+    await choose('fr');
+    await until(`document.documentElement.lang === 'fr'`, 10000, 'the landing page to speak French');
+    const french = await ev(speaks);
+    results.language.landing = { spanish: landing, french };
+    check(landing.picked === 'es' && landing.heading === 'Edición sencilla de vídeo, en tu navegador.' && french.kept === 'fr' && french.picked === 'fr' && french.heading !== landing.heading && french.heading === 'Montage vidéo simple, dans votre navigateur.',
+      'the landing page, in the language chosen: ' + JSON.stringify(results.language.landing));
+    await editor(base, 'Prêt. Appuyez sur ? pour les raccourcis clavier.');
+    results.language.editor = { ...(await ev(speaks)), language: (await state()).language, tracks: (await state()).tracks.map((t) => t.label).join(' ') };
+    check(results.language.editor.html === 'fr' && results.language.editor.picked === 'fr' && results.language.editor.language === 'fr' && results.language.editor.play === 'Lecture' && results.language.editor.tracks === 'Texte V1 A1 Musique',
+      'the editor, opened after French was chosen: ' + JSON.stringify(results.language.editor));
+    // With no language chosen the pages speak the first language of the
+    // browser that they know, and English when they know none of them.
+    const { userAgent } = await browser('Browser.getVersion');
+    const browserSpeaks = (list) => send('Emulation.setUserAgentOverride', { userAgent, acceptLanguage: list });
+    await ev(`localStorage.removeItem('ssve-lang')`);
+    await browserSpeaks('ja-JP,ja');
+    await navigate(base + '/404.html');
+    const other = await ev(speaks);
+    await browserSpeaks('ja-JP,pt-BR,pt,en');
+    await navigate(base + '/');
+    const portuguese = await ev(speaks);
+    await editor(base, 'Pronto. Pressione ? para ver os atalhos de teclado.');
+    const portugueseEditor = { ...(await ev(speaks)), language: (await state()).language };
+    results.language.browser = { other, portuguese, editor: portugueseEditor };
+    check(other.html === 'en' && other.heading === 'Page not found' && other.kept === null && portuguese.html === 'pt' && portuguese.picked === 'pt' && portuguese.kept === null &&
+      portugueseEditor.html === 'pt' && portugueseEditor.language === 'pt' && portugueseEditor.play === 'Reproduzir' && portugueseEditor.kept === null, 'the language of the browser: ' + JSON.stringify(results.language.browser));
+  }
 
   check(await ev(`document.getElementById('fatal').hidden`), 'the editor says it stopped');
 }
@@ -614,5 +1516,5 @@ console.log(JSON.stringify(results, null, 2));
 if (process.env.SMOKE_LOGS) console.log(consoleLines.join('\n'));
 if (problems.length) console.log('ERRORS ON THE PAGES:\n  ' + [...new Set(problems)].join('\n  '));
 if (failures.length) console.log('FAILED:\n  ' + failures.join('\n  '));
-if (!problems.length && !failures.length) console.log('ok: headers, start, hand-over, bar, malformed calls, three exports that play (two with sound), save, open and relink');
+if (!problems.length && !failures.length) console.log('ok: headers, start, look, hand-over, bar, keys, malformed calls, five exports that play (four with sound, one square with text on four tracks, one cut by hand on six), cancel, save, open and relink, a project of the first format, the media list, the blade, snapping, the menus, tracks, fades, a silent playhead, and three languages');
 process.exitCode = problems.length || failures.length ? 1 : 0;

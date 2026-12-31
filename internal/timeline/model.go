@@ -25,8 +25,15 @@ const (
 	Second      Us = 1_000_000
 )
 
-// SchemaVersion is the version of the project format this package describes.
-const SchemaVersion = 1
+// SchemaVersion is the version of the project format this package describes,
+// and OldestVersion the oldest one whose files are still read: a file of
+// version 1 is a project of version 2 that uses none of what version 2 added
+// (fades and mutes of clips, the sound of a video on an audio track, a film
+// without an audio or a music track).
+const (
+	SchemaVersion = 2
+	OldestVersion = 1
+)
 
 // TrackKind says what a track holds. A project may have several tracks of
 // one kind; the editor starts with one of each.
@@ -35,20 +42,30 @@ type TrackKind string
 // The track kinds.
 const (
 	TrackVideo TrackKind = "video" // video and image clips; a video's own sound follows the track volume
-	TrackAudio TrackKind = "audio" // extra audio clips (voice-over, effects)
-	TrackMusic TrackKind = "music" // background music
+	TrackAudio TrackKind = "audio" // sound clips (voice-over, effects), and the sound of a video set apart from its picture
+	TrackMusic TrackKind = "music" // background music: an audio track by another name
 	TrackText  TrackKind = "text"  // text overlays, which may overlap
 )
 
-// TrackKinds lists the kinds in the order a new project lays its tracks out.
+// TrackKinds lists the kinds in the order a new project lays its tracks
+// out, top to bottom: what is higher draws over what is lower, the titles
+// over the pictures, and the sound lies below.
 func TrackKinds() []TrackKind {
-	return []TrackKind{TrackVideo, TrackAudio, TrackMusic, TrackText}
+	return []TrackKind{TrackText, TrackVideo, TrackAudio, TrackMusic}
 }
 
 // Valid reports whether k is one of the track kinds.
 func (k TrackKind) Valid() bool {
 	return k == TrackVideo || k == TrackAudio || k == TrackMusic || k == TrackText
 }
+
+// Sound reports whether a track of kind k holds sound clips: an audio or a
+// music track. A clip moves freely between the two.
+func (k TrackKind) Sound() bool { return k == TrackAudio || k == TrackMusic }
+
+// Akin reports whether a clip of a track of kind k may move to a track of
+// kind o: between video tracks, between sound tracks, between text tracks.
+func (k TrackKind) Akin(o TrackKind) bool { return k == o || k.Sound() && o.Sound() }
 
 // AssetKind is the media type of an asset.
 type AssetKind string
@@ -80,11 +97,14 @@ const (
 	MaxAssets    = 10_000
 	MaxClips     = 10_000 // over all tracks
 	MaxTracks    = 64
-	MaxName      = 1024 // bytes of a project, asset or track name
-	MaxText      = 4096 // bytes of an overlay's text
-	MaxID        = 64   // bytes of an ID
-	maxVolume    = 2.0
-	maxNextID    = 1 << 53
+	// MaxLanes is how many tracks of one kind AddTrack makes: more than a
+	// short film needs, and few enough to keep in view.
+	MaxLanes  = 8
+	MaxName   = 1024 // bytes of a project, asset or track name
+	MaxText   = 4096 // bytes of an overlay's text
+	MaxID     = 64   // bytes of an ID
+	maxVolume = 2.0
+	maxNextID = 1 << 53
 )
 
 // Errors returned by commands and by Validate. They are wrapped with what
@@ -97,6 +117,7 @@ var (
 	ErrDuplicate    = errors.New("duplicate id")
 	ErrInvalidValue = errors.New("invalid value")
 	ErrTooMany      = errors.New("too many items")
+	ErrLastTrack    = errors.New("a film keeps one video track and one text track")
 )
 
 // Asset is an imported media file known to the project. Duration is the
@@ -116,6 +137,10 @@ type Asset struct {
 	// scheme, a colon and lower-case hex, as "s1:9f86d0…" (s1 is SHA-256 of
 	// the whole file up to 2 MiB, else of its first and last MiB).
 	Hash string `json:"hash,omitempty"`
+	// Music says that a sound file is background music and not a voice or
+	// an effect: it is shown as such, and goes to a music track when it is
+	// added to the film. Only an audio asset has it.
+	Music bool `json:"music,omitzero"`
 }
 
 // Overlay is the text of a text-track clip.
@@ -127,21 +152,66 @@ type Overlay struct {
 	Y       float64 `json:"y"`     // centre, 0..1 of the frame height
 	Size    float64 `json:"size"`  // text height as a fraction of the frame height
 	Color   string  `json:"color"` // #rgb, #rrggbb or #rrggbbaa
+	// Backdrop puts a dark rounded plate behind the text, so that it reads
+	// over any picture. It is written to a project file only when it is
+	// set: a file that has none means none, as every file did before there
+	// was one.
+	Backdrop bool `json:"backdrop,omitzero"`
 }
 
 // Clip places a part of an asset on a track. Start is on the timeline, In is
 // the offset into the source, Duration is the visible length.
 type Clip struct {
-	ID       string   `json:"id"`
-	AssetID  string   `json:"assetId,omitempty"`
-	Start    Us       `json:"start"`
-	In       Us       `json:"in"`
-	Duration Us       `json:"duration"`
-	Overlay  *Overlay `json:"overlay,omitempty"`
+	ID       string `json:"id"`
+	AssetID  string `json:"assetId,omitempty"`
+	Start    Us     `json:"start"`
+	In       Us     `json:"in"`
+	Duration Us     `json:"duration"`
+	// FadeIn and FadeOut are how long a clip of media takes to appear and
+	// to go: its picture from and to nothing, its sound from and to silence.
+	// A text clip keeps its fades in its overlay. They are written to a
+	// project file only when they are set, as Muted is.
+	FadeIn  Us `json:"fadeIn,omitzero"`
+	FadeOut Us `json:"fadeOut,omitzero"`
+	// Muted silences the clip's own sound, whatever its track plays.
+	Muted   bool     `json:"muted,omitzero"`
+	Overlay *Overlay `json:"overlay,omitempty"`
 }
 
 // End is where the clip stops on the timeline.
 func (c Clip) End() Us { return c.Start + c.Duration }
+
+// Fades are the clip's fades wherever it keeps them: a text clip in its
+// overlay, a clip of media in itself.
+func (c Clip) Fades() (in, out Us) {
+	if c.Overlay != nil {
+		return c.Overlay.FadeIn, c.Overlay.FadeOut
+	}
+	return c.FadeIn, c.FadeOut
+}
+
+// Level is how much of the clip shows and sounds at time t of the timeline:
+// 0 where a fade starts, 1 between the fades, along the curve of Ease.
+func (c Clip) Level(t Us) float64 {
+	in, out := c.Fades()
+	a := 1.0
+	if in > 0 && t-c.Start < in {
+		a = float64(t-c.Start) / float64(in)
+	}
+	if out > 0 && c.End()-t < out {
+		a = min(a, float64(c.End()-t)/float64(out))
+	}
+	return Ease(a)
+}
+
+// Ease is the curve of a fade: how much shows when the fraction x of the
+// fade has passed. It leaves 0 and reaches 1 gently (3x² − 2x³), which
+// reads as a softer fade than a straight line and has no click in sound.
+// The page mixes an export's sound along the same curve (bridge.js: ease).
+func Ease(x float64) float64 {
+	x = max(0, min(1, x))
+	return x * x * (3 - 2*x)
+}
 
 // Track is a lane of clips, ordered by start.
 type Track struct {
@@ -323,6 +393,25 @@ func (p Project) FrameMidpointUs(i int64) Us {
 	return Us((2*clampFrame(i) + 1) * int64(Second) * den / (2 * num))
 }
 
+// FrameAt is the index of the frame that shows at time t: the last one
+// that starts at or before it. A time before the start is in frame 0.
+func (p Project) FrameAt(t Us) int64 {
+	if t <= 0 || !p.validRate() {
+		return 0
+	}
+	num, den := int64(p.FPSNum), int64(p.FPSDen)
+	i := clampFrame(int64(min(t, MaxTime)) * num / (int64(Second) * den))
+	// Frame starts are rounded to the microsecond: the division above may
+	// be one frame off at a boundary.
+	for i > 0 && p.FrameTimeUs(i) > t {
+		i--
+	}
+	for i < maxFrameIndex && p.FrameTimeUs(i+1) <= t {
+		i++
+	}
+	return i
+}
+
 // FrameCount is the number of frames an export of the project has: the
 // frames whose midpoint lies before Duration, and at least one when the
 // project is not empty.
@@ -473,12 +562,25 @@ func sortClips(t *Track) {
 }
 
 // Fits reports whether an asset of kind a may be placed on a track of kind k.
+// A sound track takes a video too: what plays there is the video's sound,
+// which Detach sets apart from its picture.
 func Fits(k TrackKind, a AssetKind) bool {
 	switch k {
 	case TrackVideo:
 		return a == AssetVideo || a == AssetImage
 	case TrackAudio, TrackMusic:
-		return a == AssetAudio
+		return a == AssetAudio || a == AssetVideo
 	}
 	return false
+}
+
+// kindCount is how many tracks of a kind the project has.
+func (p Project) kindCount(k TrackKind) int {
+	n := 0
+	for _, t := range p.Tracks {
+		if t.Kind == k {
+			n++
+		}
+	}
+	return n
 }

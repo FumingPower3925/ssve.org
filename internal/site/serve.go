@@ -199,9 +199,21 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	name, folder := h.find(r.URL.Path)
+	// A request for the origin alone ("GET http://host") has no path: it
+	// asks for the root, as one for "/" does.
+	urlPath := r.URL.Path
+	if urlPath == "" {
+		urlPath = "/"
+	}
+	name, folder := h.find(urlPath)
 	if folder {
-		http.Redirect(w, r, path.Clean("/"+r.URL.Path)+"/", http.StatusMovedPermanently)
+		// A folder's address ends in a slash, and the root's is the slash
+		// alone: "//" would be read as the name of another host.
+		to := path.Clean("/" + urlPath)
+		if to != "/" {
+			to += "/"
+		}
+		http.Redirect(w, r, to, http.StatusMovedPermanently)
 		return
 	}
 	status := http.StatusOK
@@ -221,7 +233,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	} else {
 		head.Set("Content-Type", "application/octet-stream")
 	}
-	h.rules.Apply(head, r.Host, r.URL.Path)
+	h.rules.Apply(head, r.Host, urlPath)
 	if rs, ok := f.(io.ReadSeeker); ok && status == http.StatusOK {
 		http.ServeContent(w, r, "", time.Time{}, rs) // answers ranges, which a browser asks of media
 		return
