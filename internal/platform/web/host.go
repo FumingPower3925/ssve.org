@@ -120,3 +120,13 @@ func (h *Host) Export() error {
 
 // Status implements editor.Host.
 func (h *Host) Status(msg string) { h.call("status", msg) }
+
+// Toolbar implements editor.Host: the page shows on its buttons which
+// commands would do something.
+func (h *Host) Toolbar(t editor.Toolbar) {
+	h.call("toolbar", t.CanUndo, t.CanRedo, t.CanSplit, t.CanDelete)
+}
+
+// Help implements editor.Host: the page has a dialog that lists the
+// shortcuts, and answers true when it opens it.
+func (h *Host) Help() bool { return h.call("help").Truthy() }

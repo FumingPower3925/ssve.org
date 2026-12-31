@@ -57,6 +57,30 @@ func (p Project) AddAsset(a Asset) (Project, string, error) {
 	return q, a.ID, nil
 }
 
+// RemoveAsset takes an asset out of the project, with every clip that
+// plays it.
+func (p Project) RemoveAsset(id string) (Project, error) {
+	if _, ok := p.Asset(id); !ok {
+		return p, notFound("asset", id)
+	}
+	q := p.Clone()
+	q.Assets = slices.DeleteFunc(q.Assets, func(a Asset) bool { return a.ID == id })
+	for i := range q.Tracks {
+		q.Tracks[i].Clips = slices.DeleteFunc(q.Tracks[i].Clips, func(c Clip) bool { return c.AssetID == id })
+	}
+	return q, nil
+}
+
+// SetFrame sets the size of the film's frame, in pixels.
+func (p Project) SetFrame(width, height int) (Project, error) {
+	if width <= 0 || height <= 0 || width > MaxFrame || height > MaxFrame {
+		return p, fmt.Errorf("%w: frame size %dx%d", ErrInvalidValue, width, height)
+	}
+	q := p.Clone()
+	q.Width, q.Height = width, height
+	return q, nil
+}
+
 // AddClip places a whole asset on a track at start and returns the clip's ID.
 func (p Project) AddClip(trackID, assetID string, start Us) (Project, string, error) {
 	ti := p.trackIndex(trackID)
@@ -259,6 +283,49 @@ func (p Project) TrimClip(id string, e Edge, delta Us) (Project, error) {
 	// is put back in start order (c is not used after this).
 	sortClips(t)
 	return q, nil
+}
+
+// TrimRange is how far an edge of a clip can be moved: TrimClip takes every
+// delta from lo to hi, and none outside them. A clip never grows past its
+// source, into its neighbour or before the start, nor shrinks below MinClip.
+func (p Project) TrimRange(id string, e Edge) (lo, hi Us, err error) {
+	ti, ci := p.locate(id)
+	if ti < 0 {
+		return 0, 0, notFound("clip", id)
+	}
+	t, c := p.Tracks[ti], p.Tracks[ti].Clips[ci]
+	bound := false // by the length of its source
+	var source Us
+	if t.Kind != TrackText {
+		if a, _ := p.Asset(c.AssetID); sourceBound(t.Kind, a) {
+			bound, source = true, a.Duration
+		}
+	}
+	// The clips on either side, which only text may run into.
+	before, after := Us(0), MaxTime+MaxTime
+	if t.Kind != TrackText {
+		if ci > 0 {
+			before = t.Clips[ci-1].End()
+		}
+		if ci+1 < len(t.Clips) {
+			after = t.Clips[ci+1].Start
+		}
+	}
+	switch e {
+	case Head:
+		lo, hi = max(-c.Start, before-c.Start, c.Duration-MaxTime), min(c.Duration-MinClip, MaxTime-c.Start)
+		if bound {
+			lo = max(lo, -c.In)
+		}
+	case Tail:
+		lo, hi = MinClip-c.Duration, min(MaxTime-c.Duration, after-c.End())
+		if bound {
+			hi = min(hi, source-c.In-c.Duration)
+		}
+	default:
+		return 0, 0, fmt.Errorf("%w: edge %d", ErrInvalidValue, e)
+	}
+	return max(lo, -MaxTime), min(hi, MaxTime), nil
 }
 
 // SplitClip cuts a clip in two at timeline time at, returning the ID of the

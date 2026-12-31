@@ -43,8 +43,7 @@
     // When the page has nothing else to do, or sooner if the visitor shows
     // where they are going.
     if ('requestIdleCallback' in window) requestIdleCallback(preload, { timeout: 4000 }); else setTimeout(preload, 2000);
-    for (const el of [document.querySelector('a[href="/editor/"]'), zone]) {
-      if (!el) continue;
+    for (const el of [...document.querySelectorAll('a[href="/editor/"]'), zone]) {
       el.addEventListener('pointerenter', (e) => { if (e.pointerType === 'mouse') preload(); });
       el.addEventListener('focusin', preload);
     }
@@ -103,10 +102,17 @@
   }, () => {});
 
   $('files').addEventListener('change', (e) => stash(e.target.files));
-  for (const ev of ['dragenter', 'dragover']) zone.addEventListener(ev, () => zone.classList.add('over'));
-  for (const ev of ['dragleave', 'drop']) zone.addEventListener(ev, () => zone.classList.remove('over'));
+  // Files are taken wherever on the page they are dropped, so the drop zone
+  // lights up for as long as files are dragged over any of it. A drag
+  // enters and leaves every element it crosses: it has left the page when
+  // it has left as often as it entered.
+  const carries = (e) => !!e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files');
+  let inside = 0;
+  const lit = (on) => { if (!on) inside = 0; zone.classList.toggle('over', on); };
+  addEventListener('dragenter', (e) => { if (carries(e)) { inside++; lit(true); } });
+  addEventListener('dragleave', (e) => { if (carries(e) && --inside <= 0) lit(false); });
   addEventListener('dragover', (e) => e.preventDefault());
-  addEventListener('drop', (e) => { e.preventDefault(); stash(e.dataTransfer && e.dataTransfer.files); });
+  addEventListener('drop', (e) => { e.preventDefault(); lit(false); stash(e.dataTransfer && e.dataTransfer.files); });
   // A page shown again from the back/forward cache takes files again.
-  addEventListener('pageshow', () => { stashing = false; });
+  addEventListener('pageshow', () => { stashing = false; lit(false); });
 })();

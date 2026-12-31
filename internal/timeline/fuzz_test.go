@@ -22,6 +22,8 @@ const (
 	opDeleteClip
 	opSetVolume
 	opSetMute
+	opRemoveAsset
+	opSetFrame
 	opUndo
 	opRedo
 	opCount
@@ -77,7 +79,7 @@ func run(p timeline.Project, op, a, b, c byte) (timeline.Project, error) {
 		return q, err
 	case opSetOverlay:
 		return p.SetOverlay(pick(clips, a), timeline.Overlay{Text: "o", X: float64(b) / 200, Y: float64(c) / 200, Size: 0.1, Color: "#fff",
-			FadeIn: timeline.Us(b&7) * tenth, FadeOut: timeline.Us(c&7) * tenth})
+			FadeIn: timeline.Us(b&7) * tenth, FadeOut: timeline.Us(c&7) * tenth, Backdrop: b&8 != 0})
 	case opMoveClip:
 		return p.MoveClip(pick(clips, a), timeline.Us(b)*quarter+timeline.Us(c)*timeline.Millisecond)
 	case opMoveClipToTrack:
@@ -93,6 +95,10 @@ func run(p timeline.Project, op, a, b, c byte) (timeline.Project, error) {
 		return p.SetVolume(pick(tracks, a), float64(b)/100)
 	case opSetMute:
 		return p.SetMute(pick(tracks, a), b&1 == 1)
+	case opRemoveAsset:
+		return p.RemoveAsset(pick(assets, a))
+	case opSetFrame:
+		return p.SetFrame(int(b)*64, int(c)*64)
 	}
 	return p, nil
 }
@@ -138,6 +144,13 @@ func FuzzCommandsKeepInvariants(f *testing.F) {
 		opSplitClip, 0, 12, 0, opSetVolume, 1, 50, 0, opSetMute, 2, 1, 0, opUndo, 0, 0, 0, opUndo, 0, 0, 0, opRedo, 0, 0, 0,
 	})
 	f.Add([]byte{opSetVolume, 0, 250, 0, opAddAsset, 3, 9, 9, opAddClip, 9, 9, 9, opTrimClip, 0, 2, 1})
+	// A file on two tracks, a text with a backdrop and another frame size:
+	// the file is removed, with its clips, and that is undone.
+	f.Add([]byte{
+		opAddAsset, 2, 60, 1, opAddAsset, 0, 80, 2, opAddClip, 1, 0, 0, opAddClip, 2, 0, 8, opAddClip, 0, 1, 0,
+		opAddText, 0, 30, 0, opSetOverlay, 3, 8, 100, opSetFrame, 0, 17, 30, opRemoveAsset, 0, 0, 0, opSplitClip, 0, 8, 0,
+		opUndo, 0, 0, 0, opUndo, 0, 0, 0, opRedo, 0, 0, 0, opRemoveAsset, 1, 0, 0, opSetFrame, 0, 0, 5,
+	})
 
 	f.Fuzz(func(t *testing.T, program []byte) {
 		ed := timeline.NewEditor(timeline.New("fuzz"))
@@ -198,6 +211,26 @@ func FuzzCommandsKeepInvariants(f *testing.F) {
 				t.Fatalf("frame %d: start %d, midpoint %d, next %d", i, p.FrameTimeUs(i), p.FrameMidpointUs(i), p.FrameTimeUs(i+1))
 			}
 			c.Frame(p.FrameMidpointUs(i))
+		}
+		// What TrimRange says can be trimmed can be, and not a microsecond more.
+		_, _, every := ids(p)
+		for _, id := range every[:min(len(every), 16)] {
+			for _, e := range []timeline.Edge{timeline.Head, timeline.Tail} {
+				lo, hi, err := p.TrimRange(id, e)
+				if err != nil || lo > 0 || hi < 0 {
+					t.Fatalf("TrimRange(%s, %d) = %d, %d, %v", id, e, lo, hi, err)
+				}
+				for _, delta := range []timeline.Us{lo, hi} {
+					if q, err := p.TrimClip(id, e, delta); err != nil || q.Validate() != nil {
+						t.Fatalf("TrimClip(%s, %d, %d) at the end of its range %d..%d: %v", id, e, delta, lo, hi, err)
+					}
+				}
+				for _, delta := range []timeline.Us{lo - 1, hi + 1} {
+					if _, err := p.TrimClip(id, e, delta); err == nil {
+						t.Fatalf("TrimClip(%s, %d, %d) was taken, outside %d..%d", id, e, delta, lo, hi)
+					}
+				}
+			}
 		}
 		// Every snapshot still in the history is valid too.
 		for ed.Undo() {

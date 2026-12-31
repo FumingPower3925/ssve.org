@@ -2,9 +2,13 @@ package site
 
 import (
 	"bytes"
+	"fmt"
+	"strings"
 
 	g "maragu.dev/gomponents"
 	. "maragu.dev/gomponents/html"
+
+	"github.com/FumingPower3925/ssve.org/internal/palette"
 )
 
 const (
@@ -15,81 +19,90 @@ const (
 	notFoundDesc = "This page does not exist. SSVE is a free video editor that runs in your browser."
 )
 
-// One small sheet inside each page: no request for a stylesheet. The
-// colors are checked against WCAG AA (4.5:1 for text) in both themes.
-const baseCSS = `:root{color-scheme:light dark;--bg:#fff;--fg:#14171c;--mut:#566070;--card:#f2f4f8;--line:#d5dae3;--acc:#2563eb;--accfg:#fff}
-@media(prefers-color-scheme:dark){:root{--bg:#0f1218;--fg:#e8ebf0;--mut:#9aa4b2;--card:#181d27;--line:#2a3140;--acc:#4d8dff;--accfg:#0b0f16}}
-:root[data-theme=light]{color-scheme:light;--bg:#fff;--fg:#14171c;--mut:#566070;--card:#f2f4f8;--line:#d5dae3;--acc:#2563eb;--accfg:#fff}
-:root[data-theme=dark]{color-scheme:dark;--bg:#0f1218;--fg:#e8ebf0;--mut:#9aa4b2;--card:#181d27;--line:#2a3140;--acc:#4d8dff;--accfg:#0b0f16}
-*{box-sizing:border-box}[hidden]{display:none!important}
-body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
-a{color:var(--acc)}:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
-button,.btn{font:inherit;cursor:pointer;border:1px solid var(--line);background:var(--card);color:var(--fg);border-radius:8px;padding:.45rem .8rem}
-.btn{display:inline-block;text-decoration:none}button:hover,.btn:hover{border-color:var(--acc)}button:disabled{opacity:.55;cursor:default}
-.primary{background:var(--acc);color:var(--accfg);border-color:var(--acc)}
-.sr{position:absolute;left:-9999px}.sr:focus-visible{left:.5rem;top:.5rem;z-index:30;padding:.45rem .8rem;background:var(--bg);border-radius:8px}
-kbd{background:var(--card);border:1px solid var(--line);border-bottom-width:2px;border-radius:5px;padding:0 .35rem;font:.85em ui-monospace,monospace}
-.notice{margin:0;padding:.6rem .9rem;background:var(--card);border-bottom:1px solid var(--line)}`
-
-const landingCSS = baseCSS + `
-main{max-width:52rem;margin:0 auto;padding:2rem 1.25rem 4rem}
-h1{font-size:2.2rem;line-height:1.15;margin:.2rem 0}h2{margin-top:2.4rem}.lead{font-size:1.2rem;color:var(--mut)}
-#drop{display:block;margin:1.6rem 0 .6rem;padding:2.4rem 1rem;border:2px dashed var(--line);border-radius:14px;text-align:center;background:var(--card);cursor:pointer}
-#drop.over,#drop:focus-within{border-color:var(--acc)}#drop input{position:absolute;opacity:0;width:1px;height:1px}
-#engine,#handoff{font-size:.9rem;color:var(--mut)}#engine[data-state=ready]::before{content:"● ";color:#15803d}#handoff:empty{display:none}
-ul.f{padding-left:1.1rem}table{border-collapse:collapse}td,th{padding:.25rem .9rem .25rem 0;text-align:left;vertical-align:top;font-weight:400}
-footer{margin-top:3rem;color:var(--mut);font-size:.9rem}`
-
-const editorCSS = baseCSS + `
-html,body{height:100%;overflow:hidden}body{display:flex;flex-direction:column}
-#bar{display:flex;gap:.4rem;flex-wrap:wrap;align-items:center;padding:.4rem .6rem;border-bottom:1px solid var(--line);background:var(--card)}
-#bar .sp{flex:1}#bar .gap{width:.5rem}#bar h1{font-size:1rem;margin:0 .6rem 0 0}#bar button{padding:.3rem .65rem}
-#narrow{display:none;font-size:.9rem}@media(max-width:759px){#narrow{display:block}}
-#mygo{flex:1;min-height:0;position:relative}#loading{position:absolute;inset:0;display:grid;place-items:center;color:var(--mut);pointer-events:none}
-#preview{position:fixed;display:none;pointer-events:none;z-index:2;border-radius:2px}
-#foot{display:flex;gap:1rem;align-items:baseline;padding:.2rem .7rem;font-size:.85rem;color:var(--mut);border-top:1px solid var(--line);min-height:1.7rem}
-#status{flex:1;min-width:0}#foot nav{white-space:nowrap}
-dialog{background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:12px;max-width:32rem;padding:1.2rem}dialog::backdrop{background:rgba(0,0,0,.5)}
-dialog h2{margin:0 0 .6rem;font-size:1.15rem}dialog .muted{color:var(--mut);font-size:.85rem;margin:.4rem 0}progress{display:block;width:22rem;max-width:100%;height:1rem;margin:.8rem 0;accent-color:var(--acc)}
-th,td{padding:.15rem .8rem .15rem 0;text-align:left;vertical-align:top;font-weight:400}
-#fatal{position:fixed;inset:0;z-index:20;display:grid;place-items:center;background:rgba(0,0,0,.6)}
-#fatal div{background:var(--bg);border:1px solid var(--line);border-radius:12px;max-width:30rem;padding:1.2rem;margin:1rem}`
-
-const notFoundCSS = baseCSS + `
-main{max-width:40rem;margin:0 auto;padding:4rem 1.25rem}h1{font-size:2rem;margin:0 0 .5rem}`
-
-// shortcuts are the keys of the editor, as both pages list them.
-var shortcuts = [][2]string{
-	{"Space", "Play or pause"},
-	{"S", "Split the clip at the playhead"},
-	{"Delete or Backspace", "Delete the selected clip"},
-	{"← / →", "Move the playhead by 0.1 s"},
-	{"Ctrl/⌘ Z", "Undo"},
-	{"Ctrl/⌘ Shift Z, or Ctrl Y", "Redo"},
-	{"Ctrl/⌘ + wheel", "Zoom the timeline"},
-	{"Wheel", "Scroll the timeline"},
-	{"Drag a clip", "Move it, also to another track of its kind; it snaps to the playhead and to other clips"},
-	{"Drag the edge of a clip", "Trim it"},
-	{"Click the ruler", "Move the playhead"},
+// shortcut is one line of the lists of shortcuts: what is pressed, or done
+// with the mouse, and what that does.
+type shortcut struct {
+	// keys are the keys, apart by spaces, with "or" between two ways of
+	// pressing; mouse is what the pointer does, alone or with the keys held.
+	keys, mouse string
+	does        string
 }
 
-// tools are the buttons of the editor's bar that run a command of the
-// editor (internal/editor: Command). What a button shows is its name.
-var tools = []struct {
-	cmd, label string
-	primary    bool
-	gapBefore  bool
+// shortcuts are the keys of the editor and what the mouse does on its
+// timeline, as both pages list them, in groups.
+var shortcuts = []struct {
+	name string
+	list []shortcut
 }{
-	{cmd: "open", label: "Open media", primary: true},
-	{cmd: "text", label: "Add text"},
-	{cmd: "play", label: "Play", gapBefore: true},
-	{cmd: "split", label: "Split"},
-	{cmd: "delete", label: "Delete"},
-	{cmd: "undo", label: "Undo"},
-	{cmd: "redo", label: "Redo"},
-	{cmd: "save", label: "Save project", gapBefore: true},
-	{cmd: "load", label: "Load project"},
-	{cmd: "export", label: "Export MP4", primary: true},
+	{"Playback", []shortcut{
+		{keys: "Space", does: "Play or pause"},
+		{keys: "← →", does: "Step one frame back or forward"},
+		{keys: "Shift ← →", does: "Jump one second"},
+		{keys: "Home End", does: "Go to the start or the end"},
+	}},
+	{"Editing", []shortcut{
+		{keys: "S", does: "Split the clip at the playhead"},
+		{keys: "Delete or Backspace", does: "Delete the selected clip"},
+		{keys: "Ctrl/⌘ Z", does: "Undo"},
+		{keys: "Ctrl/⌘ Shift Z or Ctrl Y", does: "Redo"},
+		{keys: "Esc", does: "Cancel a drag, or deselect"},
+	}},
+	{"Timeline", []shortcut{
+		{keys: "+ −", does: "Zoom in or out"},
+		{keys: "F", does: "Fit the whole film"},
+		{keys: "Ctrl/⌘", mouse: "wheel", does: "Zoom at the pointer"},
+		{mouse: "Wheel", does: "Scroll"},
+		{mouse: "Drag a clip", does: "Move it; it snaps to the playhead and to other clips"},
+		{mouse: "Drag a clip up or down", does: "Move it to another track of its kind"},
+		{mouse: "Drag an end of a clip", does: "Trim it"},
+		{mouse: "Click the ruler", does: "Move the playhead"},
+	}},
+	{"Project", []shortcut{
+		{keys: "Ctrl/⌘ S", does: "Save the project"},
+		{keys: "?", does: "Show this list in the editor"},
+		{keys: "F6", does: "Move between toolbar and editor"},
+	}},
+}
+
+// tool is a button of the editor's bar that runs a command of the editor
+// (internal/editor: Command). What a button shows is its name.
+type tool struct {
+	cmd, label string
+	hint       string // what it does, with its key
+	// idle is a command with nothing to do in an empty project. The editor
+	// says when that changes (bridge.js: SSVE.toolbar).
+	idle bool
+}
+
+// The buttons of the bar, in the groups a thin line parts. Play is a button
+// too, for who cannot see the one under the preview: it shows when the
+// keyboard reaches it.
+var (
+	toolsMedia   = []tool{{cmd: "open", label: "Open media", hint: "Add video, pictures or sound"}, {cmd: "text", label: "Add text", hint: "Add a text at the playhead"}}
+	toolPlay     = tool{cmd: "play", label: "Play", hint: "Play or pause (Space)"}
+	toolsHistory = []tool{{cmd: "undo", label: "Undo", hint: "Undo (Ctrl/⌘ Z)", idle: true}, {cmd: "redo", label: "Redo", hint: "Redo (Ctrl/⌘ Shift Z)", idle: true}}
+	toolsClip    = []tool{{cmd: "split", label: "Split", hint: "Split the clip at the playhead (S)", idle: true}, {cmd: "delete", label: "Delete", hint: "Delete the selected clip (Delete)", idle: true}}
+	toolsProject = []tool{{cmd: "save", label: "Save project", hint: "Save the project as a file (Ctrl/⌘ S)"}, {cmd: "load", label: "Load project", hint: "Open a project file"}}
+	toolExport   = tool{cmd: "export", label: "Export MP4", hint: "Make the film"}
+)
+
+// formats are the sizes of film the export offers: those of
+// internal/editor: Formats, with the shape each is drawn as.
+var formats = []struct {
+	name          string
+	width, height int
+	shape         string
+}{
+	{"1080p 16:9", 1920, 1080, "r169"},
+	{"720p 16:9", 1280, 720, "r169"},
+	{"Vertical 9:16", 1080, 1920, "r916"},
+	{"Square 1:1", 1080, 1080, "r11"},
+}
+
+// qualities are how finely the film is encoded (bridge.js: QUALITY).
+var qualities = []struct{ value, name, hint string }{
+	{"standard", "Standard", "Smaller file"},
+	{"high", "High", "Sharper picture"},
 }
 
 // page is what the head of a page says about it.
@@ -119,7 +132,9 @@ func head(p page, r refs) g.Node {
 		TitleEl(g.Text(p.title)),
 		Meta(Name("description"), Content(p.desc)),
 		g.If(!p.listed, Meta(Name("robots"), Content("noindex"))),
-		Meta(Name("theme-color"), Content("#2563eb")),
+		// The browser's own bars take the colour of the page behind them.
+		Meta(Name("theme-color"), Content(palette.Light.Background), g.Attr("media", "(prefers-color-scheme: light)")),
+		Meta(Name("theme-color"), Content(palette.Dark.Background), g.Attr("media", "(prefers-color-scheme: dark)")),
 		Link(Rel("icon"), Href(r.favicon), g.Attr("sizes", "48x48")),
 		Link(Rel("icon"), Href(r.icon), Type("image/svg+xml")),
 		Link(Rel("apple-touch-icon"), Href(r.touch)),
@@ -145,11 +160,28 @@ func head(p page, r refs) g.Node {
 			Meta(Name("twitter:image"), Content(Origin+r.og)),
 		)
 	}
-	nodes = append(nodes, StyleEl(g.Raw(p.css)))
+	nodes = append(nodes,
+		StyleEl(g.Raw(p.css)),
+		// The look the visitor chose is set before the page is painted: this
+		// script is small, and waited for.
+		Script(Src(r.theme)),
+	)
 	return Head(nodes...)
 }
 
-// license is the notice both pages end with: the site is AGPL software, so
+// brand is the site's mark and name, as a link to the landing page.
+func brand() g.Node {
+	return A(Class("brand"), Href("/"), g.Raw(markArt), g.Text("SSVE"))
+}
+
+// themeButton changes the look of the site: as the system has it, light,
+// or dark (theme.js). What it shows after its mark is the look chosen.
+func themeButton() g.Node {
+	return Button(ID("btn-theme"), Type("button"), Title("Change the look: as the system, light or dark"),
+		g.Raw(themeArt), Span(Class("vh"), g.Text("Theme: ")), Span(ID("theme-name"), g.Text("Auto")))
+}
+
+// license is the notice the pages end with: the site is AGPL software, so
 // whoever uses it is told where its source is.
 func license() g.Node {
 	return g.Group{
@@ -166,49 +198,115 @@ func noScript() g.Node {
 	return NoScript(P(Class("notice"), g.Text("SSVE needs JavaScript and WebAssembly: the editor is a program that runs in this page, on your device. Turn JavaScript on for this site to use it.")))
 }
 
-func shortcutRows() g.Node {
-	rows := make(g.Group, 0, len(shortcuts))
-	for _, s := range shortcuts {
-		rows = append(rows, Tr(Th(Scope("row"), Kbd(g.Text(s[0]))), Td(g.Text(s[1]))))
+// pressed writes what a shortcut is pressed with: each key on a key cap.
+func pressed(s shortcut) g.Node {
+	var out g.Group
+	for i, k := range strings.Fields(s.keys) {
+		if i > 0 {
+			out = append(out, g.Text(" "))
+		}
+		if k == "or" {
+			out = append(out, g.Text("or"))
+			continue
+		}
+		out = append(out, Kbd(g.Text(k)))
 	}
-	return rows
+	if s.keys != "" && s.mouse != "" {
+		out = append(out, g.Text(" + "))
+	}
+	return append(out, g.Text(s.mouse))
+}
+
+// shortcutLists is every group of shortcuts as a table under its name. On
+// the landing page each is a card.
+func shortcutLists(card bool) g.Node {
+	lists := make(g.Group, 0, len(shortcuts))
+	for _, group := range shortcuts {
+		rows := make(g.Group, 0, len(group.list))
+		for _, s := range group.list {
+			rows = append(rows, Tr(Th(Scope("row"), pressed(s)), Td(g.Text(s.does))))
+		}
+		lists = append(lists, Section(g.If(card, Class("card")), H3(g.Text(group.name)), Table(TBody(rows))))
+	}
+	return Div(Class("keys"), lists)
+}
+
+// feature is one card of what the editor does.
+func feature(dot, title, text string) g.Node {
+	return Li(Class("card"), H3(Span(Class("dot "+dot)), g.Text(title)), P(g.Text(text)))
 }
 
 // landingPage is / : what SSVE is, and the way into the editor.
 func landingPage(r refs) ([]byte, error) {
 	p := page{title: siteName, desc: landingDesc, path: "/", css: landingCSS, listed: true}
+	checks := make(g.Group, 0, 4)
+	for _, c := range []string{"No upload", "No account", "No analytics", "No third-party requests"} {
+		checks = append(checks, Li(g.Raw(checkArt), g.Text(c)))
+	}
 	return render(Doctype(HTML(Lang("en"),
 		head(p, r),
 		Body(
 			A(Href("#main"), Class("sr"), g.Text("Skip to content")),
 			noScript(),
-			Main(ID("main"),
-				H1(g.Text("Super Simple Video Editor")),
-				P(Class("lead"), g.Text("Cut, trim, add text and background music, then export an MP4. It all happens on your device.")),
-				Label(ID("drop"), For("files"),
-					Strong(g.Text("Drop video, audio or image files here")),
-					Br(), g.Text("or press to choose files"),
-					Input(ID("files"), Type("file"), Multiple(), Accept("video/*,audio/*,image/*")),
+			Header(Class("wrap top"),
+				brand(),
+				Nav(Aria("label", "Site"),
+					A(Class("link"), Href("#features"), g.Text("Features")),
+					A(Class("link"), Href("#shortcuts"), g.Text("Shortcuts")),
+					A(Class("link"), Href(Repo), g.Text("Source")),
+					themeButton(),
+					A(Class("btn"), Href("/editor/"), g.Text("Open editor")),
 				),
-				P(ID("handoff"), Role("status")),
-				P(
-					A(Class("btn primary"), Href("/editor/"), g.Text("Open the editor")),
-					g.Text(" "),
-					Span(ID("engine"), Role("status")),
+			),
+			Main(ID("main"), Class("wrap"),
+				Div(Class("hero"),
+					Div(
+						P(Class("eyebrow"), g.Text("Free · private · no account")),
+						H1(g.Text("Super Simple Video Editor")),
+						P(Class("lead"), g.Text("Cut, trim, add text and background music, then export an MP4. It all happens on your device.")),
+						P(Class("cta"),
+							A(Class("btn primary big"), Href("/editor/"), g.Text("Open editor")),
+							Span(ID("engine"), Role("status")),
+						),
+						Label(ID("drop"), For("files"),
+							Span(Class("tile"), g.Raw(dropArt)),
+							Span(
+								Strong(g.Text("Drop video, audio or image files here")),
+								Small(g.Text("or browse for them. They open in the editor and never leave this device.")),
+							),
+							Input(ID("files"), Type("file"), Multiple(), Accept("video/*,audio/*,image/*")),
+						),
+						P(ID("handoff"), Role("status")),
+					),
+					Figure(Class("art"), g.Raw(editorArt())),
 				),
-				H2(g.Text("Private by design")),
-				P(g.Text("Your videos never leave this device. There is no upload, no account, no analytics and no third-party request: the editor and the video encoder run locally in your browser, and projects are saved as files you keep.")),
-				H2(g.Text("What you can do")),
-				Ul(Class("f"),
-					Li(g.Text("Arrange clips and photos on a four-track timeline: Video, Audio, Music and Text.")),
-					Li(g.Text("Trim, split, move and delete clips with snapping, undo and redo.")),
-					Li(g.Text("Add text overlays with fade-in and fade-out; set the volume of each track, or mute it.")),
-					Li(g.Text("Export MP4 with WebCodecs H.264 + AAC/Opus, encoded by your own computer.")),
-					Li(g.Text("Save a project as a small JSON file. Open it later, add the same media files, and they are linked again.")),
+				Section(Class("card private"), Aria("labelledby", "private"),
+					Div(
+						H2(ID("private"), g.Text("Private by design")),
+						P(g.Text("Your videos never leave this device. The editor and the video encoder run locally in your browser, and projects are saved as files you keep.")),
+					),
+					Ul(Class("checks"), checks),
 				),
-				H2(g.Text("Keyboard shortcuts")),
-				Table(Caption(Class("sr"), g.Text("Keyboard shortcuts of the editor")), TBody(shortcutRows())),
-				Footer(
+				Section(ID("features"), Aria("labelledby", "features-title"),
+					H2(ID("features-title"), g.Text("What you can do")),
+					P(Class("sub"), g.Text("Everything a short film needs, and nothing to learn first.")),
+					Ul(Class("grid"),
+						feature("d1", "A four-track timeline", "Video, Audio, Music and Text: a track for each part of a film, with photos beside the video clips."),
+						feature("d2", "Trim, split and snap", "Drag a clip to move it, or one of its ends to trim it. A guide shows where it snaps, and undo takes back any step."),
+						feature("d3", "Clean titles", "Titles in three sizes, three positions and five colors, with a readable backdrop and soft fades."),
+						feature("d4", "Sound in balance", "Set the volume of the clips, the voice and the music one by one, or mute any of them."),
+						feature("d5", "MP4 in four formats", "1080p, 720p, vertical or square, in two qualities. WebCodecs H.264 + AAC/Opus, encoded on your device."),
+						feature("d6", "Projects are files", "Save a project as a small JSON file. Open it later, add the same media files, and they are linked again."),
+					),
+				),
+				Section(ID("shortcuts"), Aria("labelledby", "shortcuts-title"),
+					H2(ID("shortcuts-title"), g.Text("Keyboard shortcuts")),
+					P(Class("sub"), g.Text("Each of them is also a button, a drag or a click.")),
+					shortcutLists(true),
+				),
+			),
+			Footer(Class("wrap"),
+				Div(Class("foot"),
 					P(g.Text("Exporting needs a browser with WebCodecs (a recent Chrome, Edge, Safari or Firefox). Editing works wherever WebAssembly and WebGL 2 do, on a screen at least 760 pixels wide.")),
 					P(license()),
 				),
@@ -218,29 +316,68 @@ func landingPage(r refs) ([]byte, error) {
 	)))
 }
 
+// barButton is a button of the editor's bar. Its command comes last in its
+// tag, after what it is and how it looks.
+func barButton(t tool, more ...g.Node) g.Node {
+	nodes := []g.Node{Type("button")}
+	nodes = append(nodes, more...)
+	nodes = append(nodes, Title(t.hint), g.If(t.idle, Aria("disabled", "true")), Data("cmd", t.cmd), g.Text(t.label))
+	return Button(nodes...)
+}
+
+// choice is one of a set of options of a dialog: a radio button drawn as a
+// card, named by what the card says.
+func choice(set, value, class string, checked bool, body ...g.Node) g.Node {
+	return Label(Class(strings.TrimSpace("opt "+class)),
+		Input(Type("radio"), Name(set), Value(value), g.If(checked, Checked())),
+		Span(body...),
+	)
+}
+
 // editorPage is /editor/ : the page around the editor's canvas. Its bar is
 // made of real buttons, each named by what it shows; the editor itself
-// draws everything below it.
+// draws everything below it, in the same colours and type.
 func editorPage(r refs) ([]byte, error) {
 	p := page{title: "Editor – SSVE", desc: editorDesc, path: "/editor/", css: editorCSS}
-	bar := g.Group{H1(g.Text("SSVE"))}
-	for _, t := range tools {
-		bar = append(bar,
-			g.If(t.gapBefore, Span(Class("gap"))),
-			Button(Type("button"), g.If(t.cmd == "play", ID("btn-play")), g.If(t.primary, Class("primary")), Data("cmd", t.cmd), g.Text(t.label)),
-		)
+	sep := func() g.Node { return Span(Class("sep")) }
+	buttons := func(tools []tool) g.Group {
+		out := make(g.Group, 0, len(tools))
+		for _, t := range tools {
+			out = append(out, barButton(t))
+		}
+		return out
 	}
-	bar = append(bar,
-		Span(Class("sp")),
-		Button(ID("btn-shortcuts"), Type("button"), g.Text("Shortcuts")),
-		Button(ID("btn-theme"), Type("button"), g.Text("Theme: auto")),
-		A(Href("/"), g.Text("Home")),
+	// The bar has two halves: what makes the film, at its start, and what
+	// keeps and shows it, at its end. A window too narrow for both in one
+	// row has them in two.
+	making := Div(Class("grp"),
+		H1(brand()), sep(),
+		buttons(toolsMedia), barButton(toolPlay, ID("btn-play"), Class("sr")), sep(),
+		buttons(toolsHistory), sep(),
+		buttons(toolsClip),
 	)
+	keeping := Div(Class("grp grp-end"),
+		buttons(toolsProject), sep(),
+		Button(ID("btn-shortcuts"), Type("button"), Title("Keyboard shortcuts (?)"), g.Text("Shortcuts")),
+		themeButton(), sep(),
+		barButton(toolExport, Class("primary")),
+	)
+
+	sizes := make(g.Group, 0, len(formats))
+	for _, f := range formats {
+		sizes = append(sizes, choice("export-format", fmt.Sprintf("%dx%d", f.width, f.height), "", false,
+			I(Class("ar "+f.shape)), B(g.Text(f.name)), Small(g.Text(fmt.Sprintf("%d × %d", f.width, f.height)))))
+	}
+	grades := make(g.Group, 0, len(qualities))
+	for i, q := range qualities {
+		grades = append(grades, choice("export-quality", q.value, "plain", i == 0, B(g.Text(q.name)), Small(g.Text(q.hint))))
+	}
+
 	return render(Doctype(HTML(Lang("en"),
 		head(p, r),
 		Body(
 			noScript(),
-			Header(ID("bar"), bar),
+			Header(ID("bar"), making, keeping),
 			P(ID("narrow"), Class("notice"), g.Text("The editor is made for a screen at least 760 pixels wide. On this one its panels overlap: turn the device sideways, or use a larger screen.")),
 			Div(ID("mygo"), Role("application"), Aria("label", "Video editor"),
 				Div(ID("loading"), g.Text("Loading the editor…")),
@@ -248,21 +385,49 @@ func editorPage(r refs) ([]byte, error) {
 			Canvas(ID("preview"), Aria("hidden", "true")),
 			Footer(ID("foot"),
 				Div(ID("status"), Role("status"), Aria("live", "polite")),
-				Nav(Aria("label", "About"), license()),
+				Nav(Aria("label", "About"),
+					A(Href(Repo+"/blob/main/LICENSE"), g.Text("AGPL-3.0")),
+					g.Text(" · "),
+					A(Href(Repo), g.Text("Source code")),
+					g.Text(" · "),
+					A(Href("/licenses.txt"), g.Text("Third-party licenses")),
+				),
 			),
 			Input(ID("file-input"), Type("file"), Multiple(), Accept("video/*,audio/*,image/*"), g.Attr("hidden"), Aria("label", "Media files")),
 			Input(ID("project-input"), Type("file"), Accept(".json,.ssve,application/json"), g.Attr("hidden"), Aria("label", "Project file")),
 			Dialog(ID("shortcuts"), Aria("labelledby", "shortcuts-title"),
 				H2(ID("shortcuts-title"), g.Text("Keyboard shortcuts")),
-				Table(TBody(shortcutRows())),
-				P(Button(ID("btn-shortcuts-close"), Type("button"), g.Text("Close"))),
+				shortcutLists(false),
+				P(Class("end"),
+					Span(Class("muted"), g.Text("Press "), Kbd(g.Text("?")), g.Text(" in the editor to see these again.")),
+					Button(ID("btn-shortcuts-close"), Type("button"), g.Text("Close")),
+				),
 			),
+			// The export is one dialog in two steps: what film to make, then
+			// the making of it.
 			Dialog(ID("export-dialog"), Aria("labelledby", "export-title"),
-				H2(ID("export-title"), g.Text("Exporting")),
-				P(ID("export-step"), g.Text("Getting ready…")),
-				Progress(ID("export-progress"), Max("1"), Aria("labelledby", "export-title")),
-				P(Class("muted"), g.Text("Keep this tab in front: a browser slows down the work of a tab in the background.")),
-				P(Button(ID("export-cancel"), Type("button"), g.Text("Cancel"))),
+				H2(ID("export-title"), g.Text("Export MP4")),
+				Div(ID("export-options"),
+					FieldSet(Class("opts"), Legend(g.Text("Format")), sizes),
+					FieldSet(Class("opts"), Legend(g.Text("Quality")), grades),
+					P(ID("export-summary"), Class("muted num")),
+					P(ID("export-plan"), Class("muted")),
+					P(Class("end"),
+						Button(ID("export-close"), Type("button"), g.Text("Close")),
+						Button(ID("export-start"), Type("button"), Class("primary"), AutoFocus(), g.Text("Export MP4")),
+					),
+				),
+				Div(ID("export-run"), TabIndex("-1"), g.Attr("hidden"),
+					P(Class("line"), Span(ID("export-step"), g.Text("Getting ready…")), Span(ID("export-percent"), Class("num"))),
+					Progress(ID("export-progress"), Max("1"), Aria("labelledby", "export-title")),
+					Dl(Class("facts"),
+						Dt(g.Text("Elapsed")), Dd(ID("export-elapsed"), g.Text("0:00")),
+						Dt(g.Text("Remaining")), Dd(ID("export-eta"), g.Text("–")),
+						Dt(g.Text("Codec")), Dd(ID("export-codec"), g.Text("–")),
+					),
+					P(Class("muted"), g.Text("Keep this tab in front: a browser slows down the work of a tab in the background.")),
+					P(Class("end"), Button(ID("export-cancel"), Type("button"), g.Text("Cancel"))),
+				),
 			),
 			Div(ID("fatal"), Role("alert"), g.Attr("hidden"),
 				Div(
@@ -284,12 +449,16 @@ func notFoundPage(r refs) ([]byte, error) {
 		head(p, r),
 		Body(
 			Main(
-				H1(g.Text("Page not found")),
-				P(g.Text("There is nothing at this address.")),
-				P(
-					A(Class("btn primary"), Href("/editor/"), g.Text("Open the editor")),
-					g.Text(" "),
-					A(Class("btn"), Href("/"), g.Text("Go to the start page")),
+				Div(Class("lost"),
+					brand(),
+					g.Raw(lostArt()),
+					P(Class("code"), g.Text("Error 404")),
+					H1(g.Text("Page not found")),
+					P(g.Text("There is nothing at this address. The editor is one step away.")),
+					P(Class("cta"),
+						A(Class("btn primary"), Href("/editor/"), g.Text("Open editor")),
+						A(Class("btn"), Href("/"), g.Text("Go to the start page")),
+					),
 				),
 			),
 		),

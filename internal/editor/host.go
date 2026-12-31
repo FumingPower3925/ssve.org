@@ -34,6 +34,12 @@ type Host interface {
 	Export() error
 	// Status shows a message where the host has a place for one.
 	Status(msg string)
+	// Toolbar says which commands would do something now, for a host that
+	// has buttons for them. It is told when that changes, and only then.
+	Toolbar(Toolbar)
+	// Help shows the keyboard shortcuts, and reports whether the host has
+	// a list of them to show.
+	Help() bool
 }
 
 // Picture is what the preview shows: one frame of a project of a size.
@@ -42,6 +48,18 @@ type Picture struct {
 	Height  int            `json:"height"`
 	Frame   timeline.Frame `json:"frame"`
 	Playing bool           `json:"playing"`
+	// Empty says that the film has no clip yet: there is nothing to show,
+	// and the view says what to do about it in the preview's place.
+	Empty bool `json:"empty"`
+}
+
+// Toolbar is which commands would do something now: what a host shows as
+// available on the buttons it has for them.
+type Toolbar struct {
+	CanUndo   bool `json:"canUndo"`
+	CanRedo   bool `json:"canRedo"`
+	CanSplit  bool `json:"canSplit"`
+	CanDelete bool `json:"canDelete"`
 }
 
 // Media is a file the host holds and offers to the project.

@@ -47,10 +47,15 @@ accept.
   short: the model knows nothing of the interface, the interface nothing of
   the browser, and the JavaScript holds only what must be done with the
   browser's own media APIs. The Go program never holds media bytes.
-- **Project files stay readable.** A change to the format of
-  `internal/project` needs a new version number and a test that files of the
-  version before it are still opened, or refused with a message a user can
-  act on.
+- **Project files stay readable.** A member added to the format of
+  `internal/project` is optional and left out of the file at its zero value,
+  so that files written before it open as they did and are written as they
+  were, with a test that says so. Any other change to the format needs a new
+  version number and a test that files of the version before it are still
+  opened, or refused with a message a user can act on.
+- **One look.** The colours, corner radii and font size of the pages and of
+  the editor come from `internal/palette`, in light and in dark; its test
+  holds every pair of text and background to a contrast of at least 4.5:1.
 - **Accessibility is part of done.** The pages must work with a keyboard and
   a screen reader; controls are real HTML elements with visible names.
 

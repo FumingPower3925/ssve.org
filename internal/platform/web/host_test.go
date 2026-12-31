@@ -19,11 +19,11 @@ type page struct {
 	obj   js.Value
 	calls []string
 	last  map[string][]js.Value
-	// answer is what startExport returns.
-	answer any
+	// answer is what startExport returns, and help what help does.
+	answer, help any
 }
 
-var pageFuncs = []string{"ready", "present", "placePreview", "bind", "reset", "pickMedia", "pickProject", "saveFile", "startExport", "status"}
+var pageFuncs = []string{"ready", "present", "placePreview", "bind", "reset", "pickMedia", "pickProject", "saveFile", "startExport", "status", "toolbar", "help"}
 
 func newPage(t *testing.T) *page {
 	t.Helper()
@@ -32,8 +32,11 @@ func newPage(t *testing.T) *page {
 		f := js.FuncOf(func(_ js.Value, args []js.Value) any {
 			p.calls = append(p.calls, name)
 			p.last[name] = args
-			if name == "startExport" {
+			switch name {
+			case "startExport":
 				return p.answer
+			case "help":
+				return p.help
 			}
 			return nil
 		})
@@ -120,7 +123,7 @@ func TestHostStartsInOrder(t *testing.T) {
 		t.Fatalf("the page was called before Ready: %v", p.calls)
 	}
 	api := js.Global().Get("SSVEGo")
-	want := []string{"addAssets", "command", "exportBegin", "exportCompose", "loadProject", "muxAbort", "muxAudio", "muxBegin", "muxFinish", "muxVideo", "notify", "refuseProject", "state"}
+	want := []string{"addAssets", "command", "exportBegin", "exportCompose", "loadProject", "muxAbort", "muxAudio", "muxBegin", "muxFinish", "muxVideo", "notify", "refuseProject", "setFormat", "state"}
 	keys := js.Global().Get("Object").Call("keys", api)
 	var got []string
 	for i := range keys.Length() {
@@ -151,8 +154,12 @@ func TestCallsToThePageNeverPanic(t *testing.T) {
 		h.Bind("a1", "f1")
 		h.Reset()
 		h.Status("hello")
+		h.Toolbar(editor.Toolbar{CanUndo: true})
 		if h.PickMedia() != nil || h.PickProject() != nil || h.SaveFile("a", "b", []byte{1}) != nil || h.Export() != nil {
 			t.Errorf("%s: an error from a page that is not there", name)
+		}
+		if h.Help() {
+			t.Errorf("%s: a list of shortcuts from a page that is not there", name)
 		}
 	}
 	// a page whose script throws is logged and survived
@@ -165,8 +172,12 @@ func TestCallsToThePageNeverPanic(t *testing.T) {
 	h.Ready()
 	h.Status("x")
 	h.Present(editor.Picture{})
+	h.Toolbar(editor.Toolbar{})
 	if err := h.Export(); err != nil {
 		t.Fatalf("%v", err)
+	}
+	if h.Help() {
+		t.Fatal("a page that throws showed its shortcuts")
 	}
 }
 
@@ -195,6 +206,38 @@ func TestHostTalksToThePage(t *testing.T) {
 	if a := p.last["placePreview"]; a[0].Float() != 10 || a[3].Float() != 180 {
 		t.Fatal("placePreview")
 	}
+	// the buttons are told what they can do: undo the import, delete the clip it selected
+	if a := p.last["toolbar"]; p.count("toolbar") != 1 || len(a) != 4 || !a[0].Bool() || a[1].Bool() || a[2].Bool() || !a[3].Bool() {
+		t.Fatalf("toolbar: %d calls, the last with %v", p.count("toolbar"), a)
+	}
+	ok(t, "command", "forward")
+	ok(t, "command", "forward")
+	ok(t, "command", "forward") // a tenth of a second into the clips: far enough from their start to split
+	if a := p.last["toolbar"]; p.count("toolbar") != 2 || !a[2].Bool() {
+		t.Fatalf("toolbar with the playhead inside a clip: %d calls, the last with %v", p.count("toolbar"), a)
+	}
+	ok(t, "command", "start")
+	// the page has a list of the shortcuts, or else the status line names them
+	p.help = true
+	ok(t, "command", "help")
+	if p.count("help") != 1 || strings.HasPrefix(c.Status(), "Space plays.") {
+		t.Fatalf("help: %v, %q", p.calls, c.Status())
+	}
+	p.help = nil
+	ok(t, "command", "help")
+	if p.count("help") != 2 || !strings.HasPrefix(c.Status(), "Space plays.") {
+		t.Fatalf("help without a list: %q", c.Status())
+	}
+	// the film takes a size on offer, and no other
+	ok(t, "setFormat", 1080, 1920)
+	if st := ok(t, "state"); st.Get("width").Int() != 1080 || st.Get("height").Int() != 1920 || c.Format() != 2 {
+		t.Fatalf("setFormat: %d by %d", st.Get("width").Int(), st.Get("height").Int())
+	}
+	ok(t, "setFormat", 1000, 1000)
+	if st := ok(t, "state"); st.Get("width").Int() != 1080 || st.Get("status").String() != "1000 × 1000 is not a size of film on offer." {
+		t.Fatalf("setFormat of a size not on offer: %s", st.Get("status").String())
+	}
+	ok(t, "setFormat", 1280, 720)
 
 	ok(t, "command", "play")
 	if !c.Playing() {
@@ -220,7 +263,9 @@ func TestHostTalksToThePage(t *testing.T) {
 	}
 	st := ok(t, "state")
 	if st.Get("dirty").Bool() || st.Get("exporting").Bool() || st.Get("assets").Int() != 2 || st.Get("clips").Int() != 2 ||
-		st.Get("missing").Length() != 0 || st.Get("duration").Int() != 3000000 || st.Get("status").String() != "from the page" {
+		st.Get("missing").Length() != 0 || st.Get("duration").Int() != 3000000 || st.Get("status").String() != "from the page" ||
+		st.Get("width").Int() != 1280 || st.Get("height").Int() != 720 || st.Get("fps").Float() != 30 ||
+		!st.Get("canUndo").Bool() || st.Get("canSplit").Bool() || !st.Get("canDelete").Bool() {
 		t.Fatalf("state %s", js.Global().Get("JSON").Call("stringify", st).String())
 	}
 
@@ -386,6 +431,7 @@ func TestMalformedCallsAreRefused(t *testing.T) {
 	calls := map[string][][]any{
 		"command":       {{}, {7}, {js.Null()}, {"no-such-command"}, {strings.Repeat("x", 33)}, {obj(`{}`)}},
 		"notify":        {{}, {1}, {strings.Repeat("x", maxMessage+1)}, {js.Undefined()}},
+		"setFormat":     {{}, {1080}, {"1080", 1920}, {1080, "1920"}, {1080.5, 1920}, {1080, 1919.5}, {0, 0}, {1080, 0}, {-1080, 1920}, {1080, nan}, {1e9, 1e9}, {js.Null(), 1080}},
 		"addAssets":     {{}, {5}, {"not json"}, {`{"key":"x"}`}, {`[{"key":"k","surprise":1}]`}, {`[{"key":"k","duration":1.5}]`}, {`[{"key":1}]`}, {long}, {obj(`[]`)}},
 		"loadProject":   {{}, {"a string"}, {js.Global().Get("Uint8Array").New(8<<20 + 1)}, {f64}, {js.Null()}},
 		"refuseProject": {{}, {u8(1)}, {u8(1), "big"}, {u8(1), -1}, {u8(1), nan}, {"head", 5}, {js.Global().Get("Uint8Array").New(1 << 20), 5}},
@@ -460,6 +506,7 @@ func TestAPanicIsAnError(t *testing.T) {
 	})
 	for name, args := range map[string][]any{
 		"command": {"play"}, "state": nil, "notify": {"x"}, "addAssets": {"[]"}, "exportBegin": nil, "muxAbort": {"export-1"}, "exportCompose": {"export-1", 0},
+		"setFormat": {1080, 1080},
 	} {
 		if _, err := ask(t, name, args...); !strings.HasPrefix(err, "internal error in "+name+": ") {
 			t.Errorf("%s: %q", name, err)

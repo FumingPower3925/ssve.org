@@ -61,6 +61,7 @@ func (c *Controller) ImportAssets(list []Media) []Imported {
 	}
 
 	q := c.ed.Project()
+	first := q.Duration() == 0 // the film gets its first clip
 	taken := map[string]bool{} // assets that get their file from this batch
 	added, relinked, lastClip, firstErr := 0, 0, "", ""
 	for i, m := range list {
@@ -89,6 +90,9 @@ func (c *Controller) ImportAssets(list []Media) []Imported {
 		c.touch(ChangedProject)
 		if lastClip != "" {
 			c.selectClip(lastClip)
+		}
+		if first {
+			c.fit(true) // a long first clip shows whole
 		}
 	}
 	for i, m := range list {
@@ -207,6 +211,42 @@ func (c *Controller) AddToTimeline(assetID string, kind timeline.TrackKind) {
 		c.sayf("No room at the playhead: added at the end of the %s track.", tr.Name)
 	} else {
 		c.sayf("Added to the %s track at the playhead.", tr.Name)
+	}
+}
+
+// RemoveAsset takes a media file out of the project, with every clip that
+// uses it, as one step of history. The host keeps the file: Undo brings the
+// clips back with their picture and sound.
+func (c *Controller) RemoveAsset(assetID string) {
+	defer c.flush()
+	if !c.editable() {
+		return
+	}
+	p := c.ed.Project()
+	a, ok := p.Asset(assetID)
+	if !ok {
+		c.say(friendly(timeline.ErrNotFound))
+		return
+	}
+	clips := 0
+	for _, tr := range p.Tracks {
+		for _, cl := range tr.Clips {
+			if cl.AssetID == assetID {
+				clips++
+			}
+		}
+	}
+	if !c.apply(func(p timeline.Project) (timeline.Project, error) { return p.RemoveAsset(assetID) }) {
+		return
+	}
+	c.afterHistory()
+	switch clips {
+	case 0:
+		c.sayf("Removed %s. Undo brings it back.", a.Name)
+	case 1:
+		c.sayf("Removed %s and its clip. Undo brings them back.", a.Name)
+	default:
+		c.sayf("Removed %s and its %d clips. Undo brings them back.", a.Name, clips)
 	}
 }
 

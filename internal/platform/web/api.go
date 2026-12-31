@@ -213,6 +213,20 @@ func (h *Host) register() {
 		c.Say(msg)
 		return nil, nil
 	})
+	// setFormat(width, height) gives the film one of the sizes on offer,
+	// in pixels. Another size is refused in the status line.
+	on("setFormat", func(a []js.Value) (any, error) {
+		var size [2]int
+		for i := range size {
+			n, err := argNumber(a, i, 1, timeline.MaxFrame)
+			if err != nil || n != math.Trunc(n) {
+				return nil, bad(i, fmt.Sprintf("a whole number from 1 to %d", timeline.MaxFrame))
+			}
+			size[i] = int(n)
+		}
+		c.SetFormat(size[0], size[1])
+		return nil, nil
+	})
 	// addAssets(json) offers files the page holds: a JSON array of
 	// {key, name, kind, duration, width, height, size, hash}, times in
 	// microseconds. It answers [{key, id, error}], one for each.

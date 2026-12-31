@@ -127,6 +127,11 @@ type Overlay struct {
 	Y       float64 `json:"y"`     // centre, 0..1 of the frame height
 	Size    float64 `json:"size"`  // text height as a fraction of the frame height
 	Color   string  `json:"color"` // #rgb, #rrggbb or #rrggbbaa
+	// Backdrop puts a dark rounded plate behind the text, so that it reads
+	// over any picture. It is written to a project file only when it is
+	// set: a file that has none means none, as every file did before there
+	// was one.
+	Backdrop bool `json:"backdrop,omitzero"`
 }
 
 // Clip places a part of an asset on a track. Start is on the timeline, In is
@@ -321,6 +326,25 @@ func (p Project) FrameMidpointUs(i int64) Us {
 	}
 	num, den := int64(p.FPSNum), int64(p.FPSDen)
 	return Us((2*clampFrame(i) + 1) * int64(Second) * den / (2 * num))
+}
+
+// FrameAt is the index of the frame that shows at time t: the last one
+// that starts at or before it. A time before the start is in frame 0.
+func (p Project) FrameAt(t Us) int64 {
+	if t <= 0 || !p.validRate() {
+		return 0
+	}
+	num, den := int64(p.FPSNum), int64(p.FPSDen)
+	i := clampFrame(int64(min(t, MaxTime)) * num / (int64(Second) * den))
+	// Frame starts are rounded to the microsecond: the division above may
+	// be one frame off at a boundary.
+	for i > 0 && p.FrameTimeUs(i) > t {
+		i--
+	}
+	for i < maxFrameIndex && p.FrameTimeUs(i+1) <= t {
+		i++
+	}
+	return i
 }
 
 // FrameCount is the number of frames an export of the project has: the

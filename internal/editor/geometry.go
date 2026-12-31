@@ -10,11 +10,11 @@ import (
 // The timeline's measures, in window units. It has a header column, a ruler
 // along the top and one lane for each track, in the project's track order.
 const (
-	HeaderW  = 84
-	RulerH   = 24
+	HeaderW  = 96
+	RulerH   = 28
 	LaneH    = 40
 	LaneGap  = 4
-	EdgeGrab = 6 // how far either side of a clip's edge a press takes the edge
+	EdgeGrab = 8 // how far inside either end of a clip a press takes the edge: the width of its handle
 	SnapPx   = 8 // how near an edge snaps to the playhead or to another clip
 
 	MinZoom     = 8 // window units to the second
@@ -23,6 +23,12 @@ const (
 
 	// ScrollPast is how far beyond the end of the film the timeline scrolls.
 	ScrollPast = 60 * timeline.Second
+
+	// FitPad is the room Fit leaves after the end of the film. FollowPad is
+	// how far from the right edge the playhead is held while the film plays,
+	// and how much is shown around it when a key moves it out of sight.
+	FitPad    = 32
+	FollowPad = 96
 )
 
 // Geometry maps between times and positions along the timeline.
@@ -114,7 +120,7 @@ func (g Geometry) Hit(p timeline.Project, x, y float32) Hit {
 		}
 		h.Clip, h.Kind = c.ID, HitClip
 		switch {
-		case x1-x0 <= 3*EdgeGrab: // too narrow for handles: all of it moves
+		case !Handled(x1 - x0): // too narrow for handles: all of it moves
 		case x-x0 <= EdgeGrab:
 			h.Kind = HitHead
 		case x1-x <= EdgeGrab:
@@ -124,19 +130,54 @@ func (g Geometry) Hit(p timeline.Project, x, y float32) Hit {
 	return h
 }
 
-// RulerStep picks the spacing of the ruler's labelled ticks for a zoom.
-func RulerStep(pxPerSec float32) timeline.Us {
+// Handled reports whether a clip drawn so wide has handles at its ends to
+// trim it by. A narrower one has room only to be moved.
+func Handled(width float32) bool { return width > 3*EdgeGrab }
+
+// RulerTicks picks the spacing of the ruler's ticks for a zoom: the labelled
+// ones, at least 70 window units apart, and the small ones between them.
+func RulerTicks(pxPerSec float32) (label, tick timeline.Us) {
 	const s = timeline.Second
-	for _, step := range []timeline.Us{s / 10, s / 4, s / 2, s, 2 * s, 5 * s, 10 * s, 30 * s, 60 * s, 300 * s} {
-		if float64(step)*float64(pxPerSec)/float64(s) >= 70 {
-			return step
+	for _, step := range [...][2]timeline.Us{
+		{s / 10, s / 50}, {s / 5, s / 20}, {s / 2, s / 10}, {s, s / 5}, {2 * s, s / 2}, {5 * s, s},
+		{10 * s, 2 * s}, {30 * s, 5 * s}, {60 * s, 10 * s}, {300 * s, 60 * s},
+	} {
+		if float64(step[0])*float64(pxPerSec)/float64(s) >= 70 {
+			return step[0], step[1]
 		}
 	}
-	return 600 * s
+	return 600 * s, 120 * s
 }
 
 // FormatTime renders a time as m:ss.d.
 func FormatTime(t timeline.Us) string {
 	t = max(0, t) / (timeline.Second / 10) // tenths of a second
 	return fmt.Sprintf("%d:%02d.%d", t/600, t/10%60, t%10)
+}
+
+// FormatClock renders a time as mm:ss.d, as a transport shows it: every
+// time under a hundred minutes is as many characters as another.
+func FormatClock(t timeline.Us) string {
+	t = max(0, t) / (timeline.Second / 10)
+	return fmt.Sprintf("%02d:%02d.%d", t/600, t/10%60, t%10)
+}
+
+// FormatRuler renders a time for a ruler whose labels are step apart: as
+// m:ss, with the tenths only where the labels are closer than a second.
+func FormatRuler(t, step timeline.Us) string {
+	if step < timeline.Second {
+		return FormatTime(t)
+	}
+	t = max(0, t) / timeline.Second
+	return fmt.Sprintf("%d:%02d", t/60, t%60)
+}
+
+// FormatLength renders a length of time in few characters: 4.5s, and 1:05
+// from a minute on.
+func FormatLength(d timeline.Us) string {
+	tenths := (max(0, d) + timeline.Second/20) / (timeline.Second / 10) // to the nearest tenth
+	if tenths < 600 {
+		return fmt.Sprintf("%d.%ds", tenths/10, tenths%10)
+	}
+	return fmt.Sprintf("%d:%02d", tenths/600, tenths/10%60)
 }

@@ -3,8 +3,9 @@
  * The editor is Go compiled to WebAssembly (internal/editor, offered to this
  * script as window.SSVEGo by internal/platform/web). This script gives it
  * what only a page has: the media files and the elements that play them, the
- * preview canvas, file pickers and downloads, and the WebCodecs encoders of
- * the export. It offers those as window.SSVE.
+ * preview canvas, file pickers and downloads, the bar of buttons above it with
+ * its dialogs, and the WebCodecs encoders of the export. It offers those as
+ * window.SSVE.
  *
  * One rule holds the two together: a function the editor calls (SSVE.*)
  * never calls the editor back (SSVEGo.*) before it has returned. The editor
@@ -33,7 +34,8 @@
   let stale = false; // the preview must be drawn again
   let raf = 0;
   let depth = 0; // calls from the editor that have not returned
-  let exporting = null; // the AbortController of the export under way
+  let exporting = null; // what stops the export under way
+  let toEditor = false; // the keyboard goes to the editor when the list of shortcuts closes
   let sound = null; // the AudioContext of the preview; false where there is none
 
   /* ---------- talking to the editor ---------- */
@@ -57,7 +59,19 @@
   const later = (fn) => setTimeout(fn, 0);
   const reason = (e) => (e && e.message ? e.message : String(e));
 
-  const showStatus = (msg) => { const s = $('status'); if (s) s.textContent = msg; };
+  // The status line shows one row of a message; all of it is its tooltip.
+  const showStatus = (msg) => {
+    const s = $('status');
+    if (!s) return;
+    s.textContent = msg;
+    s.title = msg;
+  };
+
+  // command asks the editor to run one of its commands (internal/editor:
+  // Command). What comes of it, the editor says in the status line.
+  function command(name) {
+    try { go('command', name); } catch (e) { showStatus(reason(e)); }
+  }
 
   // say shows a message to the user. The editor owns the status line, so
   // the message goes through it, and comes back by SSVE.status.
@@ -68,11 +82,33 @@
 
   SSVE.status = entry((msg) => showStatus(String(msg)));
 
+  // toolbar is told by the editor which of its commands would do something
+  // now. A button whose command would not says so and stays in reach of the
+  // keyboard (aria-disabled): pressed, it has the editor say why not.
+  SSVE.toolbar = entry((canUndo, canRedo, canSplit, canDelete) => {
+    const can = { undo: canUndo, redo: canRedo, split: canSplit, delete: canDelete };
+    for (const b of document.querySelectorAll('#bar button[data-cmd]')) {
+      if (!(b.dataset.cmd in can)) continue;
+      if (can[b.dataset.cmd]) b.removeAttribute('aria-disabled'); else b.setAttribute('aria-disabled', 'true');
+    }
+  });
+
+  // help shows the keys of the editor when it is asked for them (? or F1),
+  // and answers that the page has such a list.
+  SSVE.help = entry(() => { later(() => openShortcuts(true)); return true; });
+
+  // READY is what the status line says when the editor has started, unless
+  // the page has already said something that matters more.
+  const READY = 'Ready. Press ? for the keyboard shortcuts.';
+
   SSVE.ready = entry(() => {
     goReady = true;
     const l = $('loading');
     if (l) l.hidden = true;
-    later(() => { const waiting = queued; queued = []; waiting.forEach(offer); });
+    later(() => {
+      if (!$('status').textContent) say(READY);
+      const waiting = queued; queued = []; waiting.forEach(offer);
+    });
   });
 
   /* ---------- media files ---------- */
@@ -192,20 +228,13 @@
   });
 
   // reset lets go of everything of the project that was open: another one
-  // uses the same asset ids for other files. The preview keeps its place,
-  // black until the new project has media.
+  // uses the same asset ids for other files. The preview goes with it, until
+  // the editor shows a frame of the new project.
   SSVE.reset = entry(() => {
     for (const [k, p] of Array.from(pool)) release(k, p);
     for (const key of Array.from(media.keys())) forget(key);
     bound.clear();
     picture = null;
-    const c = $('preview');
-    if (c) {
-      const ctx = c.getContext('2d');
-      ctx.setTransform(1, 0, 0, 1, 0, 0);
-      ctx.fillStyle = '#000';
-      ctx.fillRect(0, 0, c.width, c.height);
-    }
     place();
   });
 
@@ -298,11 +327,15 @@
 
   SSVE.placePreview = entry((x, y, w, h) => { rect = { x, y, w, h }; place(); });
 
+  // The preview shows once there is a film to show. Until then the editor
+  // has the place, and says in it how to start.
+  const blank = () => !picture || !!picture.empty;
+
   function place() {
     const c = $('preview'), host = $('mygo');
     if (!c || !host || !rect) return;
     const b = host.getBoundingClientRect(), r = window.devicePixelRatio || 1;
-    Object.assign(c.style, { left: b.left + rect.x + 'px', top: b.top + rect.y + 'px', width: rect.w + 'px', height: rect.h + 'px', display: rect.w > 0 && rect.h > 0 ? 'block' : 'none' });
+    Object.assign(c.style, { left: b.left + rect.x + 'px', top: b.top + rect.y + 'px', width: rect.w + 'px', height: rect.h + 'px', display: rect.w > 0 && rect.h > 0 && !blank() ? 'block' : 'none' });
     const W = Math.max(1, Math.round(rect.w * r)), H = Math.max(1, Math.round(rect.h * r));
     if (c.width !== W || c.height !== H) { c.width = W; c.height = H; }
     redraw();
@@ -411,9 +444,12 @@
   }
 
   // present shows what the editor composed for the playhead: a picture of
-  // {width, height, frame, playing}, the frame as internal/timeline: Frame.
+  // {width, height, frame, playing, empty}, the frame as internal/timeline:
+  // Frame.
   SSVE.present = entry((json) => {
+    const was = blank();
     picture = JSON.parse(json);
+    if (was !== blank()) place();
     const f = picture.frame, active = new Set();
     const play = (layer, gain) => {
       const key = bound.get(layer.assetId);
@@ -462,15 +498,42 @@
     for (const t of f.texts) {
       if (!(t.alpha > 0)) continue;
       const px = Math.max(1, Math.round(t.size * H)), lines = String(t.text).split('\n');
+      const room = W * 0.94, pitch = px * 1.25, cx = t.x * W, cy = t.y * H;
       ctx.globalAlpha = t.alpha;
       ctx.font = '600 ' + px + 'px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
-      ctx.shadowColor = 'rgba(0,0,0,.7)';
-      ctx.shadowBlur = Math.max(2, H * 0.006);
+      if (t.backdrop) {
+        // On a dark plate the words read over any picture; it fades with them.
+        let wide = 0;
+        for (const line of lines) wide = Math.max(wide, Math.min(room, ctx.measureText(line).width));
+        const w = Math.min(W, wide + px * 1.2), h = (lines.length - 1) * pitch + px * 1.7;
+        ctx.fillStyle = PLATE;
+        rounded(ctx, cx - w / 2, cy - h / 2, w, h, px * 0.32);
+        ctx.fill();
+      } else {
+        ctx.shadowColor = 'rgba(0,0,0,.7)';
+        ctx.shadowBlur = Math.max(2, H * 0.006);
+      }
       ctx.fillStyle = t.color;
-      lines.forEach((line, i) => ctx.fillText(line, t.x * W, t.y * H + (i - (lines.length - 1) / 2) * px * 1.25, W * 0.94));
+      lines.forEach((line, i) => ctx.fillText(line, cx, cy + (i - (lines.length - 1) / 2) * pitch, room));
       ctx.shadowBlur = 0;
     }
     ctx.globalAlpha = 1;
+  }
+
+  // The plate behind a text with a backdrop: internal/palette: Plate, as
+  // much of it as PlateAlpha.
+  const PLATE = 'rgba(8, 9, 12, 0.85)';
+
+  // rounded makes the path of a rectangle with corners of radius r.
+  function rounded(ctx, x, y, w, h, r) {
+    r = Math.max(0, Math.min(r, w / 2, h / 2));
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
   }
 
   // paint draws the picture in the preview, the film fitted inside it.
@@ -502,8 +565,17 @@
   const SOUND_BUDGET = 1024 * MIB; // sound sources held decoded while they are mixed
   const BIG_FILM = 2048 * MIB; // a film above this is asked about before it is made
 
+  // How finely a film is encoded: bits for each pixel of each frame, and
+  // bits a second for its sound. The dialog's choice of quality names one.
+  const QUALITY = { standard: { bpp: 0.12, sound: 128000 }, high: { bpp: 0.2, sound: 192000 } };
+
   const cancelled = () => new DOMException('The export was cancelled.', 'AbortError');
   const megabytes = (n) => (n / 1048576).toFixed(1) + ' MB';
+  // span writes a length of time, in milliseconds, as minutes and seconds.
+  const span = (ms) => { const s = Math.max(0, Math.round(ms / 1000)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
+  const rate = (fps) => Math.round(fps * 100) / 100 + ' fps';
+  const soundName = (cfg) => (cfg.codec === 'opus' ? 'Opus' : 'AAC');
+  const videoBits = (W, H, fps, q) => Math.max(300000, Math.round(W * H * fps * q.bpp));
   const copyOf = (d) => (d instanceof ArrayBuffer ? new Uint8Array(d) : new Uint8Array(d.buffer, d.byteOffset, d.byteLength)).slice();
 
   // breathe lets the page handle what waits: a click on Cancel, a repaint.
@@ -519,12 +591,13 @@
     [0x3c, 139264, 4177920, 240000], [0x3d, 139264, 8355840, 480000], [0x3e, 139264, 16711680, 800000],
   ];
 
-  // pickVideo finds an H.264 encoder for the film, at the lowest level that
-  // holds it. Constrained Baseline, then Baseline: neither has B-frames, so
-  // the frames come out in the order they went in.
-  async function pickVideo(W, H, fps) {
+  // pickVideo finds an H.264 encoder for the film in the quality q, at the
+  // lowest level that holds it. Constrained Baseline, then Baseline: neither
+  // has B-frames, so the frames come out in the order they went in.
+  async function pickVideo(W, H, fps, q) {
+    if (typeof VideoEncoder === 'undefined') return null;
     const mbw = Math.ceil(W / 16), mbh = Math.ceil(H / 16), mbs = mbw * mbh;
-    const bitrate = Math.max(300000, Math.round(W * H * fps * 0.12));
+    const bitrate = videoBits(W, H, fps, q);
     for (const [idc, size, speed, kbits] of LEVELS) {
       if (mbs > size || mbs * fps > speed || bitrate > kbits * 1000 || mbw * mbw > 8 * size || mbh * mbh > 8 * size) continue;
       const level = idc.toString(16).padStart(2, '0');
@@ -538,12 +611,12 @@
     return null;
   }
 
-  // pickAudio finds an encoder for the sound: AAC, which every player
-  // reads, or else Opus.
-  async function pickAudio() {
+  // pickAudio finds an encoder for the sound in the quality q: AAC, which
+  // every player reads, or else Opus.
+  async function pickAudio(q) {
     if (typeof AudioEncoder === 'undefined' || typeof AudioData === 'undefined' || typeof OfflineAudioContext === 'undefined') return null;
     for (const codec of ['mp4a.40.2', 'opus']) {
-      const cfg = { codec, sampleRate: RATE, numberOfChannels: CHANNELS, bitrate: 128000 };
+      const cfg = { codec, sampleRate: RATE, numberOfChannels: CHANNELS, bitrate: q.sound };
       try { if ((await AudioEncoder.isConfigSupported(cfg)).supported) return cfg; } catch (e) { /* not this one */ }
     }
     return null;
@@ -823,15 +896,59 @@
   }
 
   // startExport is called by the editor when the user asks for the film.
-  // It answers why the film cannot be made here, or nothing, and starts.
+  // It answers why the film cannot be made here, or nothing, and asks what
+  // film to make.
   SSVE.startExport = entry(() => {
     const why = exporting ? 'An export is already running.' : cannotExport();
-    if (!why) later(runExport);
+    if (!why) later(askExport);
     return why;
   });
 
   function lock(on) {
     for (const b of document.querySelectorAll('#bar button[data-cmd]')) b.disabled = on;
+  }
+
+  // The export is one dialog in two steps: the choices, then the making of
+  // the film. step shows one of them.
+  function step(name) {
+    $('export-options').hidden = name !== 'options';
+    $('export-run').hidden = name !== 'run';
+  }
+
+  // quality is the one chosen in the dialog.
+  function quality() {
+    const r = document.querySelector('input[name="export-quality"]:checked');
+    return QUALITY[r ? r.value : ''] || QUALITY.standard;
+  }
+
+  // askExport opens the dialog at its first step. The size of the film is
+  // the project's: choosing another one there changes the project at once,
+  // so the preview behind the dialog shows the film as it will be made.
+  function askExport() {
+    const dialog = $('export-dialog');
+    if (exporting || dialog.open) return;
+    step('options');
+    summarize();
+    dialog.showModal();
+  }
+
+  let summaries = 0; // counts them, to drop the late answer to an earlier one
+
+  // summarize writes under the choices what film they make: its size, rate
+  // and length, about how large the file will be, and what encodes it.
+  async function summarize() {
+    const mine = ++summaries;
+    let s;
+    try { s = go('state'); } catch (e) { return; }
+    for (const r of document.querySelectorAll('input[name="export-format"]')) r.checked = r.value === s.width + 'x' + s.height;
+    const q = quality(), bytes = ((s.duration / US) * (videoBits(s.width, s.height, s.fps, q) + q.sound)) / 8;
+    $('export-summary').textContent = s.width + ' × ' + s.height + ' · ' + rate(s.fps) + ' · ' + span(s.duration / 1000) + ' · about ' + megabytes(bytes);
+    const [cfg, acfg] = await Promise.all([pickVideo(s.width, s.height, s.fps, q), pickAudio(q)]);
+    if (mine !== summaries) return;
+    $('export-plan').textContent = !cfg
+      ? 'This browser has no H.264 encoder for a film of ' + s.width + ' by ' + s.height + '.'
+      : 'H.264 video' + (acfg ? ' with ' + soundName(acfg) + ' sound' : ', without sound: this browser cannot encode it') + ', made on this device.';
+    $('export-start').disabled = !cfg;
   }
 
   // runExport makes the film: every frame drawn and encoded as H.264, the
@@ -840,31 +957,48 @@
   // for it, and stays locked until muxAbort, which always comes.
   async function runExport() {
     if (exporting) return;
-    const abort = (exporting = new AbortController()), signal = abort.signal;
-    const dialog = $('export-dialog'), step = $('export-step'), bar = $('export-progress');
-    const progress = (text, part) => {
-      if (step) step.textContent = text;
-      if (!bar) return;
-      if (part === undefined) bar.removeAttribute('value'); else bar.value = part;
+    const abort = new AbortController(), signal = abort.signal;
+    const dialog = $('export-dialog'), bar = $('export-progress');
+    const q = quality(), began = performance.now();
+    let framesBegan = 0, part; // when the frames began to be made, and how much of them is done
+    // The time the export has taken, and about how long the frames still
+    // take at the pace they had so far.
+    const times = () => {
+      const now = performance.now();
+      $('export-elapsed').textContent = span(now - began);
+      $('export-eta').textContent = part > 0.02 && part < 1 ? 'about ' + span(((now - framesBegan) * (1 - part)) / part) : '–';
     };
-    const stop = () => { progress('Cancelling…'); abort.abort(); };
-    const onCancel = (e) => { e.preventDefault(); stop(); };
+    const progress = (text, done) => {
+      part = done;
+      $('export-step').textContent = text;
+      $('export-percent').textContent = done === undefined ? '' : Math.round(100 * done) + '%';
+      if (done === undefined) bar.removeAttribute('value'); else bar.value = done;
+      times();
+    };
+    exporting = () => { progress('Cancelling…'); abort.abort(); };
+    const clock = setInterval(times, 500);
     const video = { failure: null, wake: null };
     const elements = new Map(); // "key|track" -> {el, at}
     let id = '', venc = null, outcome = '';
     try {
+      step('run');
+      $('export-codec').textContent = '–';
+      progress('Getting ready…');
+      if (!dialog.open) dialog.showModal();
+      $('export-run').focus(); // off the button that started it: Enter again must not cancel
       const plan = go('exportBegin');
       id = plan.sessionId;
       lock(true);
       const W = plan.width, H = plan.height, fps = plan.fpsNum / plan.fpsDen;
-      const cfg = await pickVideo(W, H, fps);
+      const cfg = await pickVideo(W, H, fps, q);
       if (!cfg) throw new Error('this browser has no H.264 encoder for a film of ' + W + ' by ' + H);
+      const encodes = (sound) => { $('export-codec').textContent = 'H.264' + (sound ? ' + ' + soundName(sound) : '') + ' · ' + W + ' × ' + H + ' · ' + rate(fps); };
 
       // What the film will lack, or cost, is asked before the work starts.
       const doubts = [];
       let acfg = null, silent = '';
       if (plan.audio.length) {
-        acfg = await pickAudio();
+        acfg = await pickAudio(q);
         if (!acfg) silent = 'this browser cannot encode sound (AAC or Opus)';
         else if (soundBytes(plan) > SOUND_BUDGET) { acfg = null; silent = 'its sound is too long to mix in memory'; }
         if (silent) doubts.push('The film will have no sound: ' + silent + '.');
@@ -872,12 +1006,7 @@
       const size = ((plan.durationUs / US) * (cfg.bitrate + (acfg ? acfg.bitrate : 0))) / 8;
       if (size > BIG_FILM) doubts.push('The film will be about ' + megabytes(size) + ', kept in memory until it is saved.');
       if (doubts.length && !window.confirm(doubts.join('\n') + '\n\nExport anyway?')) { abort.abort(); throw cancelled(); }
-
-      if (dialog && dialog.showModal) {
-        dialog.addEventListener('cancel', onCancel);
-        $('export-cancel').addEventListener('click', stop);
-        dialog.showModal();
-      }
+      encodes(acfg);
 
       let audio = null;
       if (acfg) {
@@ -888,6 +1017,7 @@
           if (signal.aborted) throw e;
           silent = 'the sound could not be encoded (' + reason(e) + ')';
         }
+        if (!audio) encodes(null);
       }
 
       const frames = new Store();
@@ -938,7 +1068,8 @@
       // added up frame by frame, so the lengths of the frames sum to it.
       const stamp = (i) => Math.round((i * US * plan.fpsDen) / plan.fpsNum);
       const keyEvery = Math.max(1, Math.round(2 * fps));
-      let breath = performance.now();
+      let breath = (framesBegan = performance.now());
+      progress('Encoding the video…', 0);
       for (let i = 0; i < plan.frames; i++) {
         check();
         // What shows in the middle of the frame: a time safely inside it, in the film and in every source.
@@ -956,7 +1087,7 @@
         try { venc.encode(shot, { keyFrame: i % keyEvery === 0 }); } finally { shot.close(); }
         if (venc.encodeQueueSize > 4) await drained(venc, 2, video, signal);
         if (performance.now() - breath > 40) {
-          progress('Encoding the video… ' + Math.round((100 * (i + 1)) / plan.frames) + '%', (i + 1) / plan.frames);
+          progress('Encoding the video…', (i + 1) / plan.frames);
           await breathe();
           breath = performance.now();
         }
@@ -989,13 +1120,10 @@
     } catch (e) {
       outcome = signal.aborted ? 'Export cancelled.' : 'Export failed: ' + reason(e).replace(/[.\s]+$/, '') + '.';
     } finally {
+      clearInterval(clock);
       if (venc && venc.state !== 'closed') venc.close();
       for (const e of elements.values()) { e.el.removeAttribute('src'); if (e.el.load) e.el.load(); }
-      if (dialog) {
-        dialog.removeEventListener('cancel', onCancel);
-        $('export-cancel').removeEventListener('click', stop);
-        if (dialog.open) dialog.close();
-      }
+      if (dialog.open) dialog.close();
       lock(false);
       if (id) { try { go('muxAbort', id); } catch (e) { /* the editor is gone */ } }
       exporting = null;
@@ -1011,6 +1139,15 @@
   function focusEditor() {
     const t = document.querySelector('#mygo textarea');
     if (t) t.focus({ preventScroll: true });
+  }
+
+  // openShortcuts shows the list of keys. Asked for with a pointer or from
+  // inside the editor, the keyboard goes to the editor when the list closes
+  // (back); asked for with the keyboard on the bar, it stays where it was.
+  function openShortcuts(back) {
+    if (document.querySelector('dialog[open]')) return;
+    toEditor = back;
+    $('shortcuts').showModal();
   }
 
   // fatal says that the editor is gone, where it cannot be missed.
@@ -1037,29 +1174,66 @@
     // the keyboard keeps it.
     for (const b of document.querySelectorAll('button[data-cmd]')) {
       b.addEventListener('click', (e) => {
-        try { go('command', b.dataset.cmd); } catch (err) { showStatus(reason(err)); }
+        command(b.dataset.cmd);
         if (e.detail > 0) focusEditor();
       });
     }
+    // theme.js changes the look; the keyboard goes back as above.
+    $('btn-theme').addEventListener('click', (e) => { if (e.detail > 0) focusEditor(); });
+    // A press on the bar that hits no button leaves the keyboard where it
+    // is, and a click on the status line gives it back, unless it selected
+    // some of the words there.
+    $('bar').addEventListener('mousedown', (e) => { if (!e.target.closest('button, a')) e.preventDefault(); });
+    $('foot').addEventListener('click', (e) => { if (!e.target.closest('a') && String(getSelection()) === '') focusEditor(); });
+
     const shortcuts = $('shortcuts');
-    $('btn-shortcuts').addEventListener('click', () => shortcuts.showModal());
+    $('btn-shortcuts').addEventListener('click', (e) => openShortcuts(e.detail > 0));
     $('btn-shortcuts-close').addEventListener('click', () => shortcuts.close());
+    shortcuts.addEventListener('close', () => { if (toEditor) focusEditor(); });
     $('fatal-reload').addEventListener('click', () => location.reload());
 
-    const themes = ['', 'light', 'dark'];
-    const stored = {
-      get: () => { try { return localStorage.getItem('ssve-theme') || ''; } catch (e) { return ''; } },
-      set: (v) => { try { localStorage.setItem('ssve-theme', v); } catch (e) { /* storage is closed to this page */ } },
-    };
-    let theme = Math.max(0, themes.indexOf(stored.get()));
-    const applyTheme = () => {
-      const t = themes[theme], root = document.documentElement;
-      if (t) { root.dataset.theme = t; root.dataset.mygoTheme = t; } else { delete root.dataset.theme; delete root.dataset.mygoTheme; }
-      $('btn-theme').textContent = 'Theme: ' + (t || 'auto');
-      stored.set(t);
-    };
-    $('btn-theme').addEventListener('click', (e) => { theme = (theme + 1) % themes.length; applyTheme(); if (e.detail > 0) focusEditor(); });
-    applyTheme();
+    // The export dialog: a choice of format changes the size of the film in
+    // the project, and each choice is summed up at once. Escape closes the
+    // choices; while the film is made, it cancels that.
+    const dialog = $('export-dialog');
+    for (const r of document.querySelectorAll('input[name="export-format"]')) {
+      r.addEventListener('change', () => {
+        const [w, h] = r.value.split('x').map(Number);
+        try { go('setFormat', w, h); } catch (e) { showStatus(reason(e)); }
+        summarize();
+      });
+    }
+    for (const r of document.querySelectorAll('input[name="export-quality"]')) r.addEventListener('change', summarize);
+    $('export-close').addEventListener('click', () => dialog.close());
+    $('export-start').addEventListener('click', runExport);
+    $('export-cancel').addEventListener('click', () => { if (exporting) exporting(); });
+    dialog.addEventListener('cancel', (e) => { if (exporting) { e.preventDefault(); exporting(); } });
+    // A browser may close a dialog without asking (a second Escape in a
+    // row): an export never runs on without the dialog that can cancel it.
+    dialog.addEventListener('close', () => { if (exporting) exporting(); focusEditor(); });
+
+    // The keys the page takes itself. The editor has its own for when the
+    // keyboard is inside it; these work from the bar as well.
+    addEventListener('keydown', (e) => {
+      const inside = e.target instanceof Element && !!e.target.closest('#mygo');
+      const modal = !!document.querySelector('dialog[open]');
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 's') {
+        e.preventDefault(); // the browser would save the page, which is not the project
+        if (!inside && !modal && !e.repeat) command('save');
+        return;
+      }
+      if (modal || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key === 'F6') {
+        // Between the bar and the editor, for who has no pointer to click with.
+        e.preventDefault();
+        e.stopPropagation();
+        const first = document.querySelector('#bar button:not(.sr)');
+        if (inside && first) first.focus(); else focusEditor();
+      } else if (e.key === '?' && !inside) {
+        e.preventDefault();
+        openShortcuts(document.activeElement === document.body);
+      }
+    }, true);
 
     // Files dropped or pasted anywhere on the page are taken here, before
     // the editor's own canvas sees them: it would read them whole into its

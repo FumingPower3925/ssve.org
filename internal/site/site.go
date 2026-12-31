@@ -39,8 +39,8 @@ type Parts struct {
 // changes from build to build has the hash of its content in its name, or
 // after it where the name is one that others ask for (/favicon.ico).
 type refs struct {
-	wasm, wasmExec, bridge, landing    string
-	favicon, icon, touch, og, manifest string
+	wasm, wasmExec, bridge, landing, theme string
+	favicon, icon, touch, og, manifest     string
 }
 
 // hash8 is what tells one version of a file from the next.
@@ -68,7 +68,7 @@ func Files(in Parts) (map[string][]byte, error) {
 		return nil, errors.New("site: the editor, its wasm_exec.js and the license notices are all needed")
 	}
 	static := map[string][]byte{}
-	for _, name := range []string{"js/bridge.js", "js/landing.js", "_headers", "robots.txt", "sitemap.xml", "icon.svg", "manifest.webmanifest"} {
+	for _, name := range []string{"js/bridge.js", "js/landing.js", "js/theme.js", "_headers", "robots.txt", "sitemap.xml", "icon.svg", "manifest.webmanifest"} {
 		b, err := asset(name)
 		if err != nil {
 			return nil, err
@@ -85,6 +85,7 @@ func Files(in Parts) (map[string][]byte, error) {
 		wasmExec: "/editor/" + hashed("wasm_exec", ".js", in.WasmExec),
 		bridge:   "/editor/" + hashed("bridge", ".js", static["js/bridge.js"]),
 		landing:  "/" + hashed("landing", ".js", static["js/landing.js"]),
+		theme:    "/" + hashed("theme", ".js", static["js/theme.js"]),
 		favicon:  "/favicon.ico?v=" + hash8(ico),
 		icon:     "/icon.svg?v=" + hash8(static["icon.svg"]),
 		touch:    "/apple-touch-icon.png?v=" + hash8(touch),
@@ -115,6 +116,7 @@ func Files(in Parts) (map[string][]byte, error) {
 		r.wasmExec[1:]:         in.WasmExec,
 		r.bridge[1:]:           static["js/bridge.js"],
 		r.landing[1:]:          static["js/landing.js"],
+		r.theme[1:]:            static["js/theme.js"],
 	}
 	for name, page := range map[string]func(refs) ([]byte, error){"index.html": landingPage, "editor/index.html": editorPage, "404.html": notFoundPage} {
 		b, err := page(r)

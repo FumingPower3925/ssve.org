@@ -1,0 +1,137 @@
+package palette
+
+import (
+	"math"
+	"reflect"
+	"testing"
+)
+
+func ratio(t *testing.T, a, b string) float64 {
+	t.Helper()
+	r, err := Contrast(a, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func TestEveryColourIsWritten(t *testing.T) {
+	for name, c := range map[string]Colors{"light": Light, "dark": Dark} {
+		v := reflect.ValueOf(c)
+		for i := range v.NumField() {
+			if _, _, _, err := RGB(v.Field(i).String()); err != nil {
+				t.Errorf("%s: %s: %v", name, v.Type().Field(i).Name, err)
+			}
+		}
+	}
+	for _, c := range []string{ClipVideo, ClipAudio, ClipMusic, ClipText, OnClip, PlayheadLight, PlayheadDark, Plate} {
+		if _, _, _, err := RGB(c); err != nil {
+			t.Error(err)
+		}
+	}
+	for _, bad := range []string{"", "#fff", "2563eb0", "#25 3eb", "#2563ebff", "#gggggg"} {
+		if _, _, _, err := RGB(bad); err == nil {
+			t.Errorf("RGB(%q) was read", bad)
+		}
+		if _, err := Contrast(bad, "#000000"); err == nil {
+			t.Errorf("Contrast(%q, …) was computed", bad)
+		}
+		if _, err := Contrast("#000000", bad); err == nil {
+			t.Errorf("Contrast(…, %q) was computed", bad)
+		}
+	}
+	if r, g, b, _ := RGB("#2563eb"); r != 0x25 || g != 0x63 || b != 0xeb {
+		t.Fatalf("RGB: %x %x %x", r, g, b)
+	}
+}
+
+func TestOver(t *testing.T) {
+	for _, tc := range []struct {
+		top   string
+		alpha float64
+		under string
+		want  string
+	}{
+		{"#000000", 1, "#ffffff", "#000000"}, {"#000000", 0, "#ffffff", "#ffffff"}, {"#000000", 0.5, "#ffffff", "#808080"},
+		{Plate, PlateAlpha, "#ffffff", "#2d2e30"}, {"#ffffff", 2, "#000000", "#ffffff"}, {"#ffffff", -1, "#102030", "#102030"},
+	} {
+		got, err := Over(tc.top, tc.alpha, tc.under)
+		if err != nil || got != tc.want {
+			t.Errorf("Over(%s, %v, %s) = %s, %v; want %s", tc.top, tc.alpha, tc.under, got, err, tc.want)
+		}
+	}
+	for _, bad := range [][2]string{{"nope", "#ffffff"}, {"#ffffff", "nope"}} {
+		if _, err := Over(bad[0], 0.5, bad[1]); err == nil {
+			t.Errorf("Over(%s, …, %s) was computed", bad[0], bad[1])
+		}
+	}
+	if PlateAlpha <= 0 || PlateAlpha > 1 {
+		t.Errorf("the plate hides %v of the picture", PlateAlpha)
+	}
+}
+
+func TestContrast(t *testing.T) {
+	for _, tc := range []struct {
+		a, b string
+		want float64
+	}{
+		{"#000000", "#ffffff", 21}, {"#ffffff", "#000000", 21}, {"#777777", "#777777", 1},
+		{"#ffffff", "#2563eb", 5.17}, {"#ffffff", "#15803d", 5.02}, {"#ffffff", "#7c3aed", 5.70}, {"#ffffff", "#b45309", 5.02},
+	} {
+		if got := ratio(t, tc.a, tc.b); math.Abs(got-tc.want) > 0.005 {
+			t.Errorf("Contrast(%s, %s) = %.3f, want %.2f", tc.a, tc.b, got, tc.want)
+		}
+	}
+}
+
+// Text needs 4.5:1 against what it is on (WCAG 2 AA, 1.4.3); a mark that
+// is not text, as a focus ring or the playhead, needs 3:1 (1.4.11).
+func TestColoursMeetAA(t *testing.T) {
+	for name, c := range map[string]Colors{"light": Light, "dark": Dark} {
+		faces := map[string]string{"Background": c.Background, "Surface": c.Surface, "SurfaceHover": c.SurfaceHover, "SurfacePressed": c.SurfacePressed}
+		for what, text := range map[string]string{"Text": c.Text, "TextMuted": c.TextMuted} {
+			for on, face := range faces {
+				if r := ratio(t, text, face); r < 4.5 {
+					t.Errorf("%s: %s on %s is %.2f:1", name, what, on, r)
+				}
+			}
+		}
+		for what, text := range map[string]string{"Link": c.Link, "Danger": c.Danger, "Warning": c.Warning, "Success": c.Success} {
+			for _, on := range []string{"Background", "Surface"} {
+				if r := ratio(t, text, faces[on]); r < 4.5 {
+					t.Errorf("%s: %s on %s is %.2f:1", name, what, on, r)
+				}
+			}
+		}
+		for what, accent := range map[string]string{"Accent": c.Accent, "AccentHover": c.AccentHover, "AccentPressed": c.AccentPressed} {
+			if r := ratio(t, c.AccentText, accent); r < 4.5 {
+				t.Errorf("%s: AccentText on %s is %.2f:1", name, what, r)
+			}
+		}
+		if r := ratio(t, c.MatteText, c.Matte); r < 4.5 {
+			t.Errorf("%s: MatteText on Matte is %.2f:1", name, r)
+		}
+		for _, on := range []string{"Background", "Surface"} {
+			if r := ratio(t, c.Focus, faces[on]); r < 3 {
+				t.Errorf("%s: the focus ring on %s is %.2f:1", name, on, r)
+			}
+		}
+		// The steps of a control's face are told apart by eye, not by
+		// contrast, but they must be steps: each differs from the one before.
+		if c.Surface == c.SurfaceHover || c.SurfaceHover == c.SurfacePressed || c.Background == c.Surface || c.Border == c.BorderStrong {
+			t.Errorf("%s: two steps of the face are the same colour", name)
+		}
+	}
+	for what, clip := range map[string]string{"video": ClipVideo, "audio": ClipAudio, "music": ClipMusic, "text": ClipText} {
+		if r := ratio(t, OnClip, clip); r < 4.5 {
+			t.Errorf("text on a %s clip is %.2f:1", what, r)
+		}
+	}
+	// The playhead and the warning that marks a snap are drawn over the
+	// lanes, which are Background, and over the ruler, which is Surface.
+	for _, pair := range [][2]string{{PlayheadLight, Light.Background}, {PlayheadLight, Light.Surface}, {PlayheadDark, Dark.Background}, {PlayheadDark, Dark.Surface}} {
+		if r := ratio(t, pair[0], pair[1]); r < 3 {
+			t.Errorf("the playhead %s on %s is %.2f:1", pair[0], pair[1], r)
+		}
+	}
+}

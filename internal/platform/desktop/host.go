@@ -62,6 +62,13 @@ func (h *Host) Reset() {}
 // Status implements editor.Host: the window shows the status itself.
 func (h *Host) Status(string) {}
 
+// Toolbar implements editor.Host: the window draws its own toolbar.
+func (h *Host) Toolbar(editor.Toolbar) {}
+
+// Help implements editor.Host: a desktop window has no list of the
+// shortcuts, so the editor names the main ones in its status line.
+func (h *Host) Help() bool { return false }
+
 // PickMedia implements editor.Host.
 func (h *Host) PickMedia() error { return ErrNoMedia }
 

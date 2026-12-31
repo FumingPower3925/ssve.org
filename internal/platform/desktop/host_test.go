@@ -125,4 +125,10 @@ func TestWhatADesktopCannotDo(t *testing.T) {
 	h.Bind("a1", "k")
 	h.Reset()
 	h.Status("x")
+	h.Toolbar(editor.Toolbar{CanUndo: true})
+	// and with no list of the shortcuts to show, the status line names them
+	c.Help()
+	if h.Help() || !strings.HasPrefix(c.Status(), "Space plays.") {
+		t.Fatalf("help: %q", c.Status())
+	}
 }

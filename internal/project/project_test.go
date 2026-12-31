@@ -279,6 +279,67 @@ func TestLoadTellsFilesApart(t *testing.T) {
 	}
 }
 
+// A text's backdrop came after the first files of this format were written.
+// Those files have no such member and mean no backdrop, and a file is given
+// the member only where a text has one: what was saved before is still
+// opened, and saves again as it was, byte for byte.
+func TestBackdropIsOptional(t *testing.T) {
+	before := `{"version":1,"name":"t","width":1280,"height":720,"fpsNum":30,"fpsDen":1,"nextId":3,"assets":[],"tracks":[` +
+		`{"id":"video-1","name":"Video","kind":"video","volume":1,"muted":false,"clips":[]},{"id":"audio-1","name":"Audio","kind":"audio","volume":1,"muted":false,"clips":[]},` +
+		`{"id":"music-1","name":"Music","kind":"music","volume":1,"muted":false,"clips":[]},{"id":"text-1","name":"Text","kind":"text","volume":1,"muted":false,"clips":[` +
+		`{"id":"t1","start":0,"in":0,"duration":3000000,"overlay":{"text":"Title","fadeIn":500000,"fadeOut":500000,"x":0.5,"y":0.85,"size":0.08,"color":"#ffffff"}},` +
+		`{"id":"t2","start":1000000,"in":0,"duration":1000000,"overlay":{"text":"Second","fadeIn":0,"fadeOut":0,"x":0.5,"y":0.5,"size":0.12,"color":"#fbbf24"}}]}]}`
+	p, err := Load([]byte(before))
+	if err != nil {
+		t.Fatalf("a file without backdrops: %v", err)
+	}
+	texts := p.Tracks[3].Clips
+	if len(texts) != 2 || texts[0].Overlay.Backdrop || texts[1].Overlay.Backdrop {
+		t.Fatalf("%+v", texts)
+	}
+	plain, err := Save(p)
+	if err != nil || strings.Contains(string(plain), "backdrop") {
+		t.Fatalf("%v: a project without a backdrop names one:\n%s", err, plain)
+	}
+	if sampled, _ := Save(sample(t)); strings.Contains(string(sampled), "backdrop") {
+		t.Fatalf("the sample names a backdrop it does not have:\n%s", sampled)
+	}
+
+	o := *texts[0].Overlay
+	o.Backdrop = true
+	q, err := p.SetOverlay("t1", o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := Save(q)
+	if err != nil || strings.Count(string(data), `"backdrop": true`) != 1 || strings.Contains(string(data), `"backdrop": false`) {
+		t.Fatalf("%v: one text has a backdrop:\n%s", err, data)
+	}
+	// Nothing else of the file changed.
+	if want := strings.Replace(string(plain), "\"color\": \"#ffffff\"", "\"color\": \"#ffffff\",\n            \"backdrop\": true", 1); string(data) != want {
+		t.Fatalf("the file with a backdrop:\n%s\nwant:\n%s", data, want)
+	}
+	r, err := Load(data)
+	if err != nil || !reflect.DeepEqual(q, r) {
+		t.Fatalf("round trip with a backdrop: %v\n%+v\n%+v", err, q, r)
+	}
+	// Written as false, by hand, it means the same as left out.
+	explicit, err := Load([]byte(strings.Replace(before, `"color":"#ffffff"`, `"color":"#ffffff","backdrop":false`, 1)))
+	if err != nil || !reflect.DeepEqual(explicit, p) {
+		t.Fatalf("an explicit false: %v", err)
+	}
+	for name, bad := range map[string]string{
+		"text":   strings.Replace(before, `"color":"#ffffff"`, `"color":"#ffffff","backdrop":"yes"`, 1),
+		"number": strings.Replace(before, `"color":"#ffffff"`, `"color":"#ffffff","backdrop":1`, 1),
+		"typo":   strings.Replace(before, `"color":"#ffffff"`, `"color":"#ffffff","backdrops":true`, 1),
+		"twice":  strings.Replace(before, `"color":"#ffffff"`, `"color":"#ffffff","backdrop":true,"backdrop":true`, 1),
+	} {
+		if _, err := Load([]byte(bad)); !errors.Is(err, ErrUnknown) && !errors.Is(err, ErrNotProject) {
+			t.Errorf("a backdrop written as %s: %v", name, err)
+		}
+	}
+}
+
 func TestSizeLimits(t *testing.T) {
 	good, _ := Save(timeline.New("big"))
 	padded := append(bytes.Clone(good[:len(good)-1]), bytes.Repeat([]byte(" "), MaxSize)...)
@@ -352,6 +413,11 @@ func FuzzLoad(f *testing.F) {
 		`{"id":"t2","start":2000000,"in":0,"duration":1000000,"overlay":{"text":"b","fadeIn":0,"fadeOut":0,"x":0.5,"y":0.85,"size":0.08,"color":"#fff"}},` +
 		`{"id":"t1","start":0,"in":0,"duration":4000000,"overlay":{"text":"a","fadeIn":500000,"fadeOut":500000,"x":0,"y":1,"size":1,"color":"#ffffff80"}},` +
 		`{"id":"t3","start":0,"in":0,"duration":100000,"overlay":{"text":"","fadeIn":0,"fadeOut":0,"x":0.5,"y":0.5,"size":0.5,"color":"#000000"}}]}]}`))
+	// A text with a backdrop, in a frame that stands upright.
+	f.Add([]byte(`{"version":1,"name":"b","width":1080,"height":1920,"fpsNum":30,"fpsDen":1,"nextId":2,"assets":[],"tracks":[` +
+		`{"id":"video-1","name":"V","kind":"video","volume":1,"muted":false,"clips":[]},{"id":"audio-1","name":"A","kind":"audio","volume":1,"muted":false,"clips":[]},` +
+		`{"id":"music-1","name":"M","kind":"music","volume":1,"muted":false,"clips":[]},{"id":"text-1","name":"T","kind":"text","volume":1,"muted":false,"clips":[` +
+		`{"id":"t1","start":0,"in":0,"duration":2000000,"overlay":{"text":"a","fadeIn":0,"fadeOut":0,"x":0.5,"y":0.15,"size":0.05,"color":"#38bdf8","backdrop":true}}]}]}`))
 	f.Add([]byte(`{"name":"old","created":"x","tracks":[],"textOverlays":[],"assets":[]}`))
 	f.Add([]byte(`{"version":2}`))
 	f.Add([]byte(`{"version":1}`))

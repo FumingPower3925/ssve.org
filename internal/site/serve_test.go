@@ -122,6 +122,34 @@ func TestMissingPages(t *testing.T) {
 	}
 }
 
+// The root has two more names than "/": no path at all, which is what a
+// request for the origin alone carries, and paths that come to nothing
+// ("/.", "/x/.."). None of them may be answered with a redirect to "//",
+// which a browser reads as the name of another host.
+func TestRootByItsOtherNames(t *testing.T) {
+	files, h := served(t)
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodGet, "http://ssve.org/", nil)
+	r.URL.Path = ""
+	h.ServeHTTP(w, r)
+	res := w.Result()
+	if body, _ := io.ReadAll(res.Body); res.StatusCode != http.StatusOK || string(body) != string(files["index.html"]) {
+		t.Errorf("no path: status %d, %d bytes, to %q", res.StatusCode, len(body), res.Header.Get("Location"))
+	}
+	if got := res.Header.Get("Cache-Control"); got != "no-cache" || res.Header.Get("Content-Security-Policy") != policy {
+		t.Errorf("no path: the headers of the root are not sent: Cache-Control %q", got)
+	}
+	for _, url := range []string{"/.", "/editor/..", "/./."} {
+		res := get(h, http.MethodGet, "http://ssve.org"+url)
+		if res.StatusCode != http.StatusMovedPermanently || res.Header.Get("Location") != "/" {
+			t.Errorf("%s: %d to %q, want a redirect to /", url, res.StatusCode, res.Header.Get("Location"))
+		}
+	}
+	if res := get(h, http.MethodGet, "http://ssve.org/editor/."); res.StatusCode != http.StatusMovedPermanently || res.Header.Get("Location") != "/editor/" {
+		t.Errorf("/editor/.: %d to %q", res.StatusCode, res.Header.Get("Location"))
+	}
+}
+
 func TestRanges(t *testing.T) {
 	_, h := served(t)
 	w := httptest.NewRecorder()
