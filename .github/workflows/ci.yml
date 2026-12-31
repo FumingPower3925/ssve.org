@@ -1,0 +1,126 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+# A new push to a pull request replaces the run of the one before it; every
+# commit of the main line is checked to the end.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # The Go of go.mod, as installed below, and no other.
+  GOTOOLCHAIN: local
+
+jobs:
+  go:
+    name: Go
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      # The tests of the WebAssembly build run under Node.
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+
+      - name: gofmt
+        run: |
+          out="$(gofmt -l .)"
+          if [ -n "$out" ]; then
+            echo "These files are not formatted with gofmt:"
+            echo "$out"
+            exit 1
+          fi
+
+      - name: go fix
+        run: |
+          go fix -diff ./...
+          GOOS=js GOARCH=wasm go fix -diff ./cmd/editor
+
+      - name: go vet
+        run: |
+          go vet ./...
+          GOOS=js GOARCH=wasm go vet -tags mygo_noinspector ./...
+
+      - name: Modules
+        run: |
+          go mod verify
+          go mod tidy -diff
+
+      - name: Tests
+        run: go test -race -count=1 ./...
+
+      - name: Tests in WebAssembly
+        run: PATH="$PATH:$(go env GOROOT)/lib/wasm" GOOS=js GOARCH=wasm go test -count=1 ./internal/...
+
+      - name: Fuzz, briefly
+        run: |
+          go test -run='^$' -fuzz='^FuzzLoad$' -fuzztime=15s ./internal/project
+          go test -run='^$' -fuzz='^FuzzCommandsKeepInvariants$' -fuzztime=15s ./internal/timeline
+          go test -run='^$' -fuzz='^FuzzMux$' -fuzztime=15s ./internal/mp4mux
+
+      - name: Build the site
+        run: go run ./cmd/build -native=false -out dist
+
+      - name: Check what was built
+        run: |
+          # The page must load the wasm_exec.js of the Go that compiled the editor.
+          cmp dist/editor/wasm_exec.*.js "$(go env GOROOT)/lib/wasm/wasm_exec.js"
+          # The editor: at most 20 MiB, and 5 MiB as it travels.
+          wasm="$(echo dist/editor/ssve.*.wasm)"
+          test -f "$wasm"
+          raw="$(stat -c %s "$wasm")"
+          gz="$(gzip -9 -c "$wasm" | wc -c)"
+          echo "$wasm: $raw bytes, $gz bytes with gzip" | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$raw" -le $((20 * 1024 * 1024))
+          test "$gz" -le $((5 * 1024 * 1024))
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: dist
+          path: dist
+          if-no-files-found: error
+          retention-days: 7
+
+  smoke:
+    name: Browser
+    needs: go
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: dist
+          path: dist
+
+      - name: Install a browser
+        run: |
+          npx --yes @puppeteer/browsers@2 install chrome-headless-shell@stable --path "$RUNNER_TEMP/browsers"
+          chrome="$(find "$RUNNER_TEMP/browsers" -type f -name chrome-headless-shell | head -n 1)"
+          test -x "$chrome"
+          echo "CHROME=$chrome" >> "$GITHUB_ENV"
+
+      - name: The site in the browser
+        run: node scripts/smoke.mjs dist "$CHROME"
