@@ -1,66 +1,99 @@
 # Super Simple Video Editor (SSVE)
 
-A simple, stylish, and powerful browser-based video editor for everyone. Perfect for editing family videos, creating simple presentations, or quick video edits.
+A private, in-browser video editor written in Go. Nothing is uploaded: editing,
+preview and MP4 export all run on your device, and the site makes no
+third-party requests.
 
-## Features
+This branch is a prototype rewrite of the earlier Next.js/React/ffmpeg.wasm
+version. It keeps the same idea (three-track timeline, text overlays, local
+export) with a Figma-style split:
 
-- **Asset Management**: Upload and organize videos, images, and audio files
-- **Timeline Editing**: Drag, trim, cut, and arrange clips on a 3-track timeline
-  - Video/Photo Track: For visual content
-  - Audio Track: Modify original audio (volume, mute, noise reduction)
-  - Background Music Track: Add background music
-- **Text Overlays**: Add text with fade-in/fade-out animations
-- **Real-time Preview**: Watch your edits as you make them
-- **Export**: Export to MP4 with multiple quality and resolution options
-- **Project Management**: Save and load projects locally
+| Part | Technology |
+| --- | --- |
+| Landing page and editor chrome (static HTML, accessible, SEO-friendly) | Go + [gomponents](https://maragu.dev/gomponents) |
+| GPU editor: assets, preview, timeline, text panel, mixer | Go + [MyGo](https://github.com/egoist/mygo) `ui`, drawn with WebGL 2 from WebAssembly |
+| Timeline model (clips, tracks, undo/redo, JSON projects, frame composition) | pure Go, `internal/timeline` |
+| MP4 muxer (H.264 + AAC into ISO-BMFF) | pure Go, `internal/mp4mux` |
+| Preview sync, file picking, WebCodecs encode | `web/bridge.js`, plain JavaScript, no build step |
 
-## Getting Started
+The landing page starts compiling `editor/ssve.wasm` in the background, so the
+editor opens with its engine already cached. The same `cmd/editor` code also
+builds as a native desktop app.
 
-### Development
+Go dependencies (direct): `maragu.dev/gomponents` and `github.com/egoist/mygo`.
+There are no npm packages and no CDN fetches.
 
-```bash
-# Install dependencies
-bun install
+## Build
 
-# Run development server
-bun dev
+Requires Go 1.27.
 
-# Build for production
-bun run build
+```sh
+go run ./cmd/build      # dist/ (site + wasm + wasm_exec.js) and bin/ssve-editor (desktop)
+make test               # go test -race -count=1 ./...
+make vet                # go vet for native and js/wasm
+make serve              # build, then serve dist/ on http://localhost:8080
 ```
 
-## Usage
+Individual steps:
 
-1. **Upload Files**: Drag and drop or click to upload videos, images, and audio
-2. **Add to Timeline**: Drag assets from the library to the timeline
-3. **Edit**: Trim clips by dragging edges, move clips by dragging them
-4. **Adjust Audio**: Click track settings to adjust volume or enable noise reduction
-5. **Add Text**: Use the "Add Text" button to insert text overlays
-6. **Preview**: Click play to preview your video
-7. **Export**: Choose quality and resolution, then export your video
-8. **Save Project**: Save your work to continue later
+```sh
+go run ./cmd/sitegen -out dist
+GOOS=js GOARCH=wasm go build -tags mygo_noinspector -ldflags="-s -w" -o dist/editor/ssve.wasm ./cmd/editor
+go build ./cmd/editor    # native desktop editor
+```
 
-## Keyboard Shortcuts
+Serve `dist/` with `application/wasm` for `.wasm` (`public/_headers` carries a
+strict CSP and cache headers for Netlify / Cloudflare Pages).
 
-- `Space`: Play/Pause
-- `Cmd/Ctrl+S`: Save project
-- `Delete`: Delete selected clip
-- `?`: Show help dialog
+Browser smoke check (no dependencies; needs a Chromium headless shell):
 
-## Browser Compatibility
+```sh
+node --experimental-websocket scripts/smoke.mjs dist /path/to/chrome-headless-shell
+```
 
-Works best on modern browsers that support:
-- WebAssembly
-- File System Access API
-- HTML5 Video
+It loads `/` and `/editor/`, imports an image, runs the WebCodecs export, plays
+the resulting MP4 back and fails on any page error, console error or failed
+request.
 
-Recommended browsers:
-- Chrome 90+
-- Firefox 90+
-- Safari 15+
-- Edge 90+
+## Layout
 
-## Contributing
+```
+cmd/editor     MyGo editor (js/wasm and native); bridge_js.go / bridge_native.go
+cmd/sitegen    writes the static pages to dist/
+cmd/build      sitegen + wasm + wasm_exec.js + native binary
+internal/site  gomponents pages
+internal/timeline, internal/mp4mux   the tested core
+web/           bridge.js, landing.js
+public/        _headers
+scripts/       smoke.mjs
+```
 
-Contributions are welcome! Please feel free to submit issues or pull requests.
+## Using the editor
 
+Open clips (button, drag and drop, or from the landing page), click a file to
+add it at the playhead, then:
+
+- Space plays and pauses, S splits at the playhead, Delete removes the
+  selected clip, arrow keys nudge the playhead, Ctrl/Cmd+Z and Ctrl/Cmd+Shift+Z
+  undo and redo.
+- Drag a clip to move it and its edges to trim; clips snap to the playhead and
+  to each other. Click the ruler to move the playhead; Ctrl/Cmd + wheel zooms.
+- Text overlays have fade-in and fade-out; the mixer sets volume and mute per
+  track.
+- Save and load projects as JSON (media files are re-added after loading).
+- Export MP4 renders every frame, encodes it with the browser's H.264
+  encoder (WebCodecs), mixes audio to AAC, and muxes the chunks with
+  `internal/mp4mux`. Browsers without WebCodecs get a notice and can still
+  edit and save.
+
+## Status
+
+Working: the whole flow above, verified in headless Chromium. Known limits of
+the prototype: export seeks `<video>` elements frame by frame instead of
+decoding with `VideoDecoder`, so it is slower than real time; there is one
+video layer (no picture-in-picture); no transitions; the editor layout targets
+desktop widths; loaded projects need their media re-added.
+
+## License
+
+See `LICENSE`.
