@@ -3,7 +3,7 @@ module github.com/FumingPower3925/ssve.org
 go 1.27.5
 
 require (
-	github.com/egoist/mygo v1.0.0-beta.16
+	github.com/egoist/mygo v1.0.0-beta.18
 	maragu.dev/gomponents v1.4.0
 )
 
