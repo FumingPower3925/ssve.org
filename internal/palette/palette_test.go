@@ -24,7 +24,7 @@ func TestEveryColourIsWritten(t *testing.T) {
 			}
 		}
 	}
-	for _, c := range []string{ClipVideo, ClipAudio, ClipMusic, ClipText, OnClip, PlayheadLight, PlayheadDark, Plate, MarkTile, MarkInk} {
+	for _, c := range []string{ClipVideo, ClipAudio, ClipMusic, ClipText, OnClip, PlayheadLight, PlayheadDark, Plate, PlateLight, TextInk, TextBar, MarkTile, MarkInk} {
 		if _, _, _, err := RGB(c); err != nil {
 			t.Error(err)
 		}
@@ -69,8 +69,8 @@ func TestOver(t *testing.T) {
 			t.Errorf("Over(%s, …, %s) was computed", bad[0], bad[1])
 		}
 	}
-	if PlateAlpha <= 0 || PlateAlpha > 1 {
-		t.Errorf("the plate hides %v of the picture", PlateAlpha)
+	if PlateAlpha <= 0 || PlateAlpha > 1 || PlateLightAlpha <= 0 || PlateLightAlpha > 1 {
+		t.Errorf("the plates hide %v and %v of the picture", PlateAlpha, PlateLightAlpha)
 	}
 }
 

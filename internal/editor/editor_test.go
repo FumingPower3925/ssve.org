@@ -317,8 +317,9 @@ func TestText(t *testing.T) {
 	if !ok || cl.Start != sec || cl.Duration != DefaultTextSpan || cl.Overlay.Text != "Hello" || cl.Overlay.FadeIn != sec/2 {
 		t.Fatalf("%+v", cl)
 	}
-	// A new text has the look the inspector shows as chosen: M, Bottom, White, no backdrop.
-	if l := LookOf(*cl.Overlay); l != (TextLook{Size: 1, Position: 0, Color: 0}) {
+	// A new text has the look the inspector shows as chosen: at the bottom,
+	// across the middle, White, no backdrop.
+	if l := LookOf(*cl.Overlay); l != (TextLook{Row: 2, Column: 1, Color: 0, Backdrop: 0}) || cl.Overlay.Style != timeline.StylePlain || cl.Overlay.Size != timeline.DefaultTextSize {
 		t.Fatalf("the look of a new text: %+v", l)
 	}
 	// fades longer than the clip are fitted into it
@@ -336,8 +337,9 @@ func TestText(t *testing.T) {
 		t.Fatal("a video clip is not text")
 	}
 	for name, change := range map[string]func(){
-		"text": func() { c.SetText("x") }, "size": func() { c.SetTextSize(0) },
-		"position": func() { c.SetTextPosition(0) }, "colour": func() { c.SetTextColor(1) }, "backdrop": func() { c.SetTextBackdrop(true) },
+		"text": func() { c.SetText("x") }, "size": func() { c.SetTextSize(0.05) },
+		"row": func() { c.SetTextRow(0) }, "column": func() { c.SetTextColumn(0) }, "preset": func() { c.ApplyTextPreset(0) },
+		"colour": func() { c.SetTextColor(1) }, "backdrop": func() { c.SetTextBackdrop(1) },
 	} {
 		c.Say("")
 		before := c.Project()
@@ -409,94 +411,229 @@ func TestTextIsTypedInPlace(t *testing.T) {
 }
 
 // A text on its backdrop reads whatever the picture behind it: every colour
-// on offer has the contrast of body text (WCAG AA, 4.5:1) on the plate over
-// white, which is where the plate is at its lightest.
+// on offer has the contrast of body text (WCAG AA, 4.5:1) on the plate it is
+// offered with, over the picture that is the worst for it. Ink is the one
+// colour made for the light plate; the others read on the dark one.
 func TestTextColoursReadOnTheBackdrop(t *testing.T) {
-	plate, err := palette.Over(palette.Plate, palette.PlateAlpha, "#ffffff")
+	dark, err := palette.Over(palette.Plate, palette.PlateAlpha, "#ffffff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	light, err := palette.Over(palette.PlateLight, palette.PlateLightAlpha, "#000000")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, sw := range TextColors() {
-		r, err := palette.Contrast(sw.Color, plate)
+		under, want := dark, "the dark plate over white"
+		if sw.Color == palette.TextInk {
+			under, want = light, "the light plate over black"
+		}
+		r, err := palette.Contrast(sw.Color, under)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if r < 4.5 {
-			t.Errorf("%s (%s) on the backdrop over white is %.2f:1", sw.Name, sw.Color, r)
+			t.Errorf("%s (%s) on %s is %.2f:1", sw.Name, sw.Color, want, r)
 		}
+	}
+	// The accent bar is seen against the card it stands on.
+	card, _ := palette.Over(palette.Plate, palette.PlateAlpha, "#ffffff")
+	if r, _ := palette.Contrast(palette.TextBar, card); r < 3 {
+		t.Errorf("the bar on its card is %.2f:1", r)
 	}
 }
 
 func TestTextLook(t *testing.T) {
 	c, _, _ := loaded(t)
 	c.AddText("Hello", 0, 0)
-	if len(TextSizes()) != len(textSizes) || len(TextPositions()) != len(textRows) || len(TextColors()) != 5 {
+	if len(TextPresets()) != len(textStyles) || len(TextRows()) != len(textRows) || len(TextColumns()) != len(textCols) ||
+		len(TextBackdrops()) != len(textPlates) || len(TextColors()) != 5 {
 		t.Fatal("the names and the values on offer do not match")
 	}
-	for i, name := range []string{"White", "Amber", "Sky", "Mint", "Coral"} {
+	for i, name := range []string{"White", "Ink", "Amber", "Coral", "Sky"} {
 		if sw := TextColors()[i]; sw.Name != name || !timeline.ValidColor(sw.Color) || len(sw.Color) != 7 {
 			t.Fatalf("colour %d: %+v", i, sw)
 		}
 	}
 	// What is handed out is the caller's to change.
 	own := TextColors()
-	own[0].Name, TextSizes()[0], TextPositions()[0] = "x", "x", "x"
+	own[0].Name, TextPresets()[0], TextRows()[0], TextColumns()[0], TextBackdrops()[0] = "x", "x", "x", "x", "x"
 	own = append(own[:1], Swatch{})
-	if len(own) != 2 || TextColors()[0].Name != "White" || TextColors()[1].Name != "Amber" || TextSizes()[0] == "x" || TextPositions()[0] == "x" {
+	if len(own) != 2 || TextColors()[0].Name != "White" || TextColors()[1].Name != "Ink" || TextPresets()[0] == "x" || TextRows()[0] == "x" ||
+		TextColumns()[0] == "x" || TextBackdrops()[0] == "x" {
 		t.Fatal("a caller changed the looks on offer")
 	}
-	for size := range textSizes {
-		for row := range textRows {
-			for col := range textColors {
-				for _, plate := range []bool{true, false} {
-					c.SetTextSize(size)
-					c.SetTextPosition(row)
-					c.SetTextColor(col)
+	for row := range textRows {
+		for col := range textCols {
+			for color := range textColors {
+				for plate := range textPlates {
+					c.SetTextRow(row)
+					c.SetTextColumn(col)
+					c.SetTextColor(color)
 					c.SetTextBackdrop(plate)
 					cl, _ := c.SelectedText()
-					want := TextLook{Size: size, Position: row, Color: col, Backdrop: plate}
-					if got := LookOf(*cl.Overlay); got != want {
-						t.Fatalf("look %+v, want %+v (%+v)", got, want, cl.Overlay)
+					got := LookOf(*cl.Overlay)
+					o := cl.Overlay
+					if got.Row != row || got.Column != col || got.Backdrop != plate {
+						t.Fatalf("look %+v, want row %d column %d backdrop %d (%+v)", got, row, col, plate, o)
 					}
-					if o := cl.Overlay; o.X != 0.5 || o.Size != textSizes[size] || o.Y != textRows[row] || o.Color != textColors[col].Color {
+					if o.VAlign != textRows[row] || o.Align != textCols[col] || o.Y != timeline.AnchorY(textRows[row]) || o.X != timeline.AnchorX(textCols[col]) {
 						t.Fatalf("%+v", o)
+					}
+					// The colour is what was chosen, but for ink and white, which
+					// change places with the light plate (see TestTextPresets).
+					if color >= 2 && got.Color != color {
+						t.Fatalf("the colour %d on backdrop %d is %d", color, plate, got.Color)
 					}
 				}
 			}
 		}
 	}
 	// Each choice is a step of its own; choosing what is chosen is none.
-	c.SetTextSize(0)
-	c.SetTextSize(2)
-	c.SetTextSize(2)
+	c.SetTextRow(0)
+	c.SetTextRow(2)
+	c.SetTextRow(2)
 	c.Undo()
-	if cl, _ := c.SelectedText(); LookOf(*cl.Overlay).Size != 0 {
+	if cl, _ := c.SelectedText(); LookOf(*cl.Overlay).Row != 0 {
 		t.Fatalf("one undo takes one choice back: %+v", cl.Overlay)
 	}
 	// A choice that is not on offer changes nothing.
 	before := c.Project()
 	for _, i := range []int{-1, 3, 99} {
-		c.SetTextSize(i)
-		c.SetTextPosition(i)
+		c.SetTextRow(i)
+		c.SetTextColumn(i)
+		c.ApplyTextPreset(i)
 	}
 	for _, i := range []int{-1, 5, 99} {
 		c.SetTextColor(i)
+	}
+	for _, i := range []int{-1, 4, 99} {
+		c.SetTextBackdrop(i)
 	}
 	if !reflect.DeepEqual(before, c.Project()) {
 		t.Fatal("a choice that is not on offer changed the text")
 	}
 	// A value from a file that is none of the choices shows as none.
 	for o, want := range map[timeline.Overlay]TextLook{
-		{Size: 0.2, X: 0.5, Y: 0.5, Color: "#FFFFFF"}:      {Size: -1, Position: 1, Color: 0},
-		{Size: 0.05, X: 0.3, Y: 0.5, Color: "#fff"}:        {Size: 0, Position: -1, Color: -1},
-		{Size: 0.12, X: 0.5, Y: 0.7, Color: "#fb7185"}:     {Size: 2, Position: -1, Color: 4},
-		{Size: 0.08, X: 0.5, Y: 0.15, Color: "#34d399ff"}:  {Size: 1, Position: 2, Color: -1},
-		{Size: 0.08, X: 0.5, Y: 0.85, Backdrop: true}:      {Size: 1, Position: 0, Color: -1, Backdrop: true},
-		{Size: 0.0800000001, X: 0.5000000001, Y: 0.850001}: {Size: 1, Position: -1, Color: -1},
+		{Size: 0.2, X: 0.5, Y: 0.5, Color: "#FFFFFF"}:                                           {Row: 1, Column: 1, Color: 0, Backdrop: 0},
+		{Size: 0.05, X: 0.3, Y: 0.5, Color: "#fff"}:                                             {Row: 1, Column: -1, Color: -1, Backdrop: 0},
+		{Size: 0.12, X: 0.5, Y: 0.7, Color: "#fb7185"}:                                          {Row: -1, Column: 1, Color: 3, Backdrop: 0},
+		{Size: 0.08, X: 0.5, Y: 0.85, Color: "#34d399ff"}:                                       {Row: -1, Column: 1, Color: -1, Backdrop: 0},
+		{Size: 0.08, X: 0.5, Y: 0.93, VAlign: timeline.VBottom, Backdrop: true}:                 {Row: 2, Column: 1, Color: -1, Backdrop: 1},
+		{Size: 0.08, X: 0.07, Y: 0.5, Align: timeline.AlignLeft, Backdrop: true, Plate: "bar"}:  {Row: 1, Column: 0, Color: -1, Backdrop: 3},
+		{Size: 0.08, X: 0.07, Y: 0.5, Align: timeline.AlignLeft, Backdrop: false, Plate: "bar"}: {Row: 1, Column: 0, Color: -1, Backdrop: 0},
+		{Size: 0.0800000001, X: 0.5000000001, Y: 0.850001}:                                      {Row: -1, Column: 1, Color: -1, Backdrop: 0},
+		{X: 0.5, Y: 0.5, Align: timeline.AlignLeft}:                                             {Row: 1, Column: -1, Color: -1, Backdrop: 0},
 	} {
 		if got := LookOf(o); got != want {
 			t.Errorf("LookOf(%+v) = %+v, want %+v", o, got, want)
 		}
+	}
+}
+
+// A preset gives a text its place, size, colour and backdrop for the shape
+// of the film, keeps its words and fades, is one step of history, and leaves
+// every field open to change.
+func TestTextPresets(t *testing.T) {
+	c, _, _ := loaded(t)
+	c.AddText("Jane Doe\nDirector", sec/2, sec/4)
+	for i, want := range []struct {
+		style    timeline.TextStyle
+		row      int
+		column   int
+		backdrop int
+	}{{timeline.StyleTitle, 1, 1, 0}, {timeline.StyleLower, 2, 0, 3}, {timeline.StyleCaption, 2, 1, 1}} {
+		c.SetTextColor(2)
+		c.ApplyTextPreset(i)
+		cl, _ := c.SelectedText()
+		o := cl.Overlay
+		if o.Style != want.style || o.Text != "Jane Doe\nDirector" || o.FadeIn != sec/2 || o.FadeOut != sec/4 || o.Color != "#ffffff" {
+			t.Fatalf("preset %d: %+v", i, o)
+		}
+		if l := LookOf(*o); l.Row != want.row || l.Column != want.column || l.Backdrop != want.backdrop || l.Color != 0 {
+			t.Fatalf("preset %d: the look is %+v", i, l)
+		}
+		// Every field can be changed after a preset, and the style stays.
+		c.SetTextColumn(2)
+		c.SetTextSize(0.09)
+		c.SetTextBackdrop(2)
+		c.EndEdit()
+		cl, _ = c.SelectedText()
+		if o := cl.Overlay; o.Style != want.style || o.Align != timeline.AlignRight || o.Size != 0.09 || o.Plate != timeline.PlateLight || o.Color != palette.TextInk || !o.Backdrop {
+			t.Fatalf("preset %d, then changed: %+v", i, o)
+		}
+	}
+	// One undo takes the whole preset back.
+	c.SetTextColor(0)
+	c.SetTextBackdrop(0)
+	before, _ := c.SelectedText()
+	c.ApplyTextPreset(1)
+	c.Undo()
+	if after, _ := c.SelectedText(); *after.Overlay != *before.Overlay {
+		t.Fatalf("a preset is more than one step: %+v, was %+v", after.Overlay, before.Overlay)
+	}
+	// The size of a drag is one step, kept within reach and on the steps.
+	c.SetTextSize(0.05)
+	c.EndEdit()
+	n := 0
+	for _, size := range []float64{0.07, 0.071, 0.0753, 9, -3} {
+		c.SetTextSize(size)
+		n++
+	}
+	c.EndEdit()
+	if cl, _ := c.SelectedText(); cl.Overlay.Size != timeline.MinTextSize {
+		t.Fatalf("size %v", cl.Overlay.Size)
+	}
+	c.Undo()
+	if cl, _ := c.SelectedText(); cl.Overlay.Size != 0.05 {
+		t.Fatalf("a drag of the size is not one step: %v", cl.Overlay.Size)
+	}
+	// Ink comes back to white when the light plate goes.
+	c.SetTextBackdrop(2)
+	if cl, _ := c.SelectedText(); cl.Overlay.Color != palette.TextInk {
+		t.Fatal(cl.Overlay.Color)
+	}
+	c.SetTextBackdrop(1)
+	if cl, _ := c.SelectedText(); cl.Overlay.Color != "#ffffff" {
+		t.Fatal(cl.Overlay.Color)
+	}
+	// A preset in a narrow frame has a smaller text than in a wide one.
+	wide := timeline.Overlay{Text: "x", X: 0.5, Y: 0.5, Size: 0.08, Color: "#fff"}.WithPreset(timeline.StyleTitle, 1920, 1080)
+	tall := wide.WithPreset(timeline.StyleTitle, 1080, 1920)
+	if !(tall.Size < wide.Size) || tall.Size < 0.05 {
+		t.Fatalf("a title is %v tall in a wide film and %v in a tall one", wide.Size, tall.Size)
+	}
+}
+
+// A text is added where the right click on the text track was made.
+func TestAddTextFromTheTrackMenu(t *testing.T) {
+	c, _, _ := loaded(t)
+	g := c.Geometry()
+	items := c.Menu(g.X(2*sec), laneMid(0))
+	if len(items) == 0 || items[0].ID != MenuAddText || items[0].Disabled {
+		t.Fatalf("the menu of the text track: %+v", items)
+	}
+	if !Choose(items, MenuAddText) {
+		t.Fatal("add text here does nothing")
+	}
+	cl, ok := c.SelectedText()
+	if !ok || cl.Start < 2*sec-sec/10 || cl.Start > 2*sec+sec/10 || cl.Overlay.Text != DefaultText || c.Status() != "Text added here. Type its words in the Inspector." {
+		t.Fatalf("%+v %q", cl, c.Status())
+	}
+	c.Undo()
+	if _, ok := c.SelectedText(); ok || len(clips(c, "text-1")) != 0 {
+		t.Fatal("undo does not take the text away")
+	}
+	// A video track has no such line; and on the header it is the playhead's.
+	for _, it := range c.Menu(g.X(sec), laneMid(1)) {
+		if it.ID == MenuAddText {
+			t.Fatal("a video track offers to add text")
+		}
+	}
+	c.Seek(3 * sec)
+	Choose(c.Menu(HeaderW-4, laneMid(0)), MenuAddText)
+	if cl, ok := c.SelectedText(); !ok || cl.Start != 3*sec {
+		t.Fatalf("%+v", cl)
 	}
 }
 
@@ -1040,10 +1177,11 @@ func TestExportLocksTheProject(t *testing.T) {
 		"text":    func() { c.AddText("x", 0, 0) },
 		"update":  func() { c.SetText("x") },
 		"fades":   func() { c.SetFades(0, 0) },
-		"size":    func() { c.SetTextSize(2) },
-		"place":   func() { c.SetTextPosition(2) },
+		"size":    func() { c.SetTextSize(0.12) },
+		"place":   func() { c.SetTextRow(0) },
+		"preset":  func() { c.ApplyTextPreset(1) },
 		"colour":  func() { c.SetTextColor(2) },
-		"plate":   func() { c.SetTextBackdrop(true) },
+		"plate":   func() { c.SetTextBackdrop(1) },
 		"format":  func() { c.SetFormat(1080, 1080) },
 		"remove":  func() { c.RemoveAsset("a1") },
 		"add":     func() { c.AddToTimeline("a1", timeline.TrackVideo) },

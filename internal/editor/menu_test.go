@@ -208,7 +208,7 @@ func TestTrackMenu(t *testing.T) {
 		t.Fatal("undo did not bring the track's clip back")
 	}
 	// the only text track stays, and has no sound to mute
-	if got, want := ids(c.Menu(10, laneMid(0))), []string{MenuAddVideo, MenuAddAudio, MenuAddMusic, "", "(" + MenuDeleteTrack + ")"}; !reflect.DeepEqual(got, want) {
+	if got, want := ids(c.Menu(10, laneMid(0))), []string{MenuAddText, "", MenuAddVideo, MenuAddAudio, MenuAddMusic, "", "(" + MenuDeleteTrack + ")"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("menu of the text track: %q", got)
 	}
 	// below the lanes there is no track to speak of

@@ -157,6 +157,17 @@ type Overlay struct {
 	// set: a file that has none means none, as every file did before there
 	// was one.
 	Backdrop bool `json:"backdrop,omitzero"`
+	// Plate says what the backdrop is, when there is one: the dark plate
+	// of the first files, a light one, or a card with an accent bar.
+	Plate Plate `json:"plate,omitempty"`
+	// Align and VAlign say where the block of lines stands: X and Y are
+	// its middle, or its edge for the sides (see Align and VAlign). A
+	// block of several lines, or longer than the frame has room for, is
+	// broken into lines at the spaces and kept inside the frame.
+	Align  Align  `json:"align,omitempty"`
+	VAlign VAlign `json:"valign,omitempty"`
+	// Style is the preset the look began from (see TextStyle).
+	Style TextStyle `json:"style,omitempty"`
 }
 
 // Clip places a part of an asset on a track. Start is on the timeline, In is

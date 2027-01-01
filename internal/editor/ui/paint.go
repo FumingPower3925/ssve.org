@@ -4,6 +4,7 @@ import (
 	"image"
 	"math"
 	"strconv"
+	"strings"
 
 	"github.com/FumingPower3925/ssve.org/internal/editor"
 	"github.com/FumingPower3925/ssve.org/internal/timeline"
@@ -420,8 +421,9 @@ func (v *view) paintGhost(p *gui.Painter, r, lanes gui.Rect, g editor.Geometry, 
 
 // clipName is what a clip is labelled with: its text, or its file's name.
 func (v *view) clipName(p timeline.Project, c timeline.Clip) string {
-	if c.Overlay != nil {
-		return c.Overlay.Text
+	if c.Overlay != nil { // a text of several lines is labelled by its first
+		first, _, _ := strings.Cut(c.Overlay.Text, "\n")
+		return first
 	}
 	if a, ok := p.Asset(c.AssetID); ok {
 		return a.Name

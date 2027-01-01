@@ -91,6 +91,9 @@ func validOverlay(o Overlay, d Us) error {
 	if !ValidColor(o.Color) {
 		return fmt.Errorf("%w: overlay colour %q (want #rgb, #rrggbb or #rrggbbaa)", ErrInvalidValue, o.Color)
 	}
+	if err := validLook(o); err != nil {
+		return err
+	}
 	if o.FadeIn < 0 || o.FadeOut < 0 || o.FadeIn > d || o.FadeOut > d || o.FadeIn+o.FadeOut > d {
 		return fmt.Errorf("%w: overlay fades longer than the clip", ErrInvalidValue)
 	}

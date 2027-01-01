@@ -554,6 +554,21 @@ func TestExportChoicesMatchTheEditor(t *testing.T) {
 	if plate := fmt.Sprintf("const PLATE = 'rgba(%d, %d, %d, %g)';", r, g, b, palette.PlateAlpha); !strings.Contains(bridge, plate) {
 		t.Errorf("bridge.js does not draw the plate as %s", plate)
 	}
+	lr, lg, lb, err := palette.RGB(palette.PlateLight)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plate := fmt.Sprintf("const PLATE_LIGHT = 'rgba(%d, %d, %d, %g)';", lr, lg, lb, palette.PlateLightAlpha); !strings.Contains(bridge, plate) {
+		t.Errorf("bridge.js does not draw the light plate as %s", plate)
+	}
+	if bar := "const BAR = '" + palette.TextBar + "';"; !strings.Contains(bridge, bar) {
+		t.Errorf("bridge.js does not draw the bar as %s", bar)
+	}
+	// The safe margin of a text is the timeline's, and its placeholders are
+	// the same in the page as in the model.
+	if inset := fmt.Sprintf("const INSET = %g,", timeline.TextInset); !strings.Contains(bridge, inset) {
+		t.Errorf("bridge.js does not keep the text inside %s", inset)
+	}
 	// What the editor calls on the page, the page has.
 	for _, name := range []string{"status", "ready", "toolbar", "help", "bind", "reset", "pickMedia", "pickProject", "saveFile", "placePreview", "present", "startExport"} {
 		if !strings.Contains(bridge, "SSVE."+name+" = entry(") {

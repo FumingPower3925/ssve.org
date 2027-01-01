@@ -699,33 +699,165 @@
     }
     ctx.globalAlpha = 1;
     for (const t of f.texts) {
-      if (!(t.alpha > 0)) continue;
-      const px = Math.max(1, Math.round(t.size * H)), lines = String(t.text).split('\n');
-      const room = W * 0.94, pitch = px * 1.25, cx = t.x * W, cy = t.y * H;
-      ctx.globalAlpha = t.alpha;
-      ctx.font = '600 ' + px + 'px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
-      if (t.backdrop) {
-        // On a dark plate the words read over any picture; it fades with them.
-        let wide = 0;
-        for (const line of lines) wide = Math.max(wide, Math.min(room, ctx.measureText(line).width));
-        const w = Math.min(W, wide + px * 1.2), h = (lines.length - 1) * pitch + px * 1.7;
-        ctx.fillStyle = PLATE;
-        rounded(ctx, cx - w / 2, cy - h / 2, w, h, px * 0.32);
-        ctx.fill();
-      } else {
-        ctx.shadowColor = 'rgba(0,0,0,.7)';
-        ctx.shadowBlur = Math.max(2, H * 0.006);
-      }
-      ctx.fillStyle = t.color;
-      lines.forEach((line, i) => ctx.fillText(line, cx, cy + (i - (lines.length - 1) / 2) * pitch, room));
-      ctx.shadowBlur = 0;
+      if (t.alpha > 0) drawText(ctx, W, H, t);
     }
+    ctx.globalAlpha = 1;
+    ctx.textAlign = 'center';
+  }
+
+  // The plates behind a text with a backdrop, and the bar of an accent card:
+  // internal/palette: Plate, PlateLight and TextBar, each as much of it as
+  // its alpha.
+  const PLATE = 'rgba(8, 9, 12, 0.85)';
+  const PLATE_LIGHT = 'rgba(247, 245, 239, 0.88)';
+  const BAR = '#d4902a';
+  // The type of a text is the system's: no font is bundled, so that every
+  // script the system draws (Latin, Catalan l·l, Chinese, Japanese, Korean)
+  // is drawn by the fonts the system has for it, glyph by glyph.
+  const FACE = 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+  // How a text is laid out: the same everywhere a film is drawn, so that the
+  // preview and the export agree to the pixel. The safe margin is
+  // internal/timeline: TextInset; a line is 1.25 of its type high, and a
+  // block has 0.225 of the type of its first line above and below it.
+  const INSET = 0.07, LEADING = 1.25, PAD_Y = 0.225, PAD_X = 0.6;
+  // Words may not start a line with these: the marks that close a phrase.
+  const NO_START = /^[\s,.;:!?%)\]}\u00bb\u201d\u2019\u2026\u3001\u3002\uff0c\uff0e\uff1a\uff1b\uff01\uff1f\uff09\u3011\u300d\u300f\u3009\u300b\u3015\u30fc\u3005\u30fb]/;
+  const words = typeof Intl !== 'undefined' && Intl.Segmenter ? new Intl.Segmenter(undefined, { granularity: 'word' }) : null;
+  const laid = new Map();
+
+  // pieces cuts a line of text where it may be broken: after a word, and in
+  // scripts that do not space their words (Chinese, Japanese) where the
+  // system's dictionary says a word ends.
+  function pieces(line) {
+    if (words) return Array.from(words.segment(line), (x) => x.segment);
+    return line.match(/\s+|[^\s\u2e80-\ufaff]+|[\u2e80-\ufaff]/g) || [];
+  }
+
+  // wrap breaks one paragraph into lines no wider than room at the font the
+  // context has. Spaces at a break are dropped; a word longer than a line is
+  // broken where it must be.
+  function wrap(ctx, para, room) {
+    const fits = (s) => ctx.measureText(s).width <= room;
+    const out = [];
+    let line = '';
+    for (const piece of pieces(para)) {
+      if (fits((line + piece).trimEnd())) {
+        line += piece;
+        continue;
+      }
+      if (!piece.trim()) continue;
+      if (line && NO_START.test(piece)) {
+        line += piece;
+        continue;
+      }
+      if (line.trim()) out.push(line.trimEnd());
+      line = '';
+      if (fits(piece)) {
+        line = piece;
+        continue;
+      }
+      for (const ch of Array.from(piece)) {
+        if (line && !fits(line + ch)) {
+          out.push(line);
+          line = '';
+        }
+        line += ch;
+      }
+    }
+    out.push(line.trimEnd());
+    return out;
+  }
+
+  // lum is how light a colour is, 0 to 1, for choosing the shadow that sets
+  // a text off: #rgb, #rrggbb or #rrggbbaa.
+  function lum(c) {
+    let h = String(c).replace('#', '');
+    if (h.length < 6) h = h.replace(/./g, '$&$&');
+    const v = [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16) / 255);
+    return 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2];
+  }
+
+  // langOf is the language a text is drawn as, for the script the text is
+  // written in: the same Han letters are drawn differently in each of
+  // Chinese, Japanese and Korean.
+  function langOf(text) {
+    if (/[\u3040-\u30ff]/.test(text)) return 'ja';
+    if (/[\uac00-\ud7af\u1100-\u11ff]/.test(text)) return 'ko';
+    if (!/[\u3400-\u9fff]/.test(text)) return '';
+    const page = (typeof document !== 'undefined' && document.documentElement.lang) || '';
+    return /^(ja|ko|zh)/.test(page) ? page : 'zh-Hans';
+  }
+
+  // drawText draws one text of the film at its opacity: its lines, broken
+  // to stay inside the safe margins, as a block placed by its alignment, on
+  // its backdrop if it has one. The backdrop fades with the words.
+  function drawText(ctx, W, H, t) {
+    const px = Math.max(1, Math.round(t.size * H));
+    const sub = t.style === 'title' || t.style === 'lower' ? 0.6 : 1;
+    const heavy = sub < 1;
+    const align = t.align || 'center', valign = t.valign || 'middle';
+    const plate = t.backdrop ? t.plate || 'dark' : '';
+    const padX = plate ? px * PAD_X : 0;
+    const barW = plate === 'bar' ? Math.max(3, px * 0.16) : 0;
+    const room = Math.max(px, W * (1 - 2 * INSET) - 2 * padX - barW);
+    if ('lang' in ctx) ctx.lang = langOf(t.text);
+
+    // The lines, each with its type and its width.
+    const lines = [];
+    String(t.text).split('\n').forEach((para, n) => {
+      const size = n === 0 ? px : Math.max(1, Math.round(px * sub));
+      const font = (n === 0 ? (heavy ? 700 : 600) : heavy ? 500 : 600) + ' ' + size + 'px ' + FACE;
+      ctx.font = font;
+      const key = font + '|' + Math.round(room) + '|' + para;
+      let got = laid.get(key);
+      if (!got) {
+        got = wrap(ctx, para, room).map((s) => ({ s, w: ctx.measureText(s).width }));
+        if (laid.size > 256) laid.clear();
+        laid.set(key, got);
+      }
+      for (const l of got) lines.push({ s: l.s, w: l.w, size, font });
+    });
+    const wide = Math.max(...lines.map((l) => l.w));
+    const bw = Math.min(W, wide + 2 * padX + barW);
+    const bh = Math.min(H, lines.reduce((h, l) => h + l.size * LEADING, 0) + 2 * px * PAD_Y);
+
+    // The block, by the edge or the middle that X and Y name, and kept in the frame.
+    let x0 = align === 'left' ? t.x * W : align === 'right' ? t.x * W - bw : t.x * W - bw / 2;
+    let y0 = valign === 'top' ? t.y * H : valign === 'bottom' ? t.y * H - bh : t.y * H - bh / 2;
+    x0 = Math.max(0, Math.min(x0, W - bw));
+    y0 = Math.max(0, Math.min(y0, H - bh));
+
+    ctx.globalAlpha = t.alpha;
+    ctx.textBaseline = 'middle';
+    if (plate) {
+      ctx.fillStyle = plate === 'light' ? PLATE_LIGHT : PLATE;
+      rounded(ctx, x0, y0, bw, bh, px * (plate === 'bar' ? 0.16 : 0.32));
+      ctx.fill();
+      if (barW) {
+        ctx.save();
+        ctx.clip();
+        ctx.fillStyle = BAR;
+        ctx.fillRect(x0, y0, barW, bh);
+        ctx.restore();
+      }
+    } else {
+      ctx.shadowColor = lum(t.color) < 0.4 ? 'rgba(255,255,255,.7)' : 'rgba(0,0,0,.7)';
+      ctx.shadowBlur = Math.max(2, H * 0.006);
+    }
+    ctx.fillStyle = t.color;
+    ctx.textAlign = align;
+    const left = x0 + barW + padX, right = x0 + bw - padX;
+    const x = align === 'left' ? left : align === 'right' ? right : (left + right) / 2;
+    let y = y0 + px * PAD_Y;
+    for (const l of lines) {
+      ctx.font = l.font;
+      ctx.fillText(l.s, x, y + (l.size * LEADING) / 2);
+      y += l.size * LEADING;
+    }
+    ctx.shadowBlur = 0;
     ctx.globalAlpha = 1;
   }
 
-  // The plate behind a text with a backdrop: internal/palette: Plate, as
-  // much of it as PlateAlpha.
-  const PLATE = 'rgba(8, 9, 12, 0.85)';
   // Where a file is missing the preview says so, in the colours of the
   // dark look (internal/palette: Dark.Surface, Dark.Text).
   const MISSING = '#16171a', MISSING_TEXT = '#ecebe6';

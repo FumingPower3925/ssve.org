@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/FumingPower3925/ssve.org/internal/palette"
 	"github.com/FumingPower3925/ssve.org/internal/timeline"
 )
 
@@ -13,20 +14,36 @@ type Swatch struct {
 	Color string // as an overlay holds it: #rrggbb
 }
 
-// What the inspector offers for a text overlay: three sizes, three places
-// and five colours. A project file may hold other values: they are kept,
-// and show as none of these.
+// What the inspector offers for a text overlay: three presets, three places
+// down the frame and three across it, five colours and four backdrops; and
+// a size along a slider. A project file may hold other values: they are
+// kept, and show as none of these.
 var (
-	textSizes  = [...]float64{0.05, timeline.DefaultTextSize, 0.12} // of the frame height
-	textRows   = [...]float64{0.85, 0.5, 0.15}                      // the centre, down the frame
-	textColors = [...]Swatch{{"White", "#ffffff"}, {"Amber", "#fbbf24"}, {"Sky", "#38bdf8"}, {"Mint", "#34d399"}, {"Coral", "#fb7185"}}
+	textColors = [...]Swatch{{"White", timeline.DefaultTextColor}, {"Ink", palette.TextInk}, {"Amber", "#fbbf24"}, {"Coral", "#fb7185"}, {"Sky", "#38bdf8"}}
+	textStyles = [...]timeline.TextStyle{timeline.StyleTitle, timeline.StyleLower, timeline.StyleCaption}
+	textRows   = [...]timeline.VAlign{timeline.VTop, timeline.VMiddle, timeline.VBottom}
+	textCols   = [...]timeline.Align{timeline.AlignLeft, timeline.AlignCenter, timeline.AlignRight}
+	// textPlates are the backdrops, none first: whether the overlay has one,
+	// and which.
+	textPlates = [...]struct {
+		on    bool
+		plate timeline.Plate
+	}{{false, timeline.PlateDark}, {true, timeline.PlateDark}, {true, timeline.PlateLight}, {true, timeline.PlateBar}}
 )
 
-// TextSizes names the sizes of text on offer, smallest first.
-func TextSizes() []string { return []string{"S", "M", "L"} }
+// TextPresets names the presets on offer: what a click gives a text to
+// begin with.
+func TextPresets() []string { return []string{"Title", "Lower third", "Caption"} }
 
-// TextPositions names the places for a text on offer.
-func TextPositions() []string { return []string{"Bottom", "Center", "Top"} }
+// TextRows names the places down the frame on offer, top first.
+func TextRows() []string { return []string{"Top", "Middle", "Bottom"} }
+
+// TextColumns names the places across the frame on offer, left first.
+func TextColumns() []string { return []string{"Left", "Center", "Right"} }
+
+// TextBackdrops names the backdrops on offer: none, a dark plate, a light
+// plate, and a dark card with a bar of the accent.
+func TextBackdrops() []string { return []string{"None", "Dark", "Light", "Accent"} }
 
 // TextColors lists the colours of text on offer.
 func TextColors() []Swatch { return slices.Clone(textColors[:]) }
@@ -34,33 +51,38 @@ func TextColors() []Swatch { return slices.Clone(textColors[:]) }
 // TextLook is how a text overlay looks, in the choices on offer: for each,
 // its index, or -1 when the overlay has a value that is none of them.
 type TextLook struct {
-	Size, Position, Color int
-	Backdrop              bool
-}
-
-// near finds v among the choices, allowing for how a file rounds numbers.
-func near(choices []float64, v float64) int {
-	for i, c := range choices {
-		if d := c - v; d < 1e-6 && d > -1e-6 {
-			return i
-		}
-	}
-	return -1
+	Row, Column, Color, Backdrop int
 }
 
 // LookOf is the look of an overlay.
 func LookOf(o timeline.Overlay) TextLook {
-	l := TextLook{Size: near(textSizes[:], o.Size), Position: -1, Color: -1, Backdrop: o.Backdrop}
-	if d := o.X - 0.5; d < 1e-6 && d > -1e-6 {
-		l.Position = near(textRows[:], o.Y)
+	l := TextLook{Row: -1, Column: -1, Color: -1, Backdrop: -1}
+	for i, v := range textRows {
+		if o.VAlign == v && near(o.Y, timeline.AnchorY(v)) {
+			l.Row = i
+		}
+	}
+	for i, a := range textCols {
+		if o.Align == a && near(o.X, timeline.AnchorX(a)) {
+			l.Column = i
+		}
 	}
 	for i, sw := range textColors {
 		if strings.EqualFold(sw.Color, o.Color) {
 			l.Color = i
 		}
 	}
+	for i, b := range textPlates {
+		if o.Backdrop == b.on && (!b.on || o.Plate == b.plate) {
+			l.Backdrop = i
+		}
+	}
 	return l
 }
+
+// near reports whether two numbers are one, allowing for how a file rounds
+// them.
+func near(a, b float64) bool { d := a - b; return d < 1e-6 && d > -1e-6 }
 
 // fades fits a clip's fades into its length d.
 func fades(in, out, d timeline.Us) (timeline.Us, timeline.Us) {
@@ -71,6 +93,19 @@ func fades(in, out, d timeline.Us) (timeline.Us, timeline.Us) {
 // AddText adds a text overlay at the playhead and selects it.
 func (c *Controller) AddText(text string, fadeIn, fadeOut timeline.Us) {
 	defer c.flush()
+	c.addText(text, c.playhead, fadeIn, fadeOut, false)
+}
+
+// AddTextAt adds a text overlay, with the words and the fades a new one has,
+// at a time of the timeline, and selects it.
+func (c *Controller) AddTextAt(start timeline.Us) {
+	defer c.flush()
+	c.addText(c.T(DefaultText), max(0, min(start, timeline.MaxTime)), DefaultFade, DefaultFade, true)
+}
+
+// addText is AddText at a time: a new text stands at the bottom of the
+// frame, its middle across it, with the shadow every text has.
+func (c *Controller) addText(text string, start, fadeIn, fadeOut timeline.Us, here bool) {
 	if !c.editable() {
 		return
 	}
@@ -84,14 +119,19 @@ func (c *Controller) AddText(text string, fadeIn, fadeOut timeline.Us) {
 		return
 	}
 	in, out := fades(fadeIn, fadeOut, DefaultTextSpan)
+	o := timeline.Overlay{Text: text, FadeIn: in, FadeOut: out}.WithVAlign(timeline.VBottom).WithAlign(timeline.AlignCenter)
 	var id string
 	if c.apply(func(p timeline.Project) (timeline.Project, error) {
-		q, nid, err := p.AddText(tr.ID, c.playhead, DefaultTextSpan, timeline.Overlay{Text: text, FadeIn: in, FadeOut: out})
+		q, nid, err := p.AddText(tr.ID, start, DefaultTextSpan, o)
 		id = nid
 		return q, err
 	}) {
 		c.selectClip(id)
-		c.say("Text added at the playhead. Type its words in the Inspector.")
+		if here {
+			c.say("Text added here. Type its words in the Inspector.")
+		} else {
+			c.say("Text added at the playhead. Type its words in the Inspector.")
+		}
 	}
 }
 
@@ -150,27 +190,55 @@ func (c *Controller) SetText(text string) {
 	})
 }
 
-// SetTextSize gives the selected overlay the i-th size on offer.
-func (c *Controller) SetTextSize(i int) {
+// SetTextSize gives the selected overlay a size, as a fraction of the
+// frame height, rounded to a step of the slider and kept within its reach.
+// The calls that dragging the slider makes are one step of history, which
+// EndEdit ends.
+func (c *Controller) SetTextSize(size float64) {
 	defer c.flush()
-	if i < 0 || i >= len(textSizes) {
-		return
-	}
-	c.restyle("", func(o *timeline.Overlay, _ timeline.Us) string {
-		o.Size = textSizes[i]
+	c.restyle("size", func(o *timeline.Overlay, _ timeline.Us) string {
+		o.Size = timeline.RoundSize(size)
 		return ""
 	})
 }
 
-// SetTextPosition puts the selected overlay at the i-th place on offer,
-// across the middle of the frame.
-func (c *Controller) SetTextPosition(i int) {
+// ApplyTextPreset gives the selected overlay the i-th preset on offer: its
+// place, size, colour and backdrop for the shape of the film. Its words and
+// fades stay. Every field can be changed after.
+func (c *Controller) ApplyTextPreset(i int) {
+	defer c.flush()
+	if i < 0 || i >= len(textStyles) {
+		return
+	}
+	p := c.ed.Project()
+	c.restyle("", func(o *timeline.Overlay, _ timeline.Us) string {
+		*o = o.WithPreset(textStyles[i], p.Width, p.Height)
+		return ""
+	})
+}
+
+// SetTextRow puts the selected overlay at the i-th place down the frame,
+// keeping where it is across it.
+func (c *Controller) SetTextRow(i int) {
 	defer c.flush()
 	if i < 0 || i >= len(textRows) {
 		return
 	}
 	c.restyle("", func(o *timeline.Overlay, _ timeline.Us) string {
-		o.X, o.Y = 0.5, textRows[i]
+		*o = o.WithVAlign(textRows[i])
+		return ""
+	})
+}
+
+// SetTextColumn puts the selected overlay at the i-th place across the
+// frame, and aligns its lines there, keeping where it is down the frame.
+func (c *Controller) SetTextColumn(i int) {
+	defer c.flush()
+	if i < 0 || i >= len(textCols) {
+		return
+	}
+	c.restyle("", func(o *timeline.Overlay, _ timeline.Us) string {
+		*o = o.WithAlign(textCols[i])
 		return ""
 	})
 }
@@ -187,12 +255,26 @@ func (c *Controller) SetTextColor(i int) {
 	})
 }
 
-// SetTextBackdrop puts a dark plate behind the selected overlay, or takes
-// it away.
-func (c *Controller) SetTextBackdrop(on bool) {
+// SetTextBackdrop gives the selected overlay the i-th backdrop on offer.
+// Ink on a dark plate, or white on a light one, cannot be read: a text in
+// one of the two colours is given the other when its plate changes to the
+// kind that needs it, as one step.
+func (c *Controller) SetTextBackdrop(i int) {
 	defer c.flush()
+	if i < 0 || i >= len(textPlates) {
+		return
+	}
 	c.restyle("", func(o *timeline.Overlay, _ timeline.Us) string {
-		o.Backdrop = on
+		was := o.Backdrop && o.Plate == timeline.PlateLight
+		b := textPlates[i]
+		o.Backdrop, o.Plate = b.on, b.plate
+		light := b.on && b.plate == timeline.PlateLight
+		switch {
+		case light && strings.EqualFold(o.Color, timeline.DefaultTextColor):
+			o.Color = palette.TextInk
+		case was && !light && strings.EqualFold(o.Color, palette.TextInk):
+			o.Color = timeline.DefaultTextColor
+		}
 		return ""
 	})
 }
