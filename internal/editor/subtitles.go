@@ -77,6 +77,19 @@ func (c *Controller) ImportSubtitles(name string, data []byte) error {
 		c.tell(msg)
 		return errors.New(msg)
 	}
+	n, err := c.placeCues(cues, c.T("No captions were found in this file."))
+	if err != nil {
+		return err
+	}
+	c.say("Imported %d caption(s).", n)
+	return nil
+}
+
+// placeCues adds cues to the dedicated Captions track (creating it if
+// needed) as one undo step, selects the first and answers how many it added.
+// Cues that hold no words are left out; if none is left, it says empty and
+// changes nothing.
+func (c *Controller) placeCues(cues []subtitles.Cue, empty string) (int, error) {
 	tlCues := make([]timeline.SubtitleCue, 0, len(cues))
 	for _, cue := range cues {
 		start := max(0, min(cue.Start, timeline.MaxTime))
@@ -89,9 +102,8 @@ func (c *Controller) ImportSubtitles(name string, data []byte) error {
 		tlCues = append(tlCues, timeline.SubtitleCue{Start: start, Duration: dur, Text: text})
 	}
 	if len(tlCues) == 0 {
-		msg := c.T("No captions were found in this file.")
-		c.tell(msg)
-		return errors.New(msg)
+		c.tell(empty)
+		return 0, errors.New(empty)
 	}
 	first := c.ed.Project().Duration() == 0
 	var ids []string
@@ -110,7 +122,7 @@ func (c *Controller) ImportSubtitles(name string, data []byte) error {
 		ids = made
 		return q, nil
 	}) {
-		return applyErr
+		return 0, applyErr
 	}
 	if len(ids) > 0 {
 		c.selectClip(ids[0])
@@ -118,8 +130,7 @@ func (c *Controller) ImportSubtitles(name string, data []byte) error {
 	if first {
 		c.fit(true)
 	}
-	c.say("Imported %d caption(s).", len(ids))
-	return nil
+	return len(ids), nil
 }
 
 // AddCaption inserts a timed caption at the playhead onto the dedicated
@@ -238,7 +249,7 @@ func (c *Controller) SplitCaption(id string) {
 		return
 	}
 	tr, cl, ok := c.ed.Project().FindClip(id)
-	if !ok || tr.Kind != timeline.TrackCaption || cl.Overlay == nil {
+	if !ok || !isCaption(tr, cl) {
 		c.tell(c.friendly(timeline.ErrNotFound))
 		return
 	}
@@ -370,16 +381,24 @@ func (c *Controller) SelectCue(id string) {
 	c.reveal()
 }
 
-// CaptionItems returns every clip on a Captions track sorted chronologically.
+// isCaption says whether clip cl of track tr is a caption: every clip of a
+// Captions track is, and so is a clip on a Text track that has the Caption
+// look (a project saved before Captions had a track of their own keeps its
+// captions on the Text track). A title or a lower third never is.
+func isCaption(tr timeline.Track, cl timeline.Clip) bool {
+	if cl.Overlay == nil {
+		return false
+	}
+	return tr.Kind == timeline.TrackCaption || (tr.Kind == timeline.TrackText && cl.Overlay.IsCaption())
+}
+
+// CaptionItems returns every caption (see isCaption) sorted chronologically.
 func (c *Controller) CaptionItems() []CaptionItem {
 	p := c.Project()
 	var out []CaptionItem
 	for _, tr := range p.Tracks {
-		if tr.Kind != timeline.TrackCaption {
-			continue
-		}
 		for _, cl := range tr.Clips {
-			if cl.Overlay == nil {
+			if !isCaption(tr, cl) {
 				continue
 			}
 			out = append(out, CaptionItem{
@@ -404,9 +423,10 @@ func (c *Controller) CaptionItems() []CaptionItem {
 	return out
 }
 
-// CaptionCues returns all non-empty caption cues on the dedicated Captions
-// track in chronological order. Titles and lower-thirds on Text tracks never
-// leak into caption export.
+// CaptionCues returns all non-empty captions in chronological order: the
+// cues of the Captions track and the captions of the Text track that a
+// project made before it keeps. Titles and lower-thirds never leak into
+// caption export.
 func (c *Controller) CaptionCues() []subtitles.Cue {
 	items := c.CaptionItems()
 	out := make([]subtitles.Cue, 0, len(items))

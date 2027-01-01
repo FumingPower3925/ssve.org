@@ -1,6 +1,8 @@
 package editor
 
 import (
+	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -134,20 +136,20 @@ func TestSubtitlesImportEditExportAndBurnIn(t *testing.T) {
 	}
 }
 
-// TestTitlesNeverLeakIntoCaptionExport verifies that adding titles or even
-// Caption-styled overlays on a Text track never leaks into .srt/.vtt export
-// or gets hidden by Burn-in OFF.
+// TestTitlesNeverLeakIntoCaptionExport verifies that a title or a lower third
+// on a Text track never leaks into .srt/.vtt export or gets hidden by Burn-in
+// OFF, with or without a Captions track.
 func TestTitlesNeverLeakIntoCaptionExport(t *testing.T) {
 	c, h, _ := loaded(t)
 	c.Seek(sec)
 	c.AddText("Opening Title", 0, 0)
 	c.ApplyTextPreset(0) // StyleTitle
 	c.Seek(3 * sec)
-	c.AddText("Styled Note", 0, 0)
-	c.ApplyTextPreset(2) // StyleCaption on Text track
+	c.AddText("Lower Third Note", 0, 0)
+	c.ApplyTextPreset(1) // StyleLowerThird
 
 	if c.HasCaptions() || c.CaptionCount() != 0 {
-		t.Fatalf("CaptionCount = %d, want 0 when no Captions track exists", c.CaptionCount())
+		t.Fatalf("CaptionCount = %d, want 0 when there is no caption", c.CaptionCount())
 	}
 	c.ExportSubtitles(subtitles.SRT)
 	if c.Status() != "There are no captions to export." || h.savedName != "" {
@@ -160,8 +162,70 @@ func TestTitlesNeverLeakIntoCaptionExport(t *testing.T) {
 	f1 := sOff.Compose(2 * sec)
 	f2 := sOff.Compose(4 * sec)
 	c.ExportEnd(sOff.ID())
-	if len(f1.Texts) != 1 || f1.Texts[0].Text != "Opening Title" || len(f2.Texts) != 1 || f2.Texts[0].Text != "Styled Note" {
+	if len(f1.Texts) != 1 || f1.Texts[0].Text != "Opening Title" || len(f2.Texts) != 1 || f2.Texts[0].Text != "Lower Third Note" {
 		t.Fatalf("burn-in OFF should keep all Text track clips: f1=%+v f2=%+v", f1.Texts, f2.Texts)
+	}
+}
+
+// legacyCaptions is a project of format 2, saved before Captions had a track
+// of their own: a title and a caption (the Caption look, on the Text track).
+const legacyCaptions = `{"version":2,"name":"LegacyV2","width":1280,"height":720,"fpsNum":30,"fpsDen":1,"nextId":9,"assets":[],"tracks":[
+	{"id":"text-1","name":"Text","kind":"text","volume":1,"muted":false,"clips":[
+		{"id":"t1","start":0,"in":0,"duration":2000000,"overlay":{"text":"Opening Title","fadeIn":0,"fadeOut":0,"x":0.5,"y":0.5,"size":0.1,"color":"#ffffff","style":"title"}},
+		{"id":"t2","start":2500000,"in":0,"duration":2000000,"overlay":{"text":"Old caption","fadeIn":0,"fadeOut":0,"x":0.5,"y":0.93,"size":0.05,"color":"#ffffff","backdrop":true,"valign":"bottom","style":"caption"}}
+	]},
+	{"id":"video-1","name":"Video","kind":"video","volume":1,"muted":false,"clips":[]}
+]}`
+
+// TestLegacyCaptionsOnTheTextTrackAreStillCaptions verifies that a project
+// saved before the Captions track keeps its captions: only the clip with the
+// Caption look is exported as a subtitle and hidden by Burn-in OFF, never the
+// title beside it, and a caption of the Captions track joins them.
+func TestLegacyCaptionsOnTheTextTrackAreStillCaptions(t *testing.T) {
+	c, h, _ := fresh(t)
+	if err := c.LoadProject([]byte(legacyCaptions)); err != nil {
+		t.Fatal(err)
+	}
+	if n := c.CaptionCount(); n != 1 {
+		t.Fatalf("CaptionCount = %d, want the one caption", n)
+	}
+	items := c.CaptionItems()
+	if len(items) != 1 || items[0].ID != "t2" || items[0].Text != "Old caption" || items[0].Start != 2500000 {
+		t.Fatalf("CaptionItems = %+v", items)
+	}
+	for format, name := range map[subtitles.Format]string{subtitles.SRT: "captions.srt", subtitles.VTT: "captions.vtt"} {
+		h.savedName, h.saved = "", nil
+		c.ExportSubtitles(format)
+		if h.savedName != name || strings.Contains(string(h.saved), "Opening Title") || !strings.Contains(string(h.saved), "Old caption") {
+			t.Fatalf("%s: saved %q:\n%s", name, h.savedName, h.saved)
+		}
+	}
+	// Burn-in OFF hides the caption alone.
+	off, err := c.ExportBeginWithOptions(export.Options{HideCaptions: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	title, caption := off.Compose(sec), off.Compose(3*sec)
+	c.ExportEnd(off.ID())
+	if len(title.Texts) != 1 || title.Texts[0].Text != "Opening Title" || len(caption.Texts) != 0 {
+		t.Fatalf("burn-in OFF: title=%+v caption=%+v", title.Texts, caption.Texts)
+	}
+	// Burn-in ON shows both.
+	on, err := c.ExportBeginWithOptions(export.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	title, caption = on.Compose(sec), on.Compose(3*sec)
+	c.ExportEnd(on.ID())
+	if len(title.Texts) != 1 || len(caption.Texts) != 1 || caption.Texts[0].Text != "Old caption" {
+		t.Fatalf("burn-in ON: title=%+v caption=%+v", title.Texts, caption.Texts)
+	}
+	// A cue of the Captions track is a caption too, in time order.
+	c.Seek(5 * sec)
+	c.AddCaption()
+	items = c.CaptionItems()
+	if len(items) != 2 || items[0].ID != "t2" || items[1].Start < items[0].End || items[1].TrackID == "text-1" {
+		t.Fatalf("CaptionItems after adding a cue = %+v", items)
 	}
 }
 
@@ -264,5 +328,69 @@ func TestSubtitlesMalformedImportDoesNotCorrupt(t *testing.T) {
 		if c.Project().ClipCount() != before.ClipCount() {
 			t.Errorf("%s: project was modified", name)
 		}
+	}
+}
+
+// jfkWords is the speech of a short clip as a recognizer reports it.
+const jfkWords = `[{"text":"And","start":0.44,"end":0.48},{"text":"so","start":0.76,"end":0.80},{"text":"my","start":1.08,"end":1.12},{"text":"fellow","start":1.28,"end":1.44},{"text":"Americans.","start":1.64,"end":2.20},{"text":"Ask","start":3.56,"end":3.80},{"text":"not","start":4.16,"end":4.20}]`
+
+func TestAutoCaptionAsksTheHostAndImportWordsIsOneUndoStep(t *testing.T) {
+	c, h, _ := loaded(t)
+	c.SetLanguage(i18n.ES, false)
+	if err := c.Command(CmdAutoCaption); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(h.transcribes, []string{"es"}) {
+		t.Fatalf("the host was asked to caption in %v, want es", h.transcribes)
+	}
+	before := len(clips(c, "t1"))
+	if err := c.ImportWords([]byte(jfkWords), "en"); err != nil {
+		t.Fatal(err)
+	}
+	cues := c.CaptionCues()
+	if len(cues) != 2 || cues[0].Text != "And so my fellow Americans." || cues[0].Start != 440*timeline.Millisecond || cues[1].Text != "Ask not" {
+		t.Fatalf("captions: %+v", cues)
+	}
+	if n := len(clips(c, "t1")); n != before {
+		t.Errorf("the text track has %d clips, not %d: captions belong on the Captions track", n, before)
+	}
+	items := c.CaptionItems()
+	if len(items) != 2 || c.Selected() != items[0].ID {
+		t.Errorf("the first caption is not selected: %+v", c.Selected())
+	}
+	// One undo takes away all the captions, and the track they made.
+	c.Undo()
+	if c.CaptionCount() != 0 {
+		t.Fatalf("%d captions are left after one undo", c.CaptionCount())
+	}
+	c.Redo()
+	if c.CaptionCount() != 2 {
+		t.Fatalf("%d captions after redo", c.CaptionCount())
+	}
+}
+
+func TestAutoCaptionRefusals(t *testing.T) {
+	c, h, _ := fresh(t)
+	c.AutoCaption()
+	if len(h.transcribes) != 0 || c.Status() != "Add a clip with speech first: there is nothing to caption yet." {
+		t.Errorf("an empty film was offered to the host: %v, %q", h.transcribes, c.Status())
+	}
+	c, h, _ = loaded(t)
+	h.fail = errors.New("captioning speech needs the browser build of SSVE (it recognizes the speech on the device, in the page)")
+	c.AutoCaption()
+	if len(h.transcribes) != 1 || !strings.HasPrefix(c.Status(), "Captioning speech needs the browser build") {
+		t.Errorf("a host that cannot: %q", c.Status())
+	}
+	// No words, or words of no use, change nothing.
+	for _, bad := range []string{``, `[]`, `{}`, `[{"text":"hi","start":-1,"end":0}]`, `[{"text":"  ","start":0,"end":1}]`} {
+		if err := c.ImportWords([]byte(bad), "en"); err == nil || c.Status() != "No speech was found to caption." {
+			t.Errorf("ImportWords(%q) = %v, %q", bad, err, c.Status())
+		}
+	}
+	if c.CaptionCount() != 0 || c.Project().Tracks == nil {
+		t.Errorf("captions from nothing")
+	}
+	if _, ok := c.Project().TrackByKind(timeline.TrackCaption); ok {
+		t.Error("a Captions track was made for no captions")
 	}
 }

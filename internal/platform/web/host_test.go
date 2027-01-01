@@ -24,7 +24,7 @@ type page struct {
 	answer, help any
 }
 
-var pageFuncs = []string{"ready", "present", "placePreview", "bind", "reset", "pickMedia", "pickSubtitles", "pickProject", "saveFile", "startExport", "snapshot", "status", "toolbar", "help", "projectChanged", "recordVoice", "measurePeak"}
+var pageFuncs = []string{"ready", "present", "placePreview", "bind", "reset", "pickMedia", "pickSubtitles", "pickProject", "saveFile", "startExport", "snapshot", "status", "toolbar", "help", "projectChanged", "recordVoice", "measurePeak", "transcribe"}
 
 func newPage(t *testing.T) *page {
 	t.Helper()
@@ -124,7 +124,7 @@ func TestHostStartsInOrder(t *testing.T) {
 		t.Fatalf("the page was called before Ready: %v", p.calls)
 	}
 	api := js.Global().Get("SSVEGo")
-	want := []string{"addAssets", "command", "exportBegin", "exportCompose", "importSubtitles", "importVoice", "inspectProject", "loadProject", "muxAbort", "muxAudio", "muxBegin", "muxFinish", "muxVideo", "notify", "projectJSON", "refuseProject", "restoreProject", "setFormat", "setLanguage", "setPeak", "setThumb", "setWaveform", "state", "voiceFailed", "voiceState"}
+	want := []string{"addAssets", "command", "exportBegin", "exportCompose", "importSubtitles", "importVoice", "importWords", "inspectProject", "loadProject", "muxAbort", "muxAudio", "muxBegin", "muxFinish", "muxVideo", "notify", "projectJSON", "refuseProject", "restoreProject", "setFormat", "setLanguage", "setPeak", "setThumb", "setWaveform", "soundPlan", "state", "voiceFailed", "voiceState"}
 	keys := js.Global().Get("Object").Call("keys", api)
 	var got []string
 	for i := range keys.Length() {
@@ -181,7 +181,7 @@ func TestCallsToThePageNeverPanic(t *testing.T) {
 		h.Status("hello")
 		h.Toolbar(editor.Toolbar{CanUndo: true})
 		h.ProjectChanged()
-		if h.RecordVoice(true) != nil || h.MeasurePeak("c1", "a1", 0, 1) != nil {
+		if h.RecordVoice(true) != nil || h.MeasurePeak("c1", "a1", 0, 1) != nil || h.Transcribe("en") != nil {
 			t.Errorf("%s: an error from a page that is not there", name)
 		}
 		if h.PickMedia() != nil || h.PickProject() != nil || h.SaveFile("a", "b", []byte{1}) != nil || h.Export() != nil {
@@ -572,6 +572,7 @@ func TestMalformedCallsAreRefused(t *testing.T) {
 			{"a1", 1, -1, u8(1, 2, 3, 4)}, {"a1", editor.MaxThumb + 1, 1, u8(1, 2, 3, 4)}, {"a1", 1, nan, u8(1, 2, 3, 4)}, {"a1", 2, 2, u8(1, 2, 3, 4)},
 			{"a1", 1, 1, u8(1, 2, 3)}, {"a1", 1, 1, "rgba"}, {"a1", 1, 1, f64}, {"a1", 1, 1, js.Global().Get("Uint8Array").New(4*editor.MaxThumb*editor.MaxThumb + 1)}},
 		"addAssets":       {{}, {5}, {"not json"}, {`{"key":"x"}`}, {`[{"key":"k","surprise":1}]`}, {`[{"key":"k","duration":1.5}]`}, {`[{"key":1}]`}, {long}, {obj(`[]`)}},
+		"importWords":     {{}, {5, "en"}, {`[]`}, {`[]`, 7}, {`[]`, strings.Repeat("e", 33)}, {strings.Repeat("x", maxListJSON+1), "en"}},
 		"importSubtitles": {{}, {5, u8(1)}, {"a.srt"}, {"a.srt", "not bytes"}, {"a.srt", js.Global().Get("Uint8Array").New(4<<20 + 1)}},
 		"loadProject":     {{}, {"a string"}, {js.Global().Get("Uint8Array").New(8<<20 + 1)}, {f64}, {js.Null()}},
 		"inspectProject":  {{}, {"a string"}, {js.Global().Get("Uint8Array").New(8<<20 + 1)}, {f64}, {js.Null()}},
@@ -731,5 +732,38 @@ func TestSubtitlesThroughTheBridge(t *testing.T) {
 	}
 	if c.CaptionCount() != 1 {
 		t.Fatalf("project modified after failed import")
+	}
+}
+
+func TestAutoCaptionThroughTheBridge(t *testing.T) {
+	_, c, p := open(t)
+	// Nothing to caption in an empty film: the page is not asked to hear it.
+	ok(t, "command", "auto-caption")
+	if p.count("transcribe") != 0 {
+		t.Fatalf("the page was asked to transcribe an empty film: %v", p.calls)
+	}
+	if plan := ok(t, "soundPlan"); plan.Get("durationUs").Int() != 0 || plan.Get("audio").Length() != 0 {
+		t.Fatalf("the sound plan of an empty film is %s", js.Global().Get("JSON").Call("stringify", plan).String())
+	}
+	// The words of the recognizer become captions, in one step.
+	words := `[{"text":"Hello","start":0.5,"end":0.54},{"text":"there.","start":0.9,"end":0.94}]`
+	ok(t, "importWords", words, "en")
+	if c.CaptionCount() != 1 {
+		t.Fatalf("captions = %d", c.CaptionCount())
+	}
+	if plan := ok(t, "soundPlan"); plan.Get("durationUs").Int() <= 0 || plan.Get("audio").Length() != 0 {
+		t.Fatalf("captions have a sound: %s", js.Global().Get("JSON").Call("stringify", plan).String())
+	}
+	// Words that say nothing leave the film as it is, and say so.
+	if _, err := ask(t, "importWords", "[]", "en"); err == "" {
+		t.Fatal("no words were accepted")
+	}
+	if c.CaptionCount() != 1 {
+		t.Fatalf("captions = %d after a list of no words", c.CaptionCount())
+	}
+	// The button asks the page, with the language of the editor.
+	ok(t, "command", "auto-caption")
+	if p.count("transcribe") != 1 || p.last["transcribe"][0].String() != "en" {
+		t.Fatalf("the page was not asked to transcribe in English: %v", p.calls)
 	}
 }

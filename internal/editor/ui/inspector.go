@@ -279,9 +279,14 @@ func (v *view) captionsSection() {
 	v.captionsCueList()
 }
 
-// captionsIO shows Import .srt / .vtt and Export .srt / .vtt buttons.
+// captionsIO shows the Auto-caption, Import .srt / .vtt and Export .srt /
+// .vtt buttons.
 func (v *view) captionsIO() {
 	c := v.c
+	v.name("captions-auto", gui.Button(v.t("Auto-caption speech…")).Label(v.t("Auto-caption speech…")).
+		Tooltip(v.t("Recognize the speech of the film on this device and caption it")).
+		Style(s.Of(tiny, s.Width(s.Fill), s.Padding(4, 8))).
+		OnClick(c.AutoCaption))
 	v.name("captions-import", gui.Button(v.t("Import .srt / .vtt")).Label(v.t("Import .srt / .vtt")).
 		Style(s.Of(tiny, s.Width(s.Fill), s.Padding(4, 8))).
 		OnClick(c.OpenSubtitles))

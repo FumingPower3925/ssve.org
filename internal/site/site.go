@@ -44,6 +44,10 @@ type Parts struct {
 type refs struct {
 	wasm, wasmExec, bridge, landing, theme, lang string
 	favicon, icon, touch, og, manifest           string
+	// The speech recognizer of the editor's auto-captions: the worker that
+	// runs it, its WebAssembly, and the list of the language packs it is
+	// given (which are not part of the site).
+	asrWorker, asrWasm, asrModels string
 }
 
 // hash8 is what tells one version of a file from the next.
@@ -117,7 +121,7 @@ func Files(in Parts) (map[string][]byte, error) {
 		return nil, errors.New("site: the editor, its wasm_exec.js and the license notices are all needed")
 	}
 	static := map[string][]byte{}
-	for _, name := range []string{"js/bridge.js", "js/landing.js", "js/theme.js", "js/lang.js", "_headers", "robots.txt", "sitemap.xml", "icon.svg", "manifest.webmanifest"} {
+	for _, name := range []string{"js/bridge.js", "js/asr-worker.js", "asr/tinyasr.wasm", "asr/models.json", "js/landing.js", "js/theme.js", "js/lang.js", "_headers", "robots.txt", "sitemap.xml", "icon.svg", "manifest.webmanifest"} {
 		b, err := asset(name)
 		if err != nil {
 			return nil, err
@@ -134,16 +138,19 @@ func Files(in Parts) (map[string][]byte, error) {
 	}
 
 	r := refs{
-		wasm:     "/editor/" + hashed("ssve", ".wasm", in.Wasm),
-		wasmExec: "/editor/" + hashed("wasm_exec", ".js", in.WasmExec),
-		bridge:   "/editor/" + hashed("bridge", ".js", static["js/bridge.js"]),
-		landing:  "/" + hashed("landing", ".js", static["js/landing.js"]),
-		theme:    "/" + hashed("theme", ".js", static["js/theme.js"]),
-		lang:     "/" + hashed("lang", ".js", lang),
-		favicon:  "/favicon.ico?v=" + hash8(ico),
-		icon:     "/icon.svg?v=" + hash8(static["icon.svg"]),
-		touch:    "/apple-touch-icon.png?v=" + hash8(touch),
-		og:       "/og.png?v=" + hash8(og),
+		wasm:      "/editor/" + hashed("ssve", ".wasm", in.Wasm),
+		wasmExec:  "/editor/" + hashed("wasm_exec", ".js", in.WasmExec),
+		bridge:    "/editor/" + hashed("bridge", ".js", static["js/bridge.js"]),
+		landing:   "/" + hashed("landing", ".js", static["js/landing.js"]),
+		asrWorker: "/editor/" + hashed("asr-worker", ".js", static["js/asr-worker.js"]),
+		asrWasm:   "/editor/" + hashed("tinyasr", ".wasm", static["asr/tinyasr.wasm"]),
+		asrModels: "/editor/" + hashed("asr-models", ".json", static["asr/models.json"]),
+		theme:     "/" + hashed("theme", ".js", static["js/theme.js"]),
+		lang:      "/" + hashed("lang", ".js", lang),
+		favicon:   "/favicon.ico?v=" + hash8(ico),
+		icon:      "/icon.svg?v=" + hash8(static["icon.svg"]),
+		touch:     "/apple-touch-icon.png?v=" + hash8(touch),
+		og:        "/og.png?v=" + hash8(og),
 	}
 	// The manifest names the icons as the pages do, so that a new icon is
 	// not hidden by the old one in a cache.
@@ -169,6 +176,9 @@ func Files(in Parts) (map[string][]byte, error) {
 		r.wasm[1:]:             in.Wasm,
 		r.wasmExec[1:]:         in.WasmExec,
 		r.bridge[1:]:           static["js/bridge.js"],
+		r.asrWorker[1:]:        static["js/asr-worker.js"],
+		r.asrWasm[1:]:          static["asr/tinyasr.wasm"],
+		r.asrModels[1:]:        static["asr/models.json"],
 		r.landing[1:]:          static["js/landing.js"],
 		r.theme[1:]:            static["js/theme.js"],
 		r.lang[1:]:             lang,
@@ -186,4 +196,19 @@ func Files(in Parts) (map[string][]byte, error) {
 		}
 	}
 	return files, nil
+}
+
+// SpeechNotices are the notices of the speech recognizer that writes the
+// captions (tinyasr, its models, the detector of speech and the data the
+// models were trained on), which go with the site in /licenses.txt.
+func SpeechNotices() ([]byte, error) {
+	notice, err := asset("asr/NOTICE")
+	if err != nil {
+		return nil, err
+	}
+	apache, err := asset("asr/LICENSE-tinyasr")
+	if err != nil {
+		return nil, err
+	}
+	return bytes.Join([][]byte{bytes.TrimSpace(notice), bytes.TrimSpace(apache)}, []byte("\n\nApache License, Version 2.0 (tinyasr and its models)\n\n")), nil
 }

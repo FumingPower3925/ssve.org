@@ -108,7 +108,7 @@ func (c *Composer) Frame(t Us) Frame {
 					break // in start order: nothing later is showing
 				}
 				if t < cl.End() && cl.Overlay != nil {
-					f.Texts = append(f.Texts, TextLayer{ClipID: cl.ID, Caption: tr.Kind == TrackCaption, Overlay: *cl.Overlay, Alpha: cl.Level(t)})
+					f.Texts = append(f.Texts, TextLayer{ClipID: cl.ID, Caption: tr.Kind == TrackCaption || (tr.Kind == TrackText && cl.Overlay.IsCaption()), Overlay: *cl.Overlay, Alpha: cl.Level(t)})
 				}
 			}
 			continue

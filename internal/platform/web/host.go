@@ -123,6 +123,16 @@ func (h *Host) PickSubtitles() error {
 	return nil
 }
 
+// Transcribe implements editor.Host: the page opens its dialog to caption the
+// speech, and answers, in its own time, with the words it heard. It answers
+// at once only with why it cannot.
+func (h *Host) Transcribe(lang string) error {
+	if why := h.call("transcribe", lang); why.Type() == js.TypeString && why.String() != "" {
+		return errors.New(why.String())
+	}
+	return nil
+}
+
 // PickProject implements editor.Host.
 func (h *Host) PickProject() error {
 	h.call("pickProject")

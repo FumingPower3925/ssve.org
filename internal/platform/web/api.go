@@ -376,6 +376,21 @@ func (h *Host) register() {
 		}
 		return nil, c.ImportSubtitles(name, data)
 	})
+	// importWords(json, lang) answers transcribe: the words the recognizer
+	// heard ([{text, start, end, join}], the times in seconds on the
+	// timeline), which the editor groups into captions and adds to the
+	// Captions track in one undo step.
+	on("importWords", func(a []js.Value) (any, error) {
+		str, err := argString(a, 0, maxListJSON)
+		if err != nil {
+			return nil, err
+		}
+		lang, err := argString(a, 1, 32)
+		if err != nil {
+			return nil, err
+		}
+		return nil, c.ImportWords([]byte(str), lang)
+	})
 	// loadProject(bytes) opens a project file.
 	on("loadProject", func(a []js.Value) (any, error) {
 		data, err := argBytes(a, 0, project.MaxSize)
@@ -426,6 +441,15 @@ func (h *Host) register() {
 		return nil, c.RefuseProject(head, int64(size))
 	})
 
+	// soundPlan() is the sound of the film, as the export would mix it, for
+	// the recognizer of auto-captioning: {durationUs, audio}. It locks nothing.
+	on("soundPlan", func([]js.Value) (any, error) {
+		d, plan := c.SoundPlan()
+		return toJS(struct {
+			DurationUs timeline.Us        `json:"durationUs"`
+			Audio      []export.AudioClip `json:"audio"`
+		}{d, plan})
+	})
 	// exportBegin(burnIn) freezes the project and locks the editor until muxAbort.
 	// When burnIn is false, caption overlays are omitted from composed frames.
 	on("exportBegin", func(a []js.Value) (any, error) {

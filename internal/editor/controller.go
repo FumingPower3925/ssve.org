@@ -535,6 +535,7 @@ const (
 	CmdBlade           = "blade"            // take the blade
 	CmdSnap            = "snap"             // turn snapping on or off
 	CmdImportSubtitles = "import-subtitles" // import an .srt or .vtt file
+	CmdAutoCaption     = "auto-caption"     // caption the speech of the film, on this device
 	CmdExportSRT       = "export-srt"       // export captions as .srt
 	CmdExportVTT       = "export-vtt"       // export captions as .vtt
 )
@@ -593,6 +594,8 @@ func (c *Controller) Command(name string) error {
 		c.ToggleSnap()
 	case CmdImportSubtitles:
 		c.OpenSubtitles()
+	case CmdAutoCaption:
+		c.AutoCaption()
 	case CmdExportSRT:
 		c.ExportSubtitles(subtitles.SRT)
 	case CmdExportVTT:

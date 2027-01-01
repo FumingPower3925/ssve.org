@@ -165,8 +165,12 @@ func (s *Session) Compose(t timeline.Us) timeline.Frame {
 // track each stretch runs on past its end, or in before its start, as far
 // as its source goes, and its fade is the ramp of the transition, as
 // timeline.Track.AudioSpan has it: the preview sounds the same.
-func (s *Session) AudioPlan() []AudioClip {
-	p := s.comp.Project()
+func (s *Session) AudioPlan() []AudioClip { return AudioPlanOf(s.comp.Project()) }
+
+// AudioPlanOf is the plan of the sound of p, a project as a session holds it
+// (frozen, and normalized). Auto-captioning lists the sound of the film
+// with it without starting an export, which would lock the editor.
+func AudioPlanOf(p timeline.Project) []AudioClip {
 	plan := []AudioClip{}
 	for _, t := range p.Tracks {
 		if !p.Audible(t) {

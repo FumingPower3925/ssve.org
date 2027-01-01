@@ -24,6 +24,7 @@ import (
 var (
 	ErrNoMedia     = errors.New("media files can only be opened in the browser build of SSVE")
 	ErrNoSubtitles = errors.New("subtitle files can only be opened in the browser build of SSVE")
+	ErrNoSpeech    = errors.New("captioning speech needs the browser build of SSVE (it recognizes the speech on the device, in the page)")
 	ErrNoVoice     = errors.New("voice-over recording needs the browser build of SSVE (it records from the microphone of the browser)")
 	ErrNoPeak      = errors.New("normalizing needs the browser build of SSVE (it measures the decoded sound of the media)")
 	ErrNoExport    = errors.New("MP4 export needs the browser build (WebCodecs): this desktop build edits and saves projects only")
@@ -108,6 +109,9 @@ func (h *Host) PickMedia() error { return ErrNoMedia }
 
 // PickSubtitles implements editor.Host.
 func (h *Host) PickSubtitles() error { return ErrNoSubtitles }
+
+// Transcribe implements editor.Host: a desktop window has no speech recognizer.
+func (h *Host) Transcribe(string) error { return ErrNoSpeech }
 
 // Export implements editor.Host.
 func (h *Host) Export() error { return ErrNoExport }

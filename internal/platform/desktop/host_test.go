@@ -116,7 +116,7 @@ func TestWhatADesktopCannotDo(t *testing.T) {
 	if c.Status() != "MP4 export needs the browser build (WebCodecs): this desktop build edits and saves projects only." {
 		t.Fatal(c.Status())
 	}
-	if !errors.Is(h.PickMedia(), ErrNoMedia) || !errors.Is(h.PickSubtitles(), ErrNoSubtitles) || !errors.Is(h.Export(), ErrNoExport) {
+	if !errors.Is(h.PickMedia(), ErrNoMedia) || !errors.Is(h.PickSubtitles(), ErrNoSubtitles) || !errors.Is(h.Export(), ErrNoExport) || !errors.Is(h.Transcribe("en"), ErrNoSpeech) {
 		t.Fatal("errors")
 	}
 	// saving where nothing can be written says so and leaves the project unsaved

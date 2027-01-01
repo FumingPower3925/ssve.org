@@ -6,6 +6,7 @@
 *.test
 *.out
 *.wasm
+!internal/site/assets/asr/tinyasr.wasm
 
 .DS_Store
 .env*

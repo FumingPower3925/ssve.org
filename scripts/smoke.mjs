@@ -103,7 +103,20 @@
 //  19. per-clip color adjustments (Saturation 0% grayscale) and Picture-in-
 //      Picture overlays (Bottom-Right V2 green over V1 blue): render identically
 //      in live preview and exported MP4, and Undo/Reset cleanly restore full
-//      frame and neutral color.
+//      frame and neutral color;
+//  20. the dedicated Captions track, + Text stacking (T1 and T2), the fast cue
+//      editor, captions burned in or left out alone, and a project of the
+//      second format that keeps its caption on the Text track;
+//  21. Auto-caption, opt-in and on the device: the real recognizer (tinyasr)
+//      starts in its own worker under the real policy and Trusted Types, and
+//      refuses a file that is no model in its own words; with a stand-in for
+//      what it hears, Catalan is said to be unavailable, a film with nothing
+//      or with no sound is refused, a model is downloaded only on a click
+//      (cancelled, refused when it is not the published file, kept when it is
+//      in a database of its own), the sound is mixed at 16 kHz in mono, the
+//      words become captions on the Captions track in one undo step, and
+//      Delete leaves no model behind; the dialog fits 1280x720 and 1440x900,
+//      dark and light.
 //
 // Any error on a page fails the check: an exception, console.error, a failed
 // or refused request, a crash of the Go program.
@@ -112,6 +125,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import crypto from 'node:crypto';
 
 /* ---------- arguments ---------- */
 
@@ -166,9 +180,29 @@ function headersFor(host, urlPath, own) {
   return out;
 }
 
+// What a check puts in place of a file of the site, for one part of the
+// check only: {type, body}. It is served with the headers of the file it
+// stands for, so the policy that holds for it is the real one, and never
+// kept by the browser.
+const overrides = new Map();
+const asrLog = []; // what the stand-in for the speech worker reports of the sound it was given
+
 const server = http.createServer((req, res) => {
   let urlPath;
   try { urlPath = decodeURIComponent(new URL(req.url, 'http://localhost').pathname); } catch { urlPath = '/\0'; }
+  if (urlPath === '/__asr-log') {
+    asrLog.push(Object.fromEntries(new URL(req.url, 'http://localhost').searchParams));
+    res.writeHead(204, { 'cache-control': 'no-store' });
+    res.end();
+    return;
+  }
+  if (overrides.has(urlPath)) {
+    const { type, body } = overrides.get(urlPath), data = Buffer.from(body);
+    const own = { 'content-type': type, 'content-length': String(data.length) };
+    res.writeHead(200, { ...headersFor(req.headers.host || '', urlPath, own), 'cache-control': 'no-store' });
+    res.end(req.method === 'HEAD' ? undefined : data);
+    return;
+  }
   let file = path.join(dist, urlPath.endsWith('/') ? urlPath + 'index.html' : urlPath);
   let status = 200;
   // Only files inside the site, and never its list of headers.
@@ -237,6 +271,9 @@ function onMessage(msg) {
       if (p.type !== 'beforeunload') dialogs.push(p.type + ': ' + p.message);
       send('Page.handleJavaScriptDialog', { accept: true }).catch(() => {});
       break;
+    case 'Fetch.requestPaused':
+      paused(p);
+      break;
     case 'Browser.downloadWillBegin':
       downloaded.set(p.guid, { name: p.suggestedFilename, state: 'inProgress' });
       break;
@@ -245,6 +282,10 @@ function onMessage(msg) {
       break;
   }
 }
+
+// What is done with a request the browser holds back (the Fetch domain,
+// enabled where a check must not reach the network): nothing gets out.
+let paused = (p) => { send('Fetch.failRequest', { requestId: p.requestId, errorReason: 'Failed' }).catch(() => {}); };
 
 // ev runs an expression in the page and returns its value.
 async function ev(expression, userGesture = false) {
@@ -749,7 +790,17 @@ async function run() {
       check(r.status === 200 && r.headers.get('cache-control') === 'public, max-age=31536000, immutable', u + ': Cache-Control: ' + r.headers.get('cache-control'));
       if (u.endsWith('.wasm')) check(r.headers.get('content-type') === 'application/wasm', u + ': Content-Type: ' + r.headers.get('content-type'));
     }
-    results.headers = { notFound: nope.status, pages: index.cache, files: [...new Set(loaded)] };
+    // The speech recognizer: a worker, its WebAssembly and the list of its packs,
+    // named by the editor's page, with the headers of files that never change.
+    const speech = [...ed.body.matchAll(/data-asr-(?:worker|wasm|models)="(\/[^"]+)"/g)].map((m) => m[1]);
+    check(speech.length === 3 && speech.every((u) => /^\/editor\/[a-z-]+\.[0-9a-f]{8}\.(js|wasm|json)$/.test(u)), 'the editor does not name the files of the speech recognizer by their hash: ' + speech.join(' '));
+    for (const u of speech) {
+      const r = await fetch(base + u, { method: 'HEAD' });
+      const want = u.endsWith('.wasm') ? 'application/wasm' : u.endsWith('.json') ? 'application/json' : 'text/javascript; charset=utf-8';
+      check(r.status === 200 && r.headers.get('cache-control') === 'public, max-age=31536000, immutable' && r.headers.get('content-type') === want, u + ': ' + r.headers.get('cache-control') + ', ' + r.headers.get('content-type'));
+      check(/connect-src 'self' https:\/\/huggingface\.co https:\/\/\*\.hf\.co;/.test(r.headers.get('content-security-policy') || ''), u + ': its policy does not let the models in');
+    }
+    results.headers = { notFound: nope.status, pages: index.cache, files: [...new Set(loaded)], speech };
   }
 
   /* The browser. */
@@ -2942,6 +2993,266 @@ async function run() {
 
     results[what] = { t2Id, prevMid, prevBot, burnedBoth, titleOnly, legacyLoaded: true };
   }
+
+  /* 21. Auto-caption: opt-in speech recognition on the device. The real recognizer
+     (tinyasr.wasm) starts in the real worker under the real policy, with Trusted
+     Types; the captions themselves are made from a stand-in worker that hears the
+     mix of the film and says what a person would. Nothing reaches Hugging Face:
+     the browser is told to answer what the page asks it for. */
+  {
+    const what = 'auto-caption';
+    const asr = (id) => `document.getElementById('asr-${id}')`;
+    const open = `(${asr('dialog')}.open && !${asr('options')}.hidden)`;
+    const message = `${asr('message')}.textContent`;
+    const hf = { mode: 'off', held: [], asked: [], pack: null, vad: null };
+    paused = (p) => {
+      hf.asked.push({ url: p.request.url, headers: p.request.headers });
+      if (hf.mode === 'hold') { hf.held.push(p.requestId); return; }
+      if (hf.mode === 'off') { send('Fetch.failRequest', { requestId: p.requestId, errorReason: 'Failed' }).catch(() => {}); return; }
+      const vad = /silero_vad/.test(p.request.url);
+      const body = hf.mode === 'bad' ? Buffer.alloc((vad ? hf.vad : hf.pack).length, 7) : vad ? hf.vad : hf.pack;
+      send('Fetch.fulfillRequest', {
+        requestId: p.requestId, responseCode: 200, body: body.toString('base64'),
+        responseHeaders: [{ name: 'Content-Type', value: 'application/octet-stream' }, { name: 'Access-Control-Allow-Origin', value: '*' }],
+      }).catch(() => {});
+    };
+    await send('Fetch.enable', { patterns: [{ urlPattern: 'https://huggingface.co/*' }, { urlPattern: 'https://*.hf.co/*' }] });
+    // The workers the page starts report what they answer, to be read here.
+    const spy = await send('Page.addScriptToEvaluateOnNewDocument', {
+      source: `(() => { const W = window.Worker; window.__asr = []; window.Worker = class extends W { constructor(u, o) { super(u, o); this.addEventListener('message', (e) => window.__asr.push({ type: e.data && e.data.type, version: e.data && e.data.version, message: e.data && e.data.message })); } }; })()`,
+    });
+    // The records kept in the database of the models, by name (null: there is none).
+    const kept = `(() => new Promise((resolve) => {
+      const r = indexedDB.open('ssve-models', 1);
+      r.onupgradeneeded = () => r.result.createObjectStore('packs', { keyPath: 'id' });
+      r.onerror = () => resolve(null);
+      r.onsuccess = () => { const q = r.result.transaction('packs').objectStore('packs').getAllKeys(); q.onsuccess = () => { r.result.close(); resolve(q.result.sort()); }; };
+    }))()`;
+    // What the dialog says and what was asked of the network, with a wait that fails.
+    const untilSaid = (cond, ms, label) => until(cond, ms, label).catch(async (e) => {
+      throw new Error(e.message.split('; the page:')[0] + '; the dialog says: ' + (await ev(message).catch(() => '?')) + '; asked: ' + JSON.stringify(hf.asked.map((a) => a.url)));
+    });
+    const pick = (lang) => ev(`(() => { const s = ${asr('lang')}; s.value = ${JSON.stringify(lang)}; s.dispatchEvent(new Event('change')); })()`);
+    const badge = (lang, want) => until(`${asr('lang')}.value === ${JSON.stringify(lang)} && ${asr('badge')}.textContent === ${JSON.stringify(want)}`, 15000, what + ': the badge of ' + lang + ' to say ' + want);
+    // The dialog opens from the button of the film's inspector, or, where that has
+    // grown long with the list of captions and the button is below its fold, from the
+    // command the button runs.
+    const asking = async (button = true) => {
+      if (button) {
+        // Nothing selected: the inspector is the film's, which offers Auto-caption.
+        await clickAt(await spot('music-1', 4 * SECOND));
+        await did(`!s.selected && 'captions-auto' in s.places`, what + ': the inspector offers Auto-caption', 15000);
+        await sleep(500); // the inspector of the film is drawn, where the one of a caption was
+        await clickAt(await named('captions-auto'));
+      } else {
+        await ev(`SSVEGo.command('auto-caption')`);
+      }
+      await until(open, 15000, what + ': the Auto-caption dialog to open');
+    };
+    const closeDialog = async () => { await ev(`${asr('close')}.click()`, true); await until(`!${asr('dialog')}.open`, 5000, what + ': the dialog to close'); };
+    const picture = async () => {
+      await ev(`(async () => ${inPage.choose}('file-input', [await ${inPage.png}('sky.png', '#3c82d2')]))()`);
+      await did('s.clips === 1', what + ': a picture added');
+    };
+
+    // 21a. The real recognizer. A file that is no model goes to the real worker:
+    // the recognizer starts (version 10) and refuses it in its own words, the page
+    // says so in the user's, and keeps nothing.
+    await editor(base);
+    await picture();
+    await asking();
+    results[what] = { opened: await ev(`({ title: ${asr('title')}.textContent, langs: [...${asr('lang')}.options].map((o) => o.value), copy: document.querySelector('#asr-options .muted').textContent })`) };
+    check(results[what].opened.copy === 'Speech recognition runs locally on your device. Only the chosen language pack (~31–37 MiB) is downloaded once from Hugging Face.', what + ': the dialog does not say where the recognition runs: ' + results[what].opened.copy);
+    check(!hf.asked.length, what + ': the page asked the network for a model before it was asked to: ' + JSON.stringify(hf.asked));
+    await pick('ca');
+    await badge('ca', 'Not available yet');
+    const catalan = await ev(`({ option: [...${asr('lang')}.options].find((o) => o.value === 'ca').textContent, text: ${asr('unavailable')}.textContent, hidden: ${asr('unavailable')}.hidden, start: ${asr('start')}.disabled, download: ${asr('download')}.disabled })`);
+    check(!catalan.hidden && catalan.start && catalan.download && catalan.option === 'Catalan — not available yet' && /Catalan/.test(catalan.text) && /\.srt or \.vtt/.test(catalan.text), what + ': Catalan is not said to be unavailable: ' + JSON.stringify(catalan));
+    await pick('en');
+    await badge('en', 'Not downloaded');
+    const nothing = await ev(`({ start: ${asr('start')}.disabled, download: ${asr('download')}.disabled, del: ${asr('delete')}.disabled, size: ${asr('size')}.textContent, hidden: ${asr('unavailable')}.hidden })`);
+    check(nothing.start && !nothing.download && nothing.del && nothing.hidden && /MB$/.test(nothing.size), what + ': English is not offered as a download: ' + JSON.stringify(nothing));
+    const junk = path.join(profile, 'junk');
+    fs.mkdirSync(junk);
+    fs.writeFileSync(path.join(junk, 'not-a-model.tzf'), Buffer.from('this is not a speech model, whatever its name says'));
+    fs.writeFileSync(path.join(junk, 'silero_vad.onnx.gz'), Buffer.from('nor is this the detector of speech'));
+    await setFiles('#asr-file', [path.join(junk, 'not-a-model.tzf'), path.join(junk, 'silero_vad.onnx.gz')]);
+    await until(`${asr('message')}.dataset.kind === 'error' && ${open}`, 60000, what + ': the page to refuse a file that is no model');
+    results[what].refused = await ev(`({ said: ${message}, workers: window.__asr })`);
+    check(results[what].refused.said === 'This file is not a speech model this version can load.', what + ': a file that is no model is met with: ' + results[what].refused.said);
+    check(results[what].refused.workers.some((m) => m.type === 'ready' && m.version === 10), what + ': the real recognizer did not start under the policy, or is not version 10: ' + JSON.stringify(results[what].refused.workers));
+    check(results[what].refused.workers.some((m) => m.type === 'error' && /model|TZF/i.test(m.message || '')), what + ': the real recognizer did not refuse the file itself: ' + JSON.stringify(results[what].refused.workers));
+    check((await ev(kept)) === null || (await ev(kept)).length === 0, what + ': a file that is no model was kept');
+    await closeDialog();
+
+    // From here the worker is a stand-in that hears what the page hands it (a
+    // speech model is a file that starts with TZF1) and the list of packs names
+    // packs of our own, so that a download can be checked to the byte.
+    const html = fs.readFileSync(path.join(dist, 'editor', 'index.html'), 'utf8');
+    const realWorker = /data-asr-worker="([^"]+)"/.exec(html)[1], listPath = /data-asr-models="([^"]+)"/.exec(html)[1];
+    const list = JSON.parse(fs.readFileSync(path.join(dist, listPath), 'utf8'));
+    hf.pack = Buffer.concat([Buffer.from('TZF1'), crypto.randomBytes(300000)]);
+    hf.vad = crypto.randomBytes(20000);
+    const sum = (b) => crypto.createHash('sha256').update(b).digest('hex');
+    const english = list.packs.find((q) => q.id === 'en-ru-uk');
+    Object.assign(english, { bytes: hf.pack.length, sha256: sum(hf.pack) });
+    Object.assign(list.vad, { bytes: hf.vad.length, sha256: sum(hf.vad) });
+    const mock = `'use strict';
+      let samples = 0, peak = 0, rate = 0;
+      const say = (m) => self.postMessage(m);
+      self.onmessage = (e) => {
+        const m = e.data;
+        try {
+          if (m.type === 'init') say({ type: 'ready', version: 10 });
+          else if (m.type === 'model') {
+            if (new TextDecoder().decode(new Uint8Array(m.pack, 0, 4)) !== 'TZF1') throw new Error('not a tinyasr model file');
+            say({ type: 'loaded', langs: ['en', 'es'] });
+          } else if (m.type === 'transcribe') {
+            const pcm = new Float32Array(m.pcm);
+            samples += pcm.length;
+            for (const v of pcm) peak = Math.max(peak, Math.abs(v));
+            if (!m.last) { say({ type: 'chunk', seconds: pcm.length / 16000 }); return; }
+            fetch('/__asr-log?samples=' + samples + '&peak=' + peak.toFixed(3) + '&lang=' + m.lang).then(() => say({ type: 'words', words: [
+              { text: 'Hello', start: 0.5, end: 0.54 }, { text: 'there,', start: 0.9, end: 0.94 }, { text: 'friend.', start: 1.3, end: 1.34 },
+              { text: 'This', start: 2.6, end: 2.64 }, { text: 'is', start: 2.9, end: 2.94 }, { text: 'a', start: 3.1, end: 3.14 }, { text: 'test.', start: 3.4, end: 3.44 },
+            ] }));
+          } else say({ type: 'freed' });
+        } catch (err) { say({ type: 'error', message: String(err.message) }); }
+      };`;
+    const page = { type: 'text/html; charset=utf-8', body: html.replace(realWorker, '/editor/asr-worker.mock.js').replace(listPath, '/editor/asr-models.mock.json') };
+    overrides.set('/editor/', page);
+    overrides.set('/editor/index.html', page);
+    overrides.set('/editor/asr-worker.mock.js', { type: 'text/javascript; charset=utf-8', body: mock });
+    overrides.set('/editor/asr-models.mock.json', { type: 'application/json', body: JSON.stringify(list) });
+
+    // 21b. A film with nothing in it has nothing to caption: no dialog, and a reason.
+    await editor(base);
+    await ev(`SSVEGo.command('auto-caption')`);
+    await until(`${inPage.status} === 'Add a clip with speech first: there is nothing to caption yet.'`, 10000, what + ': an empty film to say that it has nothing to caption');
+    check(await ev(`!${asr('dialog')}.open`), what + ': the dialog opened for an empty film');
+
+    // 21c. Downloading: a click starts it, Cancel stops it and keeps nothing, a file that
+    // is not the one published is refused and kept nowhere, and the right one is kept.
+    await picture();
+    await asking();
+    check(!hf.asked.length, what + ': the page asked the network for a model before it was asked to: ' + JSON.stringify(hf.asked));
+    await badge('en', 'Not downloaded');
+    hf.mode = 'hold';
+    await ev(`${asr('download')}.click()`, true);
+    await until(`!${asr('run')}.hidden && ${asr('step')}.textContent === 'Downloading the speech model…'`, 10000, what + ': the download to begin');
+    for (let i = 0; i < 100 && !hf.held.length; i++) await sleep(100);
+    check(hf.held.length > 0, what + ': the download did not ask for the pack');
+    await ev(`${asr('cancel')}.click()`, true);
+    await until(`${open} && ${message} === 'Auto-captioning cancelled.'`, 10000, what + ': Cancel to stop the download');
+    check(!(await ev(kept))?.length, what + ': a cancelled download was kept');
+    hf.mode = 'bad';
+    await ev(`${asr('download')}.click()`, true);
+    await untilSaid(`${open} && ${message} === 'The download does not match the published file, so it was not kept.'`, 15000, what + ': a wrong file to be refused');
+    check(!(await ev(kept))?.length, what + ': a download that does not match was kept');
+    hf.mode = 'ok';
+    hf.asked.length = 0;
+    await ev(`${asr('download')}.click()`, true);
+    await badge('en', 'Ready on this device');
+    const got = hf.asked.map((a) => a.url.replace(/^https:\/\/huggingface\.co\/TelegramMessenger\/TinyASR\/resolve\/[0-9a-f]{40}\/models\//, '')).sort();
+    check(JSON.stringify(got) === JSON.stringify(['en-ru-uk.tzf.gz', 'silero_vad.onnx.gz']), what + ': the page asked for ' + JSON.stringify(got));
+    check(hf.asked.every((a) => !Object.keys(a.headers).some((k) => /^(cookie|authorization|referer)$/i.test(k))), what + ': a download carried cookies or a referrer');
+    check(JSON.stringify(await ev(kept)) === JSON.stringify(['en-ru-uk', 'silero-vad']), what + ': the database of the models holds ' + JSON.stringify(await ev(kept)));
+    check(await ev(`(async () => !(await indexedDB.databases()).some((d) => d.name === 'ssve-autosave' && false) && (await indexedDB.databases()).some((d) => d.name === 'ssve-models')) ()`), what + ': the models are not in a database of their own');
+    const ready = await ev(`({ start: ${asr('start')}.disabled, download: ${asr('download')}.disabled, del: ${asr('delete')}.disabled })`);
+    check(!ready.start && ready.download && !ready.del, what + ': a downloaded model is not ready to run: ' + JSON.stringify(ready));
+
+    // 21d. A film with no sound has nothing to hear, and the words say so.
+    await ev(`${asr('start')}.click()`, true);
+    await until(`${open} && ${asr('message')}.dataset.kind === 'error' && ${message} === 'There is no sound to caption: the timeline has none, or every track with sound is muted.'`, 20000, what + ': a film without sound to be refused');
+    check((await state()).captions === 0, what + ': captions were made from a silent film');
+    await closeDialog();
+
+    // 21e. A film with sound: the sound is mixed at 16 kHz, mono, the words come back and the captions are made, all in one undo step.
+    await setFiles('#file-input', [wave(path.join(profile, 'speech.wav'), { seconds: 5, hertz: 440, rate: 48000, channels: 2 })]);
+    await did('s.clips === 2', what + ': a sound added');
+    const film = await state();
+    const before = await ev(`${inPage.state}.canUndo`);
+    await asking();
+    await ev(`${asr('start')}.click()`, true);
+    await did('s.captions === 2', what + ': the captions of the speech', 60000);
+    await until(`!${asr('dialog')}.open`, 10000, what + ': the dialog to close once the speech is captioned');
+    const made = await state();
+    const track = made.tracks.find((t) => t.kind === 'caption');
+    const cues = track.clips.map((c) => ({ start: c.start, text: c.overlay.text }));
+    check(JSON.stringify(cues.map((c) => c.text)) === JSON.stringify(['Hello there, friend.', 'This is a test.']) && cues[0].start === 500000 && cues[1].start === 2600000, what + ': the captions are ' + JSON.stringify(cues));
+    check(made.status === 'Captioned the speech: 2 caption(s) added.' && made.tracks[0].kind === 'caption', what + ': the editor says: ' + made.status);
+    const log = asrLog.at(-1) || {};
+    const wantSamples = Math.ceil((film.duration * 16000) / SECOND);
+    check(Number(log.samples) === wantSamples && Number(log.peak) > 0.3 && Number(log.peak) < 0.42 && log.lang === 'en', what + ': the recognizer was given ' + JSON.stringify(log) + ', not ' + wantSamples + ' samples of a tone of 0.37');
+    // One undo takes all the captions away, and one redo brings them back; an edit of
+    // a caption is a step of its own.
+    const capId = track.id, firstId = track.clips[0].id;
+    await toEditor();
+    await clickAt(await named('cue-row-' + firstId));
+    await clickAt(await named('text-words'));
+    await press('a', CTRL);
+    await send('Input.insertText', { text: 'Edited by hand' });
+    await did(`s.tracks.find((t) => t.kind === 'caption').clips[0].overlay.text === 'Edited by hand'`, what + ': a caption edited in the list');
+    await clickAt(await spot(capId, 1500000));
+    await key('z', CTRL, `s.tracks.find((t) => t.kind === 'caption').clips[0].overlay.text === 'Hello there, friend.' && s.captions === 2`, what + ': Undo takes the edit back, not the captions');
+    await key('z', CTRL, `s.captions === 0 && s.canUndo === ${before}`, what + ': one Undo takes all the captions of the speech away');
+    await key('y', CTRL, `s.captions === 2 && s.tracks[0].kind === 'caption'`, what + ': Redo brings them back');
+    results[what].cues = cues;
+    results[what].heard = log;
+
+    // 21f. Delete removes what was downloaded, and nothing else; a model given as a
+    // file is loaded by the recognizer, kept, and served for the languages it has.
+    await asking(false);
+    await ev(`${asr('delete')}.click()`, true);
+    await until(`${message} === 'Downloaded speech models deleted.' && ${asr('badge')}.textContent === 'Not downloaded'`, 10000, what + ': the models to be deleted');
+    check((await ev(kept)).length === 0 && (await ev(`${asr('delete')}.disabled`)), what + ': Delete left models behind: ' + JSON.stringify(await ev(kept)));
+    fs.writeFileSync(path.join(junk, 'mine.tzf'), Buffer.concat([Buffer.from('TZF1'), crypto.randomBytes(5000)]));
+    await setFiles('#asr-file', [path.join(junk, 'mine.tzf')]);
+    await until(`${asr('message')}.dataset.kind === 'error' && ${message} === 'The voice detector is missing: choose its file (silero_vad.onnx.gz) together with the model.'`, 10000, what + ': a model without the detector of speech to be refused');
+    await setFiles('#asr-file', [path.join(junk, 'mine.tzf'), path.join(junk, 'silero_vad.onnx.gz')]);
+    await until(`${message} === 'Speech model loaded from the file.'`, 10000, what + ': a model given as a file to be loaded');
+    await badge('en', 'Ready on this device');
+    await pick('es');
+    await badge('es', 'Ready on this device');
+    check(JSON.stringify(await ev(kept)) === JSON.stringify(['file:mine.tzf', 'silero-vad']), what + ': the models kept: ' + JSON.stringify(await ev(kept)));
+    await pick('fr');
+    await badge('fr', 'Not downloaded');
+    await pick('ca');
+    await until(`!${asr('unavailable')}.hidden`, 5000, what + ': Catalan to be unavailable still');
+
+    // 21g. How it looks: the dialog fits the window, dark and light, at the sizes of a
+    // laptop, with its longest text (Catalan's message and a refusal).
+    const fits = {};
+    await ev(`${asr('delete')}.click()`, true);
+    await until(`${message} === 'Downloaded speech models deleted.'`, 10000, what + ': the models to be deleted again');
+    await ev(`${asr('start')}.click()`, true).catch(() => {});
+    await closeDialog();
+    const shots = process.env.SMOKE_SHOTS;
+    for (const [w, h] of [[1280, 720], [1440, 900]]) {
+      for (const look of ['dark', 'light']) {
+        await send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false });
+        await ev(`localStorage.setItem('ssve-theme', ${JSON.stringify(look)}); document.documentElement.dataset.theme = ${JSON.stringify(look)}; document.documentElement.dataset.mygoTheme = ${JSON.stringify(look)}; true`);
+        await sleep(300);
+        await asking(false);
+        await pick('ca');
+        await until(`!${asr('unavailable')}.hidden`, 5000, what + ': Catalan');
+        await ev(`${asr('message')}.textContent = 'Download failed: the address did not answer.'; ${asr('message')}.dataset.kind = 'error'; true`);
+        const box = await ev(`(() => { const r = ${asr('dialog')}.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, w: innerWidth, h: innerHeight, scroll: ${asr('dialog')}.scrollHeight > ${asr('dialog')}.clientHeight }; })()`);
+        fits[w + 'x' + h + ' ' + look] = box;
+        check(box.top >= 0 && box.left >= 0 && box.bottom <= box.h && box.right <= box.w && !box.scroll, what + ': the dialog does not fit ' + w + 'x' + h + ' in the ' + look + ' look: ' + JSON.stringify(box));
+        if (shots) fs.writeFileSync(path.join(shots, `asr-${w}x${h}-${look}.png`), Buffer.from((await send('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
+        await closeDialog();
+      }
+    }
+    results[what].fits = fits;
+
+    hf.mode = 'off';
+    overrides.clear();
+    paused = (p) => { send('Fetch.failRequest', { requestId: p.requestId, errorReason: 'Failed' }).catch(() => {}); };
+    await send('Fetch.disable');
+    await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: spy.identifier });
+    await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+  }
 }
 
 // group says whether a process of the browser is still there, and ends
@@ -2992,5 +3303,5 @@ console.log(JSON.stringify(results, null, 2));
 if (process.env.SMOKE_LOGS) console.log(consoleLines.join('\n'));
 if (problems.length) console.log('ERRORS ON THE PAGES:\n  ' + [...new Set(problems)].join('\n  '));
 if (failures.length) console.log('FAILED:\n  ' + failures.join('\n  '));
-if (!problems.length && !failures.length) console.log('ok: headers, start, look, hand-over, bar, keys, malformed calls, exports that play (with sound, square with text, cut by hand, lower third, title, 2x speed, freeze frame, cross-dissolve, dip to black, video into picture, restored autosave, captions burned in or hidden, grayscale color and PiP bottom-right), track solo, clip gain and normalize, a voice-over recorded from the microphone (and one that is refused), subtitles (.srt/.vtt import, edit, burn-in toggle, export, and malformed error handling), cancel, save, open and relink, a project of the first format, the media list, the blade, snapping, the menus, tracks, fades, a silent playhead, speed control, freeze frames, transitions (cross-dissolve and dip to black), local autosave and session recovery, color adjustments and PiP overlays, texts with looks, fades and backdrops, and eleven languages');
+if (!problems.length && !failures.length) console.log('ok: headers, start, look, hand-over, bar, keys, malformed calls, exports that play (with sound, square with text, cut by hand, lower third, title, 2x speed, freeze frame, cross-dissolve, dip to black, video into picture, restored autosave, captions burned in or hidden, grayscale color and PiP bottom-right), track solo, clip gain and normalize, a voice-over recorded from the microphone (and one that is refused), subtitles (.srt/.vtt import, edit, burn-in toggle, export, and malformed error handling), cancel, save, open and relink, a project of the first format, the media list, the blade, snapping, the menus, tracks, fades, a silent playhead, speed control, freeze frames, transitions (cross-dissolve and dip to black), local autosave and session recovery, color adjustments and PiP overlays, texts with looks, fades and backdrops, the Captions track, Auto-caption (the recognizer in its worker under Trusted Types, the models kept only on a click, the captions made in one undo step), and eleven languages');
 process.exitCode = problems.length || failures.length ? 1 : 0;

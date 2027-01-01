@@ -1,0 +1,34 @@
+Where the files of this folder come from, and how to check them.
+
+tinyasr.wasm
+  What:    the single-thread WebAssembly build of tinyasr (SIMD128, no shared
+           memory: it imports only env.now and needs no COOP/COEP).
+  From:    https://github.com/dkaraush/tinyasr, web/tinyasr.wasm at commit
+           82df8aaa266baacd80f54f80459028dd24e55b31 (tinyasr_version() = 10).
+           https://raw.githubusercontent.com/dkaraush/tinyasr/82df8aaa266baacd80f54f80459028dd24e55b31/web/tinyasr.wasm
+  Size:    885977 bytes
+  SHA-256: feaf674f85b66ff80243397f3c10f103d5eef92ffae277490601ea45af2eb0e7
+  Built:   upstream's web/build.sh: RUSTFLAGS="-C target-feature=+simd128"
+           cargo build --release --target wasm32-unknown-unknown
+           (in web/wasm, with CARGO_PROFILE_RELEASE_TRIM_PATHS=all).
+  Test:    internal/site (TestTinyASRIsTheOneThatWasVendored) pins the size and
+           the SHA-256. Upgrade the wasm and the models together: a model file
+           is refused by a tinyasr_version() lower than its "version".
+
+LICENSE-tinyasr
+  Apache License 2.0, as in the upstream repository at that commit.
+  SHA-256: cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30
+
+models.json
+  The language packs this site offers, pinned to one revision of
+  https://huggingface.co/TelegramMessenger/TinyASR
+  (688bb321efd4609a4ff1378647faba0a6ce4e48e): their exact sizes, and the
+  SHA-256 of each (the LFS object id Hugging Face lists, which was checked
+  against the downloaded files). A pack is served from the first of its "urls"
+  that works: a url is a "base" with either a "file" or "parts", files that
+  are joined in order, so that a host that limits the size of a file (a mirror
+  on Cloudflare Pages: 25 MiB) can serve a pack in pieces. Whatever the
+  source, the whole pack is checked against its sha256 before it is kept.
+
+NOTICE
+  The notices that go with the recognizer in /licenses.txt.

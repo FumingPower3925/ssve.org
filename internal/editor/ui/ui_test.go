@@ -44,6 +44,7 @@ type host struct {
 	toolbar            editor.Toolbar
 	voice              []bool
 	peaks              []string
+	transcribes        []string
 }
 
 func (h *host) Present(p editor.Picture) {
@@ -67,6 +68,10 @@ func (h *host) Status(msg string)        { h.status = msg }
 func (h *host) Toolbar(t editor.Toolbar) { h.toolbar = t }
 func (h *host) Help() bool               { h.helps++; return true }
 func (h *host) ProjectChanged()          {}
+func (h *host) Transcribe(lang string) error {
+	h.transcribes = append(h.transcribes, lang)
+	return nil
+}
 func (h *host) RecordVoice(on bool) error {
 	h.voice = append(h.voice, on)
 	return nil

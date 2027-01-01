@@ -226,6 +226,21 @@ func themeButton() g.Node {
 		g.Raw(themeArt), Span(Class("vh"), words("Theme:")), g.Text(" "), Span(ID("theme-name"), g.Text("Auto")))
 }
 
+// speechLanguages are the choices of the language of the speech in
+// Auto-caption: the languages of the site, each by its own name, but
+// Catalan, which the recognizer cannot hear yet and which says so.
+func speechLanguages() g.Node {
+	options := make(g.Group, 0, len(i18n.Langs()))
+	for _, l := range i18n.Langs() {
+		if l == i18n.CA {
+			options = append(options, Option(Value(string(l)), Lang(string(l)), words("Catalan — not available yet")))
+			continue
+		}
+		options = append(options, Option(Value(string(l)), Lang(string(l)), g.If(l == i18n.EN, Selected()), g.Text(l.Name())))
+	}
+	return options
+}
+
 // languagePicker chooses the language of the site (lang.js): each is
 // offered by its own name, which reads the same whatever language the page
 // is in.
@@ -510,6 +525,7 @@ func editorPage(r refs) ([]byte, error) {
 			Input(ID("file-input"), Type("file"), Multiple(), Accept("video/*,audio/*,image/*"), g.Attr("hidden"), Aria("label", "Media files"), saidIn("aria-label")),
 			Input(ID("subtitle-input"), Type("file"), Accept(".srt,.vtt,text/vtt,application/x-subrip"), g.Attr("hidden"), Aria("label", "Subtitle file"), saidIn("aria-label")),
 			Input(ID("project-input"), Type("file"), Accept(".json,.ssve,application/json"), g.Attr("hidden"), Aria("label", "Project file"), saidIn("aria-label")),
+			Input(ID("asr-file"), Type("file"), Multiple(), Accept(".tzf,.gz,.onnx,application/gzip"), g.Attr("hidden"), Aria("label", "Speech model file"), saidIn("aria-label")),
 			Dialog(ID("shortcuts"), Aria("labelledby", "shortcuts-title"),
 				H2(ID("shortcuts-title"), words("Keyboard shortcuts")),
 				shortcutLists(),
@@ -555,6 +571,36 @@ func editorPage(r refs) ([]byte, error) {
 					P(Class("end"), Button(ID("export-cancel"), Type("button"), words("Cancel"))),
 				),
 			),
+			// Auto-caption: which language, what is on the device, and the
+			// run. The language packs are not part of the site: the page
+			// downloads one only when it is asked to (bridge.js: ASR).
+			Dialog(ID("asr-dialog"), Aria("labelledby", "asr-title"),
+				H2(ID("asr-title"), words("Auto-caption")),
+				Div(ID("asr-options"),
+					P(Class("muted"), words("Speech recognition runs locally on your device. Only the chosen language pack (~31–37 MiB) is downloaded once from Hugging Face.")),
+					Div(Class("field"),
+						Label(For("asr-lang"), words("Language of the speech")),
+						Select(ID("asr-lang"), AutoComplete("off"), speechLanguages()),
+					),
+					P(Class("line"), Span(ID("asr-badge"), Class("badge")), Span(ID("asr-size"), Class("muted num"))),
+					P(ID("asr-unavailable"), Class("muted"), g.Attr("hidden"), words("TinyASR, the speech recognizer, does not support Catalan yet. Import an .srt or .vtt file, or write the captions by hand in the Captions panel.")),
+					P(ID("asr-message"), Class("muted"), Role("status")),
+					Div(Class("sub-actions"),
+						Button(ID("asr-download"), Type("button"), words("Download model")),
+						Button(ID("asr-load"), Type("button"), words("Load model from file…")),
+						Button(ID("asr-delete"), Type("button"), words("Delete downloaded models")),
+					),
+					P(Class("end"),
+						Button(ID("asr-close"), Type("button"), words("Close")),
+						Button(ID("asr-start"), Type("button"), Class("primary"), words("Run Auto-caption")),
+					),
+				),
+				Div(ID("asr-run"), TabIndex("-1"), g.Attr("hidden"),
+					P(Class("line"), Span(ID("asr-step")), Span(ID("asr-percent"), Class("num"))),
+					Progress(ID("asr-progress"), Max("1"), Aria("labelledby", "asr-title")),
+					P(Class("end"), Button(ID("asr-cancel"), Type("button"), words("Cancel"))),
+				),
+			),
 			Div(ID("fatal"), Role("alert"), g.Attr("hidden"),
 				Div(
 					P(ID("fatal-text")),
@@ -562,7 +608,7 @@ func editorPage(r refs) ([]byte, error) {
 				),
 			),
 			Script(Src(r.wasmExec), Defer()),
-			Script(Src(r.bridge), Data("wasm", r.wasm), Defer()),
+			Script(Src(r.bridge), Data("wasm", r.wasm), Data("asr-worker", r.asrWorker), Data("asr-wasm", r.asrWasm), Data("asr-models", r.asrModels), Defer()),
 		),
 	)))
 }

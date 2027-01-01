@@ -58,8 +58,11 @@ func TestFilesAreTheWholeSite(t *testing.T) {
 	landing := one(t, files, `landing\.[0-9a-f]{8}\.js`)
 	theme := one(t, files, `theme\.[0-9a-f]{8}\.js`)
 	lang := one(t, files, `lang\.[0-9a-f]{8}\.js`)
+	worker := one(t, files, `editor/asr-worker\.[0-9a-f]{8}\.js`)
+	recognizer := one(t, files, `editor/tinyasr\.[0-9a-f]{8}\.wasm`)
+	models := one(t, files, `editor/asr-models\.[0-9a-f]{8}\.json`)
 	want := []string{"404.html", "_headers", "apple-touch-icon.png", "editor/index.html", "favicon.ico", "icon.svg", "index.html",
-		"licenses.txt", "manifest.webmanifest", "og.png", "robots.txt", "sitemap.xml", wasm, exec, bridge, landing, theme, lang}
+		"licenses.txt", "manifest.webmanifest", "og.png", "robots.txt", "sitemap.xml", wasm, exec, bridge, landing, theme, lang, worker, recognizer, models}
 	slices.Sort(want)
 	if got := slices.Sorted(maps.Keys(files)); !slices.Equal(got, want) {
 		t.Fatalf("files:\n got %v\nwant %v", got, want)
@@ -80,7 +83,8 @@ func TestFilesAreTheWholeSite(t *testing.T) {
 			t.Errorf("index.html lacks %s", ref)
 		}
 	}
-	for _, ref := range []string{`src="/` + exec + `"`, `src="/` + bridge + `"`, `data-wasm="/` + wasm + `"`} {
+	for _, ref := range []string{`src="/` + exec + `"`, `src="/` + bridge + `"`, `data-wasm="/` + wasm + `"`,
+		`data-asr-worker="/` + worker + `"`, `data-asr-wasm="/` + recognizer + `"`, `data-asr-models="/` + models + `"`} {
 		if !strings.Contains(editor, ref) {
 			t.Errorf("editor/index.html lacks %s", ref)
 		}
@@ -325,7 +329,7 @@ func TestLanguagePicker(t *testing.T) {
 	}
 	want := `<label class="pick"><span class="vh" data-t>Language</span><select id="lang" autocomplete="off">` + options.String() + `</select></label>`
 	for _, name := range []string{"index.html", "editor/index.html"} {
-		if s := string(files[name]); strings.Count(s, want) != 1 || strings.Count(s, "<select") != 1 {
+		if s := string(files[name]); strings.Count(s, want) != 1 || strings.Count(s, `<select id="lang"`) != 1 {
 			t.Errorf("%s does not offer the languages once, as %s", name, want)
 		}
 	}
@@ -602,7 +606,7 @@ func TestExportChoicesMatchTheEditor(t *testing.T) {
 		t.Errorf("bridge.js does not keep the text inside %s", inset)
 	}
 	// What the editor calls on the page, the page has.
-	for _, name := range []string{"status", "ready", "toolbar", "help", "bind", "reset", "pickMedia", "pickSubtitles", "pickProject", "saveFile", "placePreview", "present", "startExport", "snapshot", "projectChanged"} {
+	for _, name := range []string{"status", "ready", "toolbar", "help", "bind", "reset", "pickMedia", "pickSubtitles", "pickProject", "saveFile", "placePreview", "present", "startExport", "snapshot", "projectChanged", "transcribe"} {
 		if !strings.Contains(bridge, "SSVE."+name+" = entry(") {
 			t.Errorf("bridge.js has no SSVE.%s", name)
 		}
@@ -671,7 +675,8 @@ func TestPagesFetchNothingFromElsewhere(t *testing.T) {
 func TestScriptsKeepToThePolicy(t *testing.T) {
 	files := build(t)
 	theme, lang := one(t, files, `theme\..*\.js`), one(t, files, `lang\..*\.js`)
-	for _, name := range []string{one(t, files, `editor/bridge\..*\.js`), one(t, files, `landing\..*\.js`), theme, lang} {
+	worker := one(t, files, `editor/asr-worker\..*\.js`)
+	for _, name := range []string{one(t, files, `editor/bridge\..*\.js`), one(t, files, `landing\..*\.js`), theme, lang, worker} {
 		s := string(files[name])
 		// What the Content-Security-Policy of _headers refuses: text made
 		// into code or markup, and requests to anywhere else.
@@ -685,7 +690,7 @@ func TestScriptsKeepToThePolicy(t *testing.T) {
 		}
 		// The two scripts of a page's head load no editor; the others take
 		// its address from their own tag.
-		if name != theme && name != lang && !strings.Contains(s, "document.currentScript.dataset.wasm") {
+		if name != theme && name != lang && name != worker && !strings.Contains(s, "document.currentScript.dataset.wasm") {
 			t.Errorf("%s does not take the editor's address from its own tag", name)
 		}
 	}
@@ -753,8 +758,8 @@ func TestLanguageScript(t *testing.T) {
 		}
 	}
 	// It is waited for by every page: all the site says, in eleven languages,
-	// and still small (about 40 KiB as it is sent, compressed).
-	if len(s) > 192<<10 {
+	// and still small (about 45 KiB as it is sent, compressed).
+	if len(s) > 256<<10 {
 		t.Errorf("%s is %d bytes", name, len(s))
 	}
 	// A script with no place for the languages, or with two, is refused.
