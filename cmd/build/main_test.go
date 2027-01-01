@@ -152,6 +152,10 @@ func TestLicenses(t *testing.T) {
 		"Go, its standard library and runtime (go1.", "Redistribution and use in source and binary forms",
 		"github.com/egoist/mygo v", "maragu.dev/gomponents v", "golang.org/x/text v", "github.com/go-text/typesetting v",
 		"MIT License", "Permission is hereby granted, free of charge",
+		// The speech recognizer of the auto-captions, its models and what they rest on.
+		"https://github.com/dkaraush/tinyasr", "82df8aaa266baacd80f54f80459028dd24e55b31", "Apache License, Version 2.0 (tinyasr and its models)",
+		"Apache License\n                           Version 2.0, January 2004", "Silero VAD (MIT License)", "Copyright (c) 2020-present Silero Team",
+		"YODAS v3", "CC BY 3.0", "https://creativecommons.org/licenses/by/3.0/",
 	} {
 		if !strings.Contains(s, want) {
 			t.Errorf("licenses.txt lacks %q", want)

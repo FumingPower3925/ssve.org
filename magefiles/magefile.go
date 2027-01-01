@@ -144,6 +144,7 @@ func Fuzz() error {
 		{"FuzzMux", "./internal/mp4mux"},
 		{"FuzzParseSRT", "./internal/subtitles"},
 		{"FuzzParseVTT", "./internal/subtitles"},
+		{"FuzzSegment", "./internal/subtitles"},
 	} {
 		if err := sh.RunV("go", "test", "-run=^$", "-fuzz=^"+f.name+"$", "-fuzztime="+fuzztime, f.pkg); err != nil {
 			return err

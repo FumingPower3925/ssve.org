@@ -33,11 +33,12 @@ const (
 // preview stands on, which is dark in both looks. All of them are those of
 // internal/palette, which checks their contrast.
 var (
-	colVideo  = s.Hex(palette.ClipVideo)
-	colAudio  = s.Hex(palette.ClipAudio)
-	colMusic  = s.Hex(palette.ClipMusic)
-	colText   = s.Hex(palette.ClipText)
-	colOnClip = s.Hex(palette.OnClip)
+	colVideo   = s.Hex(palette.ClipVideo)
+	colAudio   = s.Hex(palette.ClipAudio)
+	colMusic   = s.Hex(palette.ClipMusic)
+	colText    = s.Hex(palette.ClipText)
+	colCaption = s.Hex(palette.ClipCaption)
+	colOnClip  = s.Hex(palette.OnClip)
 	// colHead is the playhead, and what the blade marks.
 	colHead  = s.LightDark(s.Hex(palette.PlayheadLight), s.Hex(palette.PlayheadDark))
 	colMatte = s.LightDark(s.Hex(palette.Light.Matte), s.Hex(palette.Dark.Matte))
@@ -102,6 +103,8 @@ func trackColor(k timeline.TrackKind) s.Color {
 		return colMusic
 	case timeline.TrackText:
 		return colText
+	case timeline.TrackCaption:
+		return colCaption
 	}
 	return colVideo
 }

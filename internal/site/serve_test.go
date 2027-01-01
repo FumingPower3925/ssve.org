@@ -31,7 +31,7 @@ func get(h http.Handler, method, url string) *http.Response {
 
 const (
 	forever = "public, max-age=31536000, immutable"
-	policy  = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'"
+	policy  = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self' https://huggingface.co https://*.hf.co; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'"
 )
 
 func TestHeadersOfEveryFile(t *testing.T) {
@@ -68,7 +68,7 @@ func TestHeadersOfEveryFile(t *testing.T) {
 		switch {
 		case strings.HasSuffix(name, ".html"):
 			cache = "no-cache"
-		case strings.HasSuffix(name, ".wasm"), strings.HasSuffix(name, ".js"), strings.HasSuffix(name, ".png"), strings.HasSuffix(name, ".svg"), strings.HasSuffix(name, ".ico"):
+		case strings.HasSuffix(name, ".wasm"), strings.HasSuffix(name, ".js"), strings.HasSuffix(name, ".json"), strings.HasSuffix(name, ".png"), strings.HasSuffix(name, ".svg"), strings.HasSuffix(name, ".ico"):
 			cache = forever
 		}
 		// One value each: a header that two rules set would be sent twice.
@@ -205,6 +205,29 @@ func TestPermissionsPolicyAllowsSelfMicrophone(t *testing.T) {
 		}
 		if !strings.Contains(pp, "microphone=(self)") {
 			t.Errorf("%s: Permissions-Policy does not allow microphone=(self): %q", url, pp)
+		}
+	}
+}
+
+// The speech recognizer of Auto-caption downloads a language pack only from
+// Hugging Face, which sends the file on to its CDN: the policy lets the
+// page connect to those two and to nowhere else but itself.
+func TestContentSecurityPolicyLetsSpeechModelsIn(t *testing.T) {
+	_, h := served(t)
+	for _, url := range []string{"/", "/editor/", "/editor/asr-models.json"} {
+		res := get(h, http.MethodGet, "https://ssve.org"+url)
+		csp := res.Header.Get("Content-Security-Policy")
+		if !strings.Contains(csp, "connect-src 'self' https://huggingface.co https://*.hf.co;") {
+			t.Errorf("%s: connect-src is not 'self' and Hugging Face: %q", url, csp)
+		}
+		// Nothing else is loosened.
+		for _, want := range []string{"default-src 'self'", "script-src 'self' 'wasm-unsafe-eval'", "worker-src 'self'", "require-trusted-types-for 'script'", "object-src 'none'"} {
+			if !strings.Contains(csp, want) {
+				t.Errorf("%s: the policy lost %s", url, want)
+			}
+		}
+		if strings.Contains(csp, "unsafe-eval'") && !strings.Contains(csp, "'wasm-unsafe-eval'") || strings.Count(csp, "connect-src") != 1 {
+			t.Errorf("%s: the policy is loosened: %q", url, csp)
 		}
 	}
 }

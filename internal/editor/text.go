@@ -93,19 +93,26 @@ func fades(in, out, d timeline.Us) (timeline.Us, timeline.Us) {
 // AddText adds a text overlay at the playhead and selects it.
 func (c *Controller) AddText(text string, fadeIn, fadeOut timeline.Us) {
 	defer c.flush()
-	c.addText(text, c.playhead, fadeIn, fadeOut, false)
+	c.addTextOn("", text, c.playhead, fadeIn, fadeOut, false)
 }
 
 // AddTextAt adds a text overlay, with the words and the fades a new one has,
 // at a time of the timeline, and selects it.
 func (c *Controller) AddTextAt(start timeline.Us) {
 	defer c.flush()
-	c.addText(c.T(DefaultText), max(0, min(start, timeline.MaxTime)), DefaultFade, DefaultFade, true)
+	c.addTextOn("", c.T(DefaultText), max(0, min(start, timeline.MaxTime)), DefaultFade, DefaultFade, true)
 }
 
-// addText is AddText at a time: a new text stands at the bottom of the
-// frame, its middle across it, with the shadow every text has.
-func (c *Controller) addText(text string, start, fadeIn, fadeOut timeline.Us, here bool) {
+// AddTextOn adds a text overlay onto a specific text track at start and selects it.
+func (c *Controller) AddTextOn(trackID string, start timeline.Us) {
+	defer c.flush()
+	c.addTextOn(trackID, c.T(DefaultText), max(0, min(start, timeline.MaxTime)), DefaultFade, DefaultFade, true)
+}
+
+// addTextOn adds a text overlay on trackID (or the topmost text track when empty):
+// a new text stands at the bottom of the frame, its middle across it, with the
+// shadow every text has.
+func (c *Controller) addTextOn(trackID, text string, start, fadeIn, fadeOut timeline.Us, here bool) {
 	if !c.editable() {
 		return
 	}
@@ -113,7 +120,15 @@ func (c *Controller) addText(text string, start, fadeIn, fadeOut timeline.Us, he
 		c.say("A text needs some words: type them first.")
 		return
 	}
-	tr, ok := c.ed.Project().TrackByKind(timeline.TrackText)
+	p := c.ed.Project()
+	var tr timeline.Track
+	var ok bool
+	if trackID != "" {
+		tr, ok = p.Track(trackID)
+		ok = ok && tr.Kind == timeline.TrackText
+	} else {
+		tr, ok = p.TrackByKind(timeline.TrackText)
+	}
 	if !ok {
 		c.say("This project has no text track.")
 		return

@@ -123,5 +123,12 @@ func licenses(ctx context.Context, root, goroot string) ([]byte, error) {
 			return nil, err
 		}
 	}
+	// The speech recognizer is not a Go module: its notices are kept with
+	// it (internal/site/assets/asr).
+	speech, err := site.SpeechNotices()
+	if err != nil {
+		return nil, err
+	}
+	fmt.Fprintf(&b, "\n%s\nTinyASR speech recognizer, its models, Silero VAD and YODAS v3\nhttps://github.com/dkaraush/tinyasr\n%s\n\n%s\n", rule, rule, bytes.ReplaceAll(speech, []byte("\r\n"), []byte("\n")))
 	return b.Bytes(), nil
 }

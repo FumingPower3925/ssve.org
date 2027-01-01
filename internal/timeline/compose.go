@@ -43,9 +43,10 @@ type AudioLayer struct {
 	Speed      float64 `json:"speed,omitzero"`
 }
 
-// TextLayer is a text overlay at its faded opacity.
+// TextLayer is a text or caption overlay at its faded opacity.
 type TextLayer struct {
-	ClipID string `json:"clipId"`
+	ClipID  string `json:"clipId"`
+	Caption bool   `json:"caption,omitzero"`
 	Overlay
 	Alpha float64 `json:"alpha"`
 }
@@ -98,13 +99,16 @@ func (c *Composer) Frame(t Us) Frame {
 	// Tracks are listed top to bottom; layers are wanted bottom to top.
 	for _, tr := range slices.Backward(c.p.Tracks) {
 		audible := c.p.audible(tr, c.solo)
-		if tr.Kind == TrackText {
+		if tr.Kind.Overlay() {
+			if tr.Muted {
+				continue // hidden overlay track
+			}
 			for _, cl := range tr.Clips {
 				if cl.Start > t {
 					break // in start order: nothing later is showing
 				}
 				if t < cl.End() && cl.Overlay != nil {
-					f.Texts = append(f.Texts, TextLayer{ClipID: cl.ID, Overlay: *cl.Overlay, Alpha: cl.Level(t)})
+					f.Texts = append(f.Texts, TextLayer{ClipID: cl.ID, Caption: tr.Kind == TrackCaption || (tr.Kind == TrackText && cl.Overlay.IsCaption()), Overlay: *cl.Overlay, Alpha: cl.Level(t)})
 				}
 			}
 			continue

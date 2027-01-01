@@ -50,6 +50,9 @@ type view struct {
 	// over is the shape of the pointer over the timeline: it says what a
 	// press there would do.
 	over *gui.Signal[s.CursorShape]
+	// renameTrack holds the ID of the track currently being renamed inline,
+	// or "" when no rename bar is open.
+	renameTrack *gui.Signal[string]
 	// hot is what of the timeline the pointer is on, for what is drawn
 	// only there: the fade handles of a clip, and the line of the blade.
 	hot hover
@@ -119,6 +122,7 @@ func View(c *editor.Controller, o Options) func() {
 		v.statusSig, v.viewSig, v.transportSig, v.mediaSig = gui.NewSignal(0), gui.NewSignal(0), gui.NewSignal(0), gui.NewSignal(0)
 		v.listSig, v.toolSig, v.langSig = gui.NewSignal(0), gui.NewSignal(0), gui.NewSignal(0)
 		v.over = gui.NewSignal(s.CursorDefault)
+		v.renameTrack = gui.NewSignal("")
 		c.OnChange(v.changed)
 		gui.OnCleanup(func() { c.OnChange(nil) })
 		v.build()
@@ -180,6 +184,7 @@ func (v *view) build() {
 	gui.Shortcut(0, gui.KeySpace, once(c.TogglePlay))
 	gui.Shortcut(0, gui.KeyV, once(func() { c.SetTool(editor.ToolSelect) }))
 	gui.Shortcut(0, gui.KeyC, once(func() { c.SetTool(editor.ToolBlade) }))
+	gui.Shortcut(gui.Shift, gui.KeyC, once(c.AddCaption))
 	gui.Shortcut(0, gui.KeyN, once(c.ToggleSnap))
 	gui.Shortcut(0, gui.KeyS, once(c.SplitAtPlayhead))
 	gui.Shortcut(0, gui.KeyDelete, once(c.DeleteSelected))
@@ -331,6 +336,7 @@ func (v *view) toolbar() {
 	gui.Row().Style(s.Of(rowStyle, panel, s.Width(s.Fill), s.Padding(8, 12), s.Gap(6))).Children(func() {
 		gui.Text("SSVE").Style(s.Of(s.FontSize(13), s.FontWeight(s.Bold), s.LetterSpacing(1.5), s.Padding(0, 6, 0, 0)))
 		button(v.t("Add text"), editor.CmdAddText)
+		button(v.t("Add caption"), editor.CmdAddCaption)
 		divider()
 		canUndo := v.can(func() bool { return c.Toolbar().CanUndo })
 		canRedo := v.can(func() bool { return c.Toolbar().CanRedo })
@@ -852,8 +858,50 @@ func (v *view) timelinePanel(size gui.Reader[gui.Size]) {
 	gui.Column().Style(s.Of(s.Width(s.Fill), s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border),
 		s.Radius(palette.Panel), s.NoShrink(true))).Children(func() {
 		v.rail(size)
+		gui.DynamicOn(func() string { return v.renameTrack.Get() }, v.trackRenameBar)
 		gui.Box().Style(hairline)
 		v.timelineView()
+	})
+}
+
+// startTrackRename opens the inline track rename bar for trackID.
+func (v *view) startTrackRename(trackID string) {
+	v.renameTrack.Set(trackID)
+}
+
+// trackRenameBar shows a compact inline bar for renaming a track, or nothing
+// when no rename is active.
+func (v *view) trackRenameBar(trackID string) {
+	v.unname("track-rename-")
+	if trackID == "" {
+		return
+	}
+	p := v.c.Project()
+	if _, ok := p.Track(trackID); !ok {
+		return
+	}
+	cur := v.c.TrackLabel(p, trackID)
+	draft := gui.NewSignal(cur)
+	commit := func() {
+		v.c.RenameTrack(trackID, draft.Peek())
+		v.renameTrack.Set("")
+		v.keys()
+	}
+	cancel := func() {
+		v.renameTrack.Set("")
+		v.keys()
+	}
+	gui.Box().Style(hairline)
+	gui.Row().Style(s.Of(rowStyle, s.Width(s.Fill), s.Padding(6, 10), s.Gap(6), s.Background(s.Palette.Background))).Children(func() {
+		gui.Text(v.t("Rename track")).Style(s.Of(muted, s.NoShrink(true), s.SingleLine(true)))
+		inp := gui.TextInput(draft).Placeholder(cur).MaxLength(64).
+			OnSubmit(commit).
+			Label(v.t("Track name")).
+			Style(s.Of(s.Width(220), s.FontSize(12)))
+		v.name("track-rename-input", inp)
+		v.name("track-rename-save", gui.Button(v.t("Save")).Style(s.Of(tiny, s.NoShrink(true))).OnClick(commit))
+		v.name("track-rename-cancel", gui.Button(v.t("Cancel")).Style(s.Of(tiny, s.NoShrink(true))).OnClick(cancel))
+		gui.Spacer()
 	})
 }
 
@@ -923,7 +971,13 @@ func (v *view) rail(size gui.Reader[gui.Size]) {
 				keycap(v.t("Del"))
 			}))
 		gui.Spacer()
-		gui.Text(caps(v.t("Tracks"))).Style(s.Of(heading, s.NoShrink(true)))
+		gui.DynamicOn(func() bool { return size.Get().Width >= tracksWordFrom }, func(show bool) {
+			if show {
+				gui.Text(caps(v.t("Tracks"))).Style(s.Of(heading, s.NoShrink(true)))
+			}
+		})
+		v.name("add-text", gui.Button(v.t("+ Text")).Label(v.t("Add text track")).Tooltip(v.t("Add a text track above the others")).
+			Style(s.Of(compact, s.NoShrink(true))).OnClick(func() { c.AddTrack(timeline.TrackText) }))
 		v.name("add-video", gui.Button(v.t("+ Video")).Label(v.t("Add video track")).Tooltip(v.t("Add a video track above the others")).
 			Style(s.Of(compact, s.NoShrink(true))).OnClick(func() { c.AddTrack(timeline.TrackVideo) }))
 		v.name("add-audio", gui.Button(v.t("+ Audio")).Label(v.t("Add audio track")).Tooltip(v.t("Add an audio track")).
@@ -934,9 +988,12 @@ func (v *view) rail(size gui.Reader[gui.Size]) {
 	})
 }
 
-// recordWordFrom is the width of window from which the button that records
-// a voice-over has its word beside its mark.
-const recordWordFrom = 940
+// tracksWordFrom and recordWordFrom are the window widths from which the
+// Tracks heading and the Record voice button word appear on the timeline rail.
+const (
+	tracksWordFrom = 840
+	recordWordFrom = 1020
+)
 
 // recordButton is the button that records a voice-over from the microphone
 // and, while one is recorded, stops it: its mark is red, and it says Stop
@@ -1070,7 +1127,12 @@ func (v *view) buildMenu(m *gui.Menu) {
 			m.Separator()
 			continue
 		}
-		mi := m.Item(it.Label).ID(it.ID).Disabled(it.Disabled).OnClick(it.Run)
+		onClick := it.Run
+		if it.ID == editor.MenuRenameTrack && it.TrackID != "" {
+			tid := it.TrackID
+			onClick = func() { v.startTrackRename(tid) }
+		}
+		mi := m.Item(it.Label).ID(it.ID).Disabled(it.Disabled).OnClick(onClick)
 		if it.Danger {
 			mi.Danger()
 		}

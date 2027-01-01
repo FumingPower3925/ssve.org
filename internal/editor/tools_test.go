@@ -390,12 +390,16 @@ func TestHeaderMutesItsTrack(t *testing.T) {
 	if steps != 4 { // the import and three presses
 		t.Fatalf("%d steps", steps)
 	}
-	// a text has no sound: the same place of its header does nothing
+	// a press on the eye mark of a text track hides and reveals it
 	c.Redo()
-	before := c.Project()
 	c.Press(HeaderW-MuteW/2, laneMid(0))
 	c.Release()
-	if !reflect.DeepEqual(c.Project(), before) {
-		t.Fatal("a press on the header of the text track changed the project")
+	if tr, _ := c.Project().Track("text-1"); !tr.Muted || c.Status() != "Text is hidden." {
+		t.Fatalf("hide text track: muted=%v status=%q", tr.Muted, c.Status())
+	}
+	c.Press(HeaderW-MuteW/2, laneMid(0))
+	c.Release()
+	if tr, _ := c.Project().Track("text-1"); tr.Muted || c.Status() != "Text is visible." {
+		t.Fatalf("show text track: muted=%v status=%q", tr.Muted, c.Status())
 	}
 }

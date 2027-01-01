@@ -29,12 +29,25 @@ func TestAddTrackPlacesItByKind(t *testing.T) {
 	p, a2, _ := p.AddTrack(TrackAudio)
 	p, m2, _ := p.AddTrack(TrackMusic)
 	p, t2, _ := p.AddTrack(TrackText)
-	want := []TrackKind{TrackText, TrackText, TrackVideo, TrackVideo, TrackAudio, TrackAudio, TrackMusic, TrackMusic}
+	p, cap1, _ := p.AddTrack(TrackCaption)
+	want := []TrackKind{TrackCaption, TrackText, TrackText, TrackVideo, TrackVideo, TrackAudio, TrackAudio, TrackMusic, TrackMusic}
 	if !slices.Equal(kinds(p), want) {
 		t.Fatalf("order %v, want %v", kinds(p), want)
 	}
-	if p.Tracks[1].ID != t2 || p.Tracks[5].ID != a2 || p.Tracks[7].ID != m2 {
-		t.Fatalf("a new track is not the last of its kind: %+v", p.Tracks)
+	// Caption goes at the very top, new text goes above existing text so it
+	// draws over it, and audio/music go below theirs.
+	if p.Tracks[0].ID != cap1 || p.Tracks[1].ID != t2 || p.Tracks[6].ID != a2 || p.Tracks[8].ID != m2 {
+		t.Fatalf("track order unexpected: %+v", p.Tracks)
+	}
+	// Removing the caption track is allowed.
+	if q, err := p.RemoveTrack(cap1); err != nil || q.Validate() != nil || len(q.Tracks) != len(p.Tracks)-1 {
+		t.Fatalf("remove caption track: %v", err)
+	}
+	// Renaming a track updates its Name; blank resets to default.
+	if q, err := p.RenameTrack(t2, "  Watermark  "); err != nil || q.Tracks[1].Name != "Watermark" {
+		t.Fatalf("rename track: %v %+v", err, q.Tracks[1])
+	} else if q2, err := q.RenameTrack(t2, "   "); err != nil || q2.Tracks[1].Name != "Text" {
+		t.Fatalf("reset track name: %v %+v", err, q2.Tracks[1])
 	}
 	for _, tr := range p.Tracks {
 		if tr.Volume != 1 || tr.Muted || tr.Clips == nil || tr.Name == "" {

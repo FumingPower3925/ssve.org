@@ -41,6 +41,7 @@ const (
 	opNormalizeClip
 	opAddSubtitles
 	opSetClipColor
+	opRenameTrack
 	opCount
 )
 
@@ -130,9 +131,12 @@ func run(p timeline.Project, op, a, b, c byte) (timeline.Project, error) {
 		q, _, err := p.DetachAudio(pick(clips, a))
 		return q, err
 	case opAddTrack:
-		kind := []timeline.TrackKind{timeline.TrackVideo, timeline.TrackAudio, timeline.TrackMusic, timeline.TrackText, "bogus"}[a%5]
+		kind := []timeline.TrackKind{timeline.TrackVideo, timeline.TrackAudio, timeline.TrackMusic, timeline.TrackText, timeline.TrackCaption, "bogus"}[a%6]
 		q, _, err := p.AddTrack(kind)
 		return q, err
+	case opRenameTrack:
+		name := []string{"", "  ", "Lower Thirds", "Captions", "Watermark"}[b%5]
+		return p.RenameTrack(pick(tracks, a), name)
 	case opRemoveTrack:
 		return p.RemoveTrack(pick(tracks, a))
 	case opSetTransform:
@@ -163,9 +167,17 @@ func run(p timeline.Project, op, a, b, c byte) (timeline.Project, error) {
 		track := a
 		if a < 250 {
 			for i, t := range p.Tracks {
-				if t.Kind == timeline.TrackText {
+				if t.Kind == timeline.TrackCaption {
 					track = byte(i)
 					break
+				}
+			}
+			if track == a {
+				for i, t := range p.Tracks {
+					if t.Kind == timeline.TrackText {
+						track = byte(i)
+						break
+					}
 				}
 			}
 		}

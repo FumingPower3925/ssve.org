@@ -1,0 +1,46 @@
+The speech recognizer that writes captions for you, on your own device.
+
+tinyasr and its models (Apache License 2.0)
+https://github.com/dkaraush/tinyasr
+https://huggingface.co/TelegramMessenger/TinyASR
+
+tinyasr.wasm, the recognizer this site serves, is the prebuilt WebAssembly
+of tinyasr (web/tinyasr.wasm at commit 82df8aaa266baacd80f54f80459028dd24e55b31),
+unchanged. The JavaScript around it (asr-worker.js) is written for this site
+after the demo in the same repository. The language packs (the .tzf.gz files)
+are not part of this site: you download one from Hugging Face when you ask
+for captions in a language, or give one from a file. tinyasr and its models are
+licensed under the Apache License, Version 2.0: its text ends this section.
+
+The models were trained primarily on YODAS v3 (ESPnet), which is licensed
+under CC BY 3.0 (https://creativecommons.org/licenses/by/3.0/): a corpus of
+Creative Commons licensed YouTube audio, with attribution per source on its
+dataset card, https://huggingface.co/datasets/espnet/yodas3
+
+Silero VAD (MIT License)
+https://github.com/snakers4/silero-vad
+
+The detector of speech the recognizer uses (silero_vad.onnx.gz), downloaded
+with a language pack.
+
+MIT License
+
+Copyright (c) 2020-present Silero Team
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

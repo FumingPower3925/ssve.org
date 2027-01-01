@@ -17,6 +17,7 @@
 (() => {
   'use strict';
   const WASM = (document.currentScript && document.currentScript.dataset.wasm) || '/editor/ssve.wasm';
+  const TAG = (document.currentScript && document.currentScript.dataset) || {}; // the addresses of the speech recognizer, which the page names
   const $ = (id) => document.getElementById(id);
   const SSVE = (window.SSVE = {});
   const US = 1e6; // microseconds in a second
@@ -2635,6 +2636,457 @@
     }
   }
 
+  /* ---------- auto-caption ---------- */
+
+  // Auto-caption hears the speech of the film and captions it, on this
+  // device: the sound is mixed here (as the export mixes it, but at 16 kHz
+  // and in mono), a worker (asr-worker.js) runs the recognizer (tinyasr, in
+  // WebAssembly) on it, and the words it hears go to the editor, which makes
+  // the captions. The language packs are not part of the site. Only when
+  // the user asks, one is downloaded from the address in the list of packs
+  // (asr/models.json), checked against the sum the list gives, and kept in a
+  // database of its own (ssve-models) for the next time. Nothing of the
+  // film leaves the device.
+  const ASR_DB = 'ssve-models', ASR_STORE = 'packs';
+  const ASR_RATE = 16000; // the rate the recognizer hears at, in hertz
+  const ASR_SLICE = 5 * ASR_RATE; // samples of sound mixed and handed over at a time
+  const ASR_MINUTES = 60; // a film longer than this is not captioned
+  const ASR_LANG = 'ssve-asr-lang'; // where the page keeps the language last chosen
+  const ASR_VAD = 'silero-vad'; // the name of the voice detector among the kept files
+  const asr = { manifest: null, db: null, mem: new Map(), abort: null, worker: null, policy: null, status: null };
+
+  // asrUnsupported says what a browser lacks for Auto-caption, or nothing.
+  function asrUnsupported() {
+    const ok = typeof WebAssembly === 'object' && typeof Worker === 'function' && typeof DecompressionStream === 'function' &&
+      typeof indexedDB !== 'undefined' && !!(window.crypto && crypto.subtle) && typeof OfflineAudioContext === 'function';
+    return ok ? '' : t('Auto-caption needs a newer browser: it uses WebAssembly, workers and local storage.');
+  }
+
+  // The kept files: {id, langs, bytes, sha256, source, at, blob}, by id.
+  function asrDB() {
+    if (!asr.db) {
+      asr.db = new Promise((resolve, reject) => {
+        const req = indexedDB.open(ASR_DB, 1);
+        req.onupgradeneeded = () => req.result.createObjectStore(ASR_STORE, { keyPath: 'id' });
+        req.onsuccess = () => { req.result.onversionchange = () => req.result.close(); resolve(req.result); };
+        req.onerror = () => { asr.db = null; reject(req.error); };
+      });
+    }
+    return asr.db;
+  }
+
+  async function asrStore(mode, use) {
+    const db = await asrDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(ASR_STORE, mode);
+      const req = use(tx.objectStore(ASR_STORE));
+      tx.oncomplete = () => resolve(req ? req.result : undefined);
+      tx.onerror = tx.onabort = () => reject(tx.error);
+    });
+  }
+
+  // Where the browser keeps nothing (a private window), the files are held
+  // until the page is closed.
+  async function asrKeep(rec) {
+    try { await asrStore('readwrite', (s) => s.put(rec)); asr.mem.delete(rec.id); } catch (e) { asr.mem.set(rec.id, rec); }
+  }
+
+  async function asrRecords() {
+    let list = [];
+    try { list = (await asrStore('readonly', (s) => s.getAll())) || []; } catch (e) { /* none kept */ }
+    return list.concat(Array.from(asr.mem.values()));
+  }
+
+  async function asrForget() {
+    asr.mem.clear();
+    try { await asrStore('readwrite', (s) => s.clear()); } catch (e) { /* nothing was kept */ }
+  }
+
+  async function asrManifest() {
+    if (!asr.manifest) {
+      const res = await fetch(TAG.asrModels, { credentials: 'omit' });
+      if (!res.ok) throw new Error(res.status + ' ' + res.statusText);
+      asr.manifest = await res.json();
+    }
+    return asr.manifest;
+  }
+
+  // asrStatus is what the device holds for a language: the pack of the list
+  // that has it, the file kept for it (downloaded, or given by the user),
+  // the name the recognizer knows the language by, and the voice detector.
+  async function asrStatus(lang) {
+    let man = null, failure = '';
+    try { man = await asrManifest(); } catch (e) { failure = reason(e); }
+    const recs = await asrRecords();
+    const pack = (man && man.packs.find((p) => p.langs.includes(lang))) || null;
+    let have = (pack && recs.find((r) => r.id === pack.id)) || null;
+    let code = lang;
+    if (!have) {
+      for (const r of recs) {
+        const c = r.source === 'file' && r.id !== ASR_VAD ? (r.langs || []).find((x) => x.toLowerCase() === lang.toLowerCase()) : '';
+        if (c) { have = r; code = c; break; }
+      }
+    }
+    return { man, failure, pack, have, code, vad: recs.find((r) => r.id === ASR_VAD) || null, any: recs.length > 0 };
+  }
+
+  const asrRecord = async (id) => (await asrRecords()).find((r) => r.id === id) || null;
+
+  // The policy that lets the page start the one worker it ships: a page that
+  // requires trusted types may not start a script from a plain string.
+  function asrWorkerURL() {
+    const url = TAG.asrWorker;
+    if (!url) throw new Error('the speech worker is not part of this page');
+    if (!window.trustedTypes || !trustedTypes.createPolicy) return url;
+    if (!asr.policy) {
+      asr.policy = trustedTypes.createPolicy('ssve-asr', {
+        createScriptURL: (u) => { if (u !== url) throw new TypeError('not the speech worker'); return u; },
+      });
+    }
+    return asr.policy.createScriptURL(url);
+  }
+
+  function asrKill() {
+    if (asr.worker) asr.worker.terminate();
+    asr.worker = null;
+  }
+
+  // asrCall sends a worker one request and waits for its one answer.
+  function asrCall(w, msg, signal, transfer) {
+    return new Promise((resolve, reject) => {
+      const end = (fn, v) => { w.onmessage = w.onerror = null; signal.removeEventListener('abort', stop); fn(v); };
+      const stop = () => { w.terminate(); end(reject, cancelled()); };
+      if (signal.aborted) { stop(); return; }
+      signal.addEventListener('abort', stop);
+      w.onmessage = (ev) => {
+        const m = ev.data || {};
+        if (m.type === 'error') end(reject, new Error(String(m.message || 'the speech recognizer failed')));
+        else end(resolve, m);
+      };
+      w.onerror = (ev) => end(reject, new Error((ev && ev.message) || 'the speech recognizer could not start'));
+      w.postMessage(msg, transfer || []);
+    });
+  }
+
+  // asrSpawn starts a worker and the recognizer in it.
+  async function asrSpawn(signal) {
+    asrKill();
+    const w = new Worker(asrWorkerURL());
+    asr.worker = w;
+    const ready = await asrCall(w, { type: 'init', wasm: TAG.asrWasm }, signal);
+    const man = await asrManifest();
+    if (ready.type !== 'ready' || ready.version !== man.version) throw new Error('the speech recognizer is not the version of the models');
+    return w;
+  }
+
+  // asrFetch downloads a file of the list: from the first of its addresses
+  // that answers, in one piece or the parts it is in, with no cookies and no
+  // referrer. It answers what it got, all of it, as a Blob.
+  async function asrFetch(file, signal, onBytes) {
+    let failure = null;
+    for (const src of file.urls) {
+      const chunks = [];
+      let got = 0;
+      try {
+        for (const name of src.parts || [src.file]) {
+          const res = await fetch(src.base + name, { credentials: 'omit', referrerPolicy: 'no-referrer', signal });
+          if (!res.ok || !res.body) throw new Error(res.status + ' ' + res.statusText);
+          const reader = res.body.getReader();
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            chunks.push(value);
+            got += value.length;
+            onBytes(got);
+          }
+        }
+        if (got !== file.bytes) throw new Error(t('The download does not match the published file, so it was not kept.'));
+        return new Blob(chunks, { type: 'application/octet-stream' });
+      } catch (e) {
+        if (signal.aborted) throw e;
+        failure = e;
+      }
+    }
+    throw failure || new Error('no address');
+  }
+
+  async function asrSum(blob) {
+    const sum = new Uint8Array(await crypto.subtle.digest('SHA-256', await blob.arrayBuffer()));
+    return Array.from(sum, (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+
+  // asrSources decodes the sound of the film at the rate of the recognizer,
+  // in mono. A file without sound is not an error: its source is null.
+  async function asrSources(plan, signal) {
+    let bytes = 0;
+    for (const id of new Set(plan.audio.map((c) => c.assetId))) {
+      const m = media.get(bound.get(id));
+      if (m) bytes += m.file.size + m.seconds * ASR_RATE * 8;
+    }
+    if (bytes > SOUND_BUDGET) throw new Error(t('its sound is too long to mix in memory'));
+    const decoder = new OfflineAudioContext(1, 1, ASR_RATE);
+    const sources = new Map();
+    for (const clip of plan.audio) {
+      if (signal.aborted) throw cancelled();
+      if (sources.has(clip.assetId)) continue;
+      const m = media.get(bound.get(clip.assetId));
+      let mono = null;
+      try {
+        if (m) {
+          const buffer = await decoder.decodeAudioData(await m.file.arrayBuffer());
+          const n = buffer.numberOfChannels;
+          mono = buffer.getChannelData(0);
+          if (n > 1) {
+            mono = new Float32Array(buffer.length);
+            for (let c = 0; c < n; c++) {
+              const d = buffer.getChannelData(c);
+              for (let i = 0; i < d.length; i++) mono[i] += d[i] / n;
+            }
+          }
+        }
+      } catch (e) { /* no sound in it */ }
+      sources.set(clip.assetId, mono);
+    }
+    return sources;
+  }
+
+  // asrMix mixes n samples of the film's sound from sample `from`, in mono,
+  // as mixSlice mixes the export's: each clip at its place, speed, gain and fades.
+  function asrMix(plan, sources, from, n) {
+    const out = new Float32Array(n);
+    for (const clip of plan.audio) {
+      const src = sources.get(clip.assetId);
+      if (!src) continue;
+      const spd = clip.speed > 0 ? clip.speed : 1;
+      const cStart = Math.round((clip.start * ASR_RATE) / US);
+      const cEnd = Math.round(((clip.start + clip.duration) * ASR_RATE) / US);
+      const i0 = Math.max(from, cStart), i1 = Math.min(from + n, cEnd);
+      const inPos = (clip.in * ASR_RATE) / US;
+      const dSec = clip.duration / US, fiSec = clip.fadeIn / US, foSec = clip.fadeOut / US;
+      for (let sample = i0; sample < i1; sample++) {
+        const dt = sample - cStart;
+        const pos = inPos + dt * spd;
+        const idx = Math.floor(pos);
+        if (idx < 0 || idx >= src.length) continue;
+        const next = idx + 1 < src.length ? idx + 1 : idx;
+        const s = src[idx] + (src[next] - src[idx]) * (pos - idx);
+        const u = dt / ASR_RATE;
+        let a = 1;
+        if (fiSec > 0 && u < fiSec) a = u / fiSec;
+        if (foSec > 0 && dSec - u < foSec) a = Math.min(a, (dSec - u) / foSec);
+        out[sample - from] += s * clip.gain * (a < 1 ? ease(a) : 1);
+      }
+    }
+    for (let i = 0; i < n; i++) out[i] = Math.max(-1, Math.min(1, out[i]));
+    return out;
+  }
+
+  // The dialog has two steps, as the export's: the choices, then the work.
+  function asrStep(name) {
+    $('asr-options').hidden = name !== 'options';
+    $('asr-run').hidden = name !== 'run';
+  }
+
+  function asrProgress(text, done) {
+    $('asr-step').textContent = text;
+    $('asr-percent').textContent = done === undefined ? '' : Math.round(100 * done) + '%';
+    const bar = $('asr-progress');
+    if (done === undefined) bar.removeAttribute('value'); else bar.value = done;
+  }
+
+  function asrMessage(text, isError) {
+    const m = $('asr-message');
+    m.textContent = text || '';
+    if (isError) m.dataset.kind = 'error'; else delete m.dataset.kind;
+  }
+
+  // asrRefresh shows what the device holds for the language chosen.
+  async function asrRefresh() {
+    const dialog = $('asr-dialog'), sel = $('asr-lang');
+    const lang = sel.value;
+    const st = await asrStatus(lang);
+    if (!dialog.open || lang !== sel.value) return;
+    asr.status = st;
+    const available = !!(st.pack || st.have);
+    const ready = !!(st.have && st.vad);
+    const badge = $('asr-badge');
+    badge.dataset.state = ready ? 'ready' : available ? 'none' : 'off';
+    badge.textContent = ready ? t('Ready on this device') : available ? t('Not downloaded') : t('Not available yet');
+    $('asr-unavailable').hidden = available || lang !== 'ca';
+    if (!available && lang !== 'ca' && st.failure) asrMessage(t('Download failed: {0}.', st.failure), true);
+    const need = (st.pack && !st.have ? st.pack.bytes : 0) + (!st.vad && st.man ? st.man.vad.bytes : 0);
+    $('asr-size').textContent = ready ? megabytes(st.have.bytes) : available && need ? megabytes(need) : '';
+    $('asr-download').disabled = ready || !st.man || !available;
+    $('asr-start').disabled = !ready;
+    $('asr-delete').disabled = !st.any;
+  }
+
+  // asrTask runs one job of the dialog (a download, a load, the recognition)
+  // in its second step, where Cancel and Escape stop it. The job answers what
+  // to say when it is done, and the dialog goes back to the choices.
+  async function asrTask(text, job, failed) {
+    if (asr.abort) return false;
+    const abort = new AbortController();
+    asr.abort = abort;
+    const dialog = $('asr-dialog');
+    asrStep('run');
+    asrProgress(text);
+    $('asr-run').focus();
+    let done = false;
+    try {
+      const said = await job(abort.signal);
+      asrMessage(said, false);
+      done = true;
+    } catch (e) {
+      asrMessage(abort.signal.aborted ? t('Auto-captioning cancelled.') : e instanceof Refusal ? e.message : failed(reason(e).replace(/[.\s]+$/, '')), true);
+    } finally {
+      asr.abort = null;
+      asrKill();
+      if (dialog.open) { asrStep('options'); asrRefresh(); }
+    }
+    return done;
+  }
+
+  const asrDownloadFailed = (why) => t('Download failed: {0}.', why);
+  const asrRecognitionFailed = (why) => t('Recognition failed: {0}.', why);
+
+  function asrDownload() {
+    const st = asr.status;
+    if (!st || !st.man) return;
+    const need = [];
+    if (st.pack && !st.have) need.push({ id: st.pack.id, file: st.pack, langs: st.pack.langs });
+    if (!st.vad) need.push({ id: ASR_VAD, file: st.man.vad, langs: [] });
+    const total = need.reduce((n, x) => n + x.file.bytes, 0);
+    asrTask(t('Downloading the speech model…'), async (signal) => {
+      let before = 0;
+      for (const item of need) {
+        const blob = await asrFetch(item.file, signal, (got) => asrProgress(t('Downloading the speech model…'), (before + got) / total));
+        asrProgress(t('Checking the download…'));
+        if ((await asrSum(blob)) !== item.file.sha256) throw new Refusal(t('The download does not match the published file, so it was not kept.'));
+        await asrKeep({ id: item.id, langs: item.langs, bytes: item.file.bytes, sha256: item.file.sha256, source: 'download', at: Date.now(), blob });
+        before += item.file.bytes;
+      }
+      return '';
+    }, asrDownloadFailed);
+  }
+
+  // asrLoadFiles takes a speech model the user has as a file (a pack, as
+  // .tzf.gz or .tzf, and the voice detector, silero_vad.onnx.gz), checks that
+  // the recognizer can load it, and keeps it.
+  function asrLoadFiles(files) {
+    const list = Array.from(files);
+    const vadFile = list.find((f) => /silero|\.onnx/i.test(f.name));
+    const packFile = list.find((f) => f !== vadFile);
+    asrTask(t('Loading the speech model…'), async (signal) => {
+      const refused = () => new Refusal(t('This file is not a speech model this version can load.'));
+      if (list.some((f) => f.size > 256 * MIB) || !(packFile || vadFile)) throw refused();
+      if (packFile) {
+        const vad = vadFile || ((await asrRecord(ASR_VAD)) || {}).blob;
+        if (!vad) throw new Refusal(t('The voice detector is missing: choose its file (silero_vad.onnx.gz) together with the model.'));
+        const w = await asrSpawn(signal);
+        const [a, b] = [await packFile.arrayBuffer(), await vad.arrayBuffer()];
+        let loaded;
+        try { loaded = await asrCall(w, { type: 'model', pack: a, vad: b }, signal, [a, b]); } catch (e) { throw signal.aborted ? e : refused(); }
+        await asrKeep({ id: 'file:' + packFile.name.slice(0, 80), langs: loaded.langs || [], bytes: packFile.size, sha256: '', source: 'file', at: Date.now(), blob: packFile });
+      }
+      if (vadFile) await asrKeep({ id: ASR_VAD, langs: [], bytes: vadFile.size, sha256: '', source: 'file', at: Date.now(), blob: vadFile });
+      return t('Speech model loaded from the file.');
+    }, asrRecognitionFailed);
+  }
+
+  // asrRun hears the film: the sound is mixed a slice at a time and handed to
+  // the recognizer, and the words come back for the editor to caption.
+  function asrRun() {
+    const st = asr.status, lang = $('asr-lang').value;
+    if (!st || !st.have || !st.vad) return;
+    asrTask(t('Preparing the sound…'), async (signal) => {
+      const noSound = () => new Refusal(t('There is no sound to caption: the timeline has none, or every track with sound is muted.'));
+      const plan = go('soundPlan');
+      if (!plan.audio.length || plan.durationUs <= 0) throw noSound();
+      if (plan.durationUs > ASR_MINUTES * 60 * US) throw new Refusal(t('Auto-caption takes up to {0} minutes of sound: trim the film and try again.', ASR_MINUTES));
+      const sources = await asrSources(plan, signal);
+      if (!Array.from(sources.values()).some(Boolean)) throw noSound();
+      asrProgress(t('Loading the speech model…'));
+      const w = await asrSpawn(signal);
+      const [pack, vad] = [await st.have.blob.arrayBuffer(), await st.vad.blob.arrayBuffer()];
+      await asrCall(w, { type: 'model', pack, vad }, signal, [pack, vad]);
+      const total = Math.ceil((plan.durationUs * ASR_RATE) / US);
+      let peak = 0, reply = null;
+      for (let from = 0; from < total; from += ASR_SLICE) {
+        if (signal.aborted) throw cancelled();
+        const n = Math.min(ASR_SLICE, total - from), last = from + n >= total;
+        const pcm = asrMix(plan, sources, from, n);
+        for (let i = 0; i < n; i++) peak = Math.max(peak, Math.abs(pcm[i]));
+        if (last && peak < QUIET) throw noSound();
+        reply = await asrCall(w, { type: 'transcribe', lang: st.code, pcm: pcm.buffer, first: from === 0, last }, signal, [pcm.buffer]);
+        asrProgress(t('Recognizing speech…'), (from + n) / total);
+      }
+      try { go('importWords', JSON.stringify(reply.words), lang); } catch (e) { throw new Refusal(reason(e)); }
+      $('asr-dialog').close();
+      return '';
+    }, asrRecognitionFailed);
+  }
+
+  async function asrDelete() {
+    if (asr.abort) return;
+    asrKill();
+    await asrForget();
+    asrMessage(t('Downloaded speech models deleted.'), false);
+    asrRefresh();
+  }
+
+  // SSVE.transcribe is called by the editor when the user asks to auto-caption
+  // the film, with the language the editor speaks. It answers why it cannot be
+  // done now, or nothing, and opens the dialog.
+  SSVE.transcribe = entry((lang) => {
+    const why = exporting ? t('An export is already running.') : asr.abort ? t('Auto-captioning is already running.') : asrUnsupported();
+    if (!why) later(() => openAsr(String(lang)));
+    return why;
+  });
+
+  function openAsr(lang) {
+    const dialog = $('asr-dialog'), sel = $('asr-lang');
+    if (dialog.open || document.querySelector('dialog[open]')) return;
+    let saved = '';
+    try { saved = localStorage.getItem(ASR_LANG) || ''; } catch (e) { /* storage is closed to this page */ }
+    const has = (v) => Array.from(sel.options).some((o) => o.value === v);
+    sel.value = [saved, lang, 'en'].find((v) => v && has(v));
+    asrMessage('');
+    asrStep('options');
+    asr.status = null;
+    dialog.showModal();
+    asrRefresh();
+  }
+
+  function wireAsr() {
+    const dialog = $('asr-dialog'), sel = $('asr-lang'), file = $('asr-file');
+    sel.addEventListener('change', () => {
+      try { localStorage.setItem(ASR_LANG, sel.value); } catch (e) { /* the choice lasts for this page only */ }
+      asrMessage('');
+      asrRefresh();
+    });
+    $('asr-download').addEventListener('click', asrDownload);
+    $('asr-start').addEventListener('click', asrRun);
+    $('asr-delete').addEventListener('click', asrDelete);
+    $('asr-load').addEventListener('click', () => file.click());
+    file.addEventListener('change', () => {
+      const files = Array.from(file.files || []);
+      file.value = '';
+      if (files.length) asrLoadFiles(files);
+    });
+    $('asr-close').addEventListener('click', () => dialog.close());
+    const stop = () => { asrProgress(t('Cancelling…'), undefined); if (asr.abort) asr.abort.abort(); };
+    $('asr-cancel').addEventListener('click', stop);
+    dialog.addEventListener('cancel', (e) => { if (asr.abort) { e.preventDefault(); stop(); } });
+    // The work never runs on without the dialog that can cancel it.
+    dialog.addEventListener('close', () => {
+      if (dialog.open) return;
+      if (asr.abort) asr.abort.abort();
+      asrKill();
+      focusEditor();
+    });
+  }
+
   /* ---------- the page ---------- */
 
   // focusEditor gives the keyboard back to the editor, which listens on a
@@ -2721,6 +3173,7 @@
       }
     });
     $('fatal-reload').addEventListener('click', () => location.reload());
+    wireAsr();
 
     // The export dialog: a choice of format changes the size of the film in
     // the project, and each choice is summed up at once. Escape closes the

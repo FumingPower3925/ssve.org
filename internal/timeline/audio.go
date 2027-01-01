@@ -72,18 +72,18 @@ func (p Project) Audible(t Track) bool {
 }
 
 func (p Project) audible(t Track, soloing bool) bool {
-	return t.Kind != TrackText && !t.Muted && t.Volume > 0 && (!soloing || t.Solo)
+	return !t.Kind.Overlay() && !t.Muted && t.Volume > 0 && (!soloing || t.Solo)
 }
 
 // SetSolo solos or unsolos a track: while any track is soloed, only the
-// soloed tracks are heard (unless they are muted themselves). A text track
-// has no sound to solo.
+// soloed tracks are heard (unless they are muted themselves). A text or
+// caption track has no sound to solo.
 func (p Project) SetSolo(trackID string, solo bool) (Project, error) {
 	ti := p.trackIndex(trackID)
 	if ti < 0 {
 		return p, notFound("track", trackID)
 	}
-	if p.Tracks[ti].Kind == TrackText {
+	if p.Tracks[ti].Kind.Overlay() {
 		return p, fmt.Errorf("%w: a text track has no sound to solo", ErrWrongTrack)
 	}
 	q := p.Clone()

@@ -44,30 +44,37 @@ type TrackKind string
 
 // The track kinds.
 const (
-	TrackVideo TrackKind = "video" // video and image clips; a video's own sound follows the track volume
-	TrackAudio TrackKind = "audio" // sound clips (voice-over, effects), and the sound of a video set apart from its picture
-	TrackMusic TrackKind = "music" // background music: an audio track by another name
-	TrackText  TrackKind = "text"  // text overlays, which may overlap
+	TrackVideo   TrackKind = "video"   // video and image clips; a video's own sound follows the track volume
+	TrackAudio   TrackKind = "audio"   // sound clips (voice-over, effects), and the sound of a video set apart from its picture
+	TrackMusic   TrackKind = "music"   // background music: an audio track by another name
+	TrackText    TrackKind = "text"    // text overlays (titles, lower-thirds, callouts), which may overlap
+	TrackCaption TrackKind = "caption" // timed subtitle/caption cues, drawn over video and text overlays
 )
 
 // TrackKinds lists the kinds in the order a new project lays its tracks
 // out, top to bottom: what is higher draws over what is lower, the titles
-// over the pictures, and the sound lies below.
+// over the pictures, and the sound lies below. A dedicated Captions track is
+// added on demand when captions are authored or imported.
 func TrackKinds() []TrackKind {
 	return []TrackKind{TrackText, TrackVideo, TrackAudio, TrackMusic}
 }
 
 // Valid reports whether k is one of the track kinds.
 func (k TrackKind) Valid() bool {
-	return k == TrackVideo || k == TrackAudio || k == TrackMusic || k == TrackText
+	return k == TrackVideo || k == TrackAudio || k == TrackMusic || k == TrackText || k == TrackCaption
 }
 
 // Sound reports whether a track of kind k holds sound clips: an audio or a
 // music track. A clip moves freely between the two.
 func (k TrackKind) Sound() bool { return k == TrackAudio || k == TrackMusic }
 
+// Overlay reports whether a track of kind k holds text/caption overlays
+// rather than media assets.
+func (k TrackKind) Overlay() bool { return k == TrackText || k == TrackCaption }
+
 // Akin reports whether a clip of a track of kind k may move to a track of
-// kind o: between video tracks, between sound tracks, between text tracks.
+// kind o: between video tracks, between sound tracks, between text tracks,
+// or between caption tracks.
 func (k TrackKind) Akin(o TrackKind) bool { return k == o || k.Sound() && o.Sound() }
 
 // AssetKind is the media type of an asset.
@@ -313,9 +320,14 @@ func kindName(k TrackKind) string {
 		return "Music"
 	case TrackText:
 		return "Text"
+	case TrackCaption:
+		return "Captions"
 	}
 	return string(k)
 }
+
+// DefaultTrackName returns the canonical default name for a track kind.
+func DefaultTrackName(k TrackKind) string { return kindName(k) }
 
 // Clone deep-copies the project. Its slices are never nil.
 func (p Project) Clone() Project {
@@ -596,13 +608,13 @@ func (p Project) hasID(id string) bool {
 func finite(f float64) bool { return !math.IsNaN(f) && !math.IsInf(f, 0) }
 
 // sourceBound reports whether a clip's In and Duration are limited by its
-// asset's length: text and images have no source to run out of.
-func sourceBound(k TrackKind, a Asset) bool { return k != TrackText && a.Kind != AssetImage }
+// asset's length: text, captions and images have no source to run out of.
+func sourceBound(k TrackKind, a Asset) bool { return !k.Overlay() && a.Kind != AssetImage }
 
 // overlaps reports whether [start,end) collides with a clip of the track other than skip.
 func overlaps(t Track, skip string, start, end Us) bool {
-	if t.Kind == TrackText {
-		return false // overlays may stack
+	if t.Kind.Overlay() {
+		return false // overlays and multi-speaker captions may overlap
 	}
 	for _, c := range t.Clips {
 		if c.ID != skip && start < c.End() && c.Start < end {

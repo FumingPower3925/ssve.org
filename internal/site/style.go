@@ -154,7 +154,7 @@ const editorRules = `html,body{height:100%;overflow:hidden}body{display:flex;fle
 .grp{display:flex;flex-wrap:wrap;align-items:center;gap:6px}.grp-end{margin-left:auto}#bar h1{margin:0 4px 0 0;font-size:13px;line-height:1}
 #bar button,#bar select{height:28px;padding:0 10px;font-size:12px;white-space:nowrap}#bar select{padding-right:24px}
 #bar .sep{width:1px;height:18px;margin:0 4px;background:var(--line)}
-@media(max-width:1099px){#bar{padding:7px 10px}.grp{gap:4px}#bar button{padding:0 6px}#bar .sep{margin:0 2px}}
+@media(max-width:1299px){#bar{padding:7px 10px;gap:6px 8px}.grp{gap:4px}#bar button{padding:0 7px}#bar .sep{margin:0 2px}}
 #narrow{display:none;margin:8px 8px 0;font-size:12px;border:1px solid var(--line);border-radius:var(--rp)}@media(max-width:759px){#narrow{display:block}}
 #recovery{position:fixed;top:58px;left:50%;transform:translateX(-50%);z-index:10;display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;max-width:calc(100vw - 2rem);padding:8px 14px;background:var(--card);border:1px solid var(--acc);border-radius:var(--rp);box-shadow:0 12px 32px -8px rgba(0,0,0,.45);font-size:12px}
 #recovery-text{min-width:0}
@@ -192,6 +192,11 @@ dialog h2{margin:0 0 14px;font-size:15px}dialog button{height:30px;padding:0 14p
 .sub-actions{display:flex;gap:8px}.sub-actions button{flex:1;height:28px;font-size:12px}
 .ar{display:grid;grid-row:span 2;place-items:center;width:26px;height:22px}.ar::before{content:"";border:1.5px solid var(--mut);border-radius:1px}
 .r169::before{width:24px;height:14px}.r916::before{width:11px;height:20px}.r11::before{width:17px;height:17px}.r45::before{width:15px;height:19px}
+#asr-run:focus{outline:0}
+#asr-dialog{width:min(30rem,calc(100vw - 2rem))}#asr-dialog .field{display:flex;align-items:center;gap:10px;margin:14px 0 10px}#asr-dialog .field label{flex:none;font-size:12px}#asr-dialog .field select{flex:1;min-width:0;height:28px;padding-top:0;padding-bottom:0;font-size:12px}
+#asr-dialog .line{align-items:center;margin:0 0 8px}.badge{display:inline-block;padding:2px 8px;font:500 11px/1.5 MONO;color:var(--mut);border:1px solid var(--line);border-radius:var(--r)}.badge[data-state=ready]{color:var(--ok);border-color:var(--ok)}.badge[data-state=off]{color:var(--mut);border-style:dashed}
+#asr-message{min-height:1.4em;margin:0 0 10px}#asr-message[data-kind=error]{color:var(--fg);border-left:2px solid var(--acc);padding-left:8px}
+#asr-unavailable{margin:0 0 10px}#asr-dialog .sub-actions{flex-wrap:wrap}#asr-dialog .sub-actions button{flex:1 1 auto;white-space:normal;height:auto;min-height:28px;padding:4px 10px}
 #export-run:focus{outline:0}.line{display:flex;gap:12px;justify-content:space-between;margin:0}.num,.facts dd{font:12px/1.5 MONO}
 progress{display:block;width:100%;height:6px;margin:10px 0 12px;overflow:hidden;appearance:none;-webkit-appearance:none;background:var(--press);border:0;border-radius:1px}
 progress::-webkit-progress-bar{background:var(--press)}progress::-webkit-progress-value{background:var(--acc)}progress::-moz-progress-bar{background:var(--acc)}

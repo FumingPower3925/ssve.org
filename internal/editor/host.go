@@ -29,6 +29,12 @@ type Host interface {
 	// PickSubtitles asks the user for a subtitle file (.srt or .vtt), which
 	// comes back through Controller.ImportSubtitles.
 	PickSubtitles() error
+	// Transcribe asks the host to recognize the speech in the sound of the
+	// film, on the device, and to say in which language: lang is the
+	// language of the editor, which the host may offer as the default. The
+	// host answers later, through Controller.ImportWords. A host that cannot
+	// answers at once with why.
+	Transcribe(lang string) error
 	// PickProject asks the user for a project file, which comes back through
 	// Controller.LoadProject.
 	PickProject() error

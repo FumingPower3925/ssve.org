@@ -43,11 +43,13 @@ const (
 	ChangedLanguage                     // the language everything is said in
 )
 
-// Defaults of a text overlay added from the toolbar.
+// Defaults of a text overlay or caption added from the toolbar.
 const (
-	DefaultText     = "Your title"
-	DefaultFade     = 500 * timeline.Millisecond
-	DefaultTextSpan = 3 * timeline.Second
+	DefaultText        = "Your title"
+	DefaultFade        = 500 * timeline.Millisecond
+	DefaultTextSpan    = 3 * timeline.Second
+	DefaultCaption     = "New caption"
+	DefaultCaptionSpan = 2 * timeline.Second
 )
 
 // Tool is what a press on a clip of the timeline does.
@@ -515,6 +517,7 @@ const (
 	CmdUndo            = "undo"             //
 	CmdRedo            = "redo"             //
 	CmdAddText         = "text"             // add a text overlay at the playhead
+	CmdAddCaption      = "caption"          // add a caption at the playhead on the Captions track
 	CmdOpen            = "open"             // add media files
 	CmdSave            = "save"             // save the project file
 	CmdLoad            = "load"             // open a project file
@@ -532,6 +535,7 @@ const (
 	CmdBlade           = "blade"            // take the blade
 	CmdSnap            = "snap"             // turn snapping on or off
 	CmdImportSubtitles = "import-subtitles" // import an .srt or .vtt file
+	CmdAutoCaption     = "auto-caption"     // caption the speech of the film, on this device
 	CmdExportSRT       = "export-srt"       // export captions as .srt
 	CmdExportVTT       = "export-vtt"       // export captions as .vtt
 )
@@ -554,6 +558,8 @@ func (c *Controller) Command(name string) error {
 		c.Redo()
 	case CmdAddText:
 		c.AddText(c.T(DefaultText), DefaultFade, DefaultFade)
+	case CmdAddCaption:
+		c.AddCaption()
 	case CmdOpen:
 		c.OpenMedia()
 	case CmdSave:
@@ -588,6 +594,8 @@ func (c *Controller) Command(name string) error {
 		c.ToggleSnap()
 	case CmdImportSubtitles:
 		c.OpenSubtitles()
+	case CmdAutoCaption:
+		c.AutoCaption()
 	case CmdExportSRT:
 		c.ExportSubtitles(subtitles.SRT)
 	case CmdExportVTT:
@@ -709,7 +717,7 @@ func (c *Controller) splitTarget() (timeline.Clip, bool) {
 	}
 	for _, tr := range p.Tracks {
 		for _, cl := range tr.Clips {
-			if tr.Kind != timeline.TrackText && inside(cl) {
+			if !tr.Kind.Overlay() && inside(cl) {
 				return cl, true
 			}
 		}
@@ -1060,6 +1068,6 @@ func (c *Controller) SetFormat(width, height int) {
 func (c *Controller) Help() {
 	defer c.flush()
 	if !c.host.Help() {
-		c.say("Space plays. V selects, C cuts, N snaps. S splits, Delete removes. Ctrl+Z undoes, Ctrl+Shift+Z redoes. Left and Right step a frame, with Shift a second. Home and End go to the ends. + and - zoom, F fits. Escape deselects.")
+		c.say("Space plays. V selects, C cuts, N snaps. S splits, Delete removes. Shift+C adds a caption. Ctrl+Z undoes, Ctrl+Shift+Z redoes. Left and Right step a frame, with Shift a second. Home and End go to the ends. + and - zoom, F fits. Escape deselects.")
 	}
 }

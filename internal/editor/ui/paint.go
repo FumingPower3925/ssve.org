@@ -210,21 +210,35 @@ func (v *view) paintTimeline(p *gui.Painter, r gui.Rect) {
 }
 
 // paintHeader draws the header of a lane at (x, y): a bar of the colour of
-// its clips, the name of its track and, for a track that sounds, the marks
-// that solo and mute it, lit while they do.
+// its clips, the name of its track and, for an overlay track, an eye toggle
+// that shows or hides it, or for a track that sounds, the marks that solo
+// and mute it, lit while they do.
 func (v *view) paintHeader(p *gui.Painter, x, y float32, proj timeline.Project, tr timeline.Track) {
-	p.Fill(gui.Rect{X: x + 8, Y: y + 9, W: 3, H: editor.LaneH - 18}, trackColor(tr.Kind), 1.5)
+	barCol := trackColor(tr.Kind)
+	if tr.Kind.Overlay() && tr.Muted {
+		barCol = barCol.Alpha(0.45)
+	}
+	p.Fill(gui.Rect{X: x + 8, Y: y + 9, W: 3, H: editor.LaneH - 18}, barCol, 1.5)
 	col := s.Palette.Text
 	if tr.Muted {
 		col = s.Palette.TextMuted
 	}
-	room := float32(editor.HeaderW - 20 - 6)
-	if tr.Kind != timeline.TrackText {
-		room -= editor.MuteW + editor.SoloW
+	room := float32(editor.HeaderW - 20 - 6 - editor.MuteW)
+	if !tr.Kind.Overlay() {
+		room -= editor.SoloW
 	}
 	title := v.shaped(v.c.TrackLabel(proj, tr.ID), trackNameSize, s.Semibold, float32(int(room)), false)
 	p.Text(title, x+19, y+(editor.LaneH-title.Height)/2, col)
-	if tr.Kind == timeline.TrackText {
+	box := gui.Rect{X: x + editor.HeaderW - editor.MuteW + (editor.MuteW-muteBox)/2 - 2, Y: y + (editor.LaneH-muteBox)/2, W: muteBox, H: muteBox}
+	mark := gui.Rect{X: box.X + 3, Y: box.Y + 3, W: muteBox - 6, H: muteBox - 6}
+	if tr.Kind.Overlay() {
+		if tr.Muted {
+			p.Fill(box, s.Palette.Accent, 3)
+			p.Icon(iconEyeOff, mark, s.Palette.AccentText)
+			return
+		}
+		p.Border(box, s.Palette.Border, 1, 3)
+		p.Icon(iconEye, mark, s.Palette.TextMuted)
 		return
 	}
 	// The mark that solos the track stands before the one that mutes it.
@@ -238,8 +252,6 @@ func (v *view) paintHeader(p *gui.Painter, x, y float32, proj timeline.Project, 
 		p.Border(sbox, s.Palette.Border, 1, 3)
 		p.Text(letter, lx, ly, s.Palette.TextMuted)
 	}
-	box := gui.Rect{X: x + editor.HeaderW - editor.MuteW + (editor.MuteW-muteBox)/2 - 2, Y: y + (editor.LaneH-muteBox)/2, W: muteBox, H: muteBox}
-	mark := gui.Rect{X: box.X + 3, Y: box.Y + 3, W: muteBox - 6, H: muteBox - 6}
 	if tr.Muted {
 		p.Fill(box, s.Palette.Accent, 3)
 		p.Icon(iconQuiet, mark, s.Palette.AccentText)
@@ -268,13 +280,17 @@ type clipLook struct {
 // only beside a whole name, or a long piece of one.
 func (v *view) paintClip(p *gui.Painter, cr, lanes gui.Rect, g editor.Geometry, proj timeline.Project, tr timeline.Track, cl timeline.Clip, look clipLook) {
 	col := trackColor(tr.Kind)
+	fillCol := col
+	if tr.Kind.Overlay() && tr.Muted {
+		fillCol = col.Alpha(0.45)
+	}
 	round := min(clipRound, cr.W/2)
-	p.Fill(cr, col, round)
+	p.Fill(cr, fillCol, round)
 	a, _ := proj.Asset(cl.AssetID)
 	// A clip that plays a file shows the sound of the stretch it plays: a
 	// video along its bottom, under its name, a sound in all of it.
 	sounds := cl.Overlay == nil && a.Kind != timeline.AssetImage && !cl.Freeze
-	silent := cl.Muted || tr.Muted || (tr.Kind != timeline.TrackText && proj.Soloing() && !tr.Solo)
+	silent := cl.Muted || tr.Muted || (!tr.Kind.Overlay() && proj.Soloing() && !tr.Solo)
 	p.Clip(cr, round, func() {
 		if x, ok := v.c.Extra(a.ID); ok && sounds && len(x.Peaks) > 0 {
 			ink := colOnClip.Alpha(0.5)
