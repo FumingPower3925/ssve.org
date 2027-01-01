@@ -651,6 +651,21 @@
     redraw();
   });
 
+  // placeMatrix computes the 2D affine matrix [a, b, c, d, e, f] matching
+  // internal/timeline: Place when a layer has no precomputed matrix for the
+  // decoded element's dimensions (for example, an asset saved without size).
+  function placeMatrix(sw, sh, W, H, tr) {
+    const rot = (tr && tr.rotation) || 0;
+    const swapped = rot === 90 || rot === 270;
+    const ew = swapped ? sh : sw, eh = swapped ? sw : sh;
+    const k = tr && tr.scale === 'fill' ? Math.max(W / ew, H / eh) : Math.min(W / ew, H / eh);
+    const cos = rot === 0 ? 1 : rot === 180 ? -1 : 0;
+    const sin = rot === 90 ? 1 : rot === 270 ? -1 : 0;
+    const sx = tr && tr.flipH ? -1 : 1, sy = tr && tr.flipV ? -1 : 1;
+    const a = sx * k * cos, c = -sx * k * sin, b = sy * k * sin, d = sy * k * cos;
+    return [a, b, c, d, W / 2 - (a * sw + c * sh) / 2, H / 2 - (b * sw + d * sh) / 2];
+  }
+
   // drawFrame draws what the editor composed for one moment of a film of
   // W by H: black, the pictures from the bottom track up, each as much as
   // its fade lets through (a clip alone fades from and to black, one over
@@ -669,8 +684,11 @@
       const sw = s ? s.videoWidth || s.naturalWidth || 0 : 0, sh = s ? s.videoHeight || s.naturalHeight || 0 : 0;
       ctx.globalAlpha = Math.min(1, v.alpha);
       if (sw && sh) {
-        const k = Math.min(W / sw, H / sh);
-        ctx.drawImage(s, (W - sw * k) / 2, (H - sh * k) / 2, sw * k, sh * k);
+        const m = v.matrix && v.srcWidth === sw && v.srcHeight === sh ? v.matrix : placeMatrix(sw, sh, W, H, v.transform);
+        ctx.save();
+        ctx.transform(m[0], m[1], m[2], m[3], m[4], m[5]);
+        ctx.drawImage(s, 0, 0, sw, sh);
+        ctx.restore();
       } else if (hint && !s) {
         ctx.fillStyle = MISSING;
         ctx.fillRect(0, 0, W, H);

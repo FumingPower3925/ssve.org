@@ -32,6 +32,7 @@ const (
 	opDetachAudio
 	opAddTrack
 	opRemoveTrack
+	opSetTransform
 	opCount
 )
 
@@ -126,6 +127,10 @@ func run(p timeline.Project, op, a, b, c byte) (timeline.Project, error) {
 		return q, err
 	case opRemoveTrack:
 		return p.RemoveTrack(pick(tracks, a))
+	case opSetTransform:
+		scale := []timeline.ScaleMode{timeline.ScaleFit, timeline.ScaleFill, "fit", "bogus"}[b&3]
+		rot := []int{0, 90, 180, 270, 45}[int(b>>2)%5]
+		return p.SetTransform(pick(clips, a), timeline.Transform{Scale: scale, Rotation: rot, FlipH: c&1 != 0, FlipV: c&2 != 0})
 	}
 	return p, nil
 }

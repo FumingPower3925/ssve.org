@@ -45,7 +45,10 @@
 //      and by the editor, with the project untouched; it is the language of
 //      the landing page too, and with no choice made the pages speak the
 //      language of the browser, Catalan, Chinese (Simplified and
-//      Traditional), Japanese and Korean among them.
+//      Traditional), Japanese and Korean among them;
+//  11. canvas aspect ratio presets (4:5 portrait, 9:16 vertical) and clip
+//      transform controls (Fit/Fill, Rotate 90°, Flip H, Flip V, Reset)
+//      render identically in live preview and WebCodecs MP4 export.
 //
 // Any error on a page fails the check: an exception, console.error, a failed
 // or refused request, a crash of the Go program.
@@ -1506,6 +1509,68 @@ async function run() {
     }
     await ev(`localStorage.removeItem('ssve-lang')`);
     await editor(base);
+  }
+
+  /* 11. Aspect ratio presets (4:5, 9:16) and clip transforms (Fit/Fill, Rotate 90°, Flip H/V, Reset). */
+  {
+    const what = 'transform';
+    const RED = [224, 0, 0], GREEN = [0, 192, 0], BLUE = [0, 0, 224], YELLOW = [224, 224, 0];
+    const quads = [[0.2, 0.2], [0.8, 0.2], [0.2, 0.8], [0.8, 0.8]];
+    // Four-quadrant 640x360 (16:9) picture: TL red, TR green, BL blue, BR yellow.
+    await ev(`(async () => {
+      const c = document.createElement('canvas'); c.width = 640; c.height = 360;
+      const x = c.getContext('2d');
+      x.fillStyle = '#e00000'; x.fillRect(0, 0, 320, 180);
+      x.fillStyle = '#00c000'; x.fillRect(320, 0, 320, 180);
+      x.fillStyle = '#0000e0'; x.fillRect(0, 180, 320, 180);
+      x.fillStyle = '#e0e000'; x.fillRect(320, 180, 320, 180);
+      const file = new File([await new Promise((r) => c.toBlob(r, 'image/png'))], 'quads.png', { type: 'image/png' });
+      ${inPage.choose}('file-input', [file]);
+    })()`);
+    await did('s.clips === 1', what + ': quads picture to be added', 30000);
+    const clipId = clipsOn(await state(), 'video-1')[0].id;
+    // Deselect to show film aspect ratio presets in the Inspector.
+    await toEditor();
+    await key('Escape', 0, `s.selected === ''`, what + ': Escape to inspect the film');
+    await clickAt(await named('format-4:5'));
+    await did('s.width === 1080 && s.height === 1350', what + ': 4:5 preset in Inspector');
+    await until(`(() => { const p = ${inPage.seen}([[0.5, 0.5]], [0, 0, 0]); return !!p && Math.abs(p.shape - 4 / 5) < 0.02; })()`, 20000, what + ': preview to frame 4:5 portrait');
+    await clickAt(await named('format-9:16'));
+    await did('s.width === 1080 && s.height === 1920', what + ': 9:16 preset in Inspector');
+    const seenQuads = `${inPage.seen}(${JSON.stringify([...quads, [0.5, 0.08]])}, [0, 0, 0])`;
+    await until(`(() => { const p = ${seenQuads}; return !!p && Math.abs(p.shape - 9 / 16) < 0.02 && p.spots[4][0] + p.spots[4][1] + p.spots[4][2] < 40; })()`, 20000, what + ': preview to letterbox 16:9 clip inside 9:16 Fit');
+
+    // Select the clip to open Transform controls in the Inspector.
+    await clickAt(await spot('video-1', 2 * SECOND));
+    await did(`s.selected === ${JSON.stringify(clipId)}`, what + ': click clip to open Inspector');
+    // Toggle Fill: letterbox bar at top disappears, top-left is red and top-right is green.
+    await clickAt(await named('transform-fill'));
+    await did(`s.tracks.find((t) => t.id === 'video-1').clips[0].transform?.scale === 'fill'`, what + ': Fill button');
+    await until(`(() => { const p = ${seenQuads}; return !!p && p.spots[0][0] > 150 && p.spots[1][1] > 140 && p.spots[2][2] > 150 && p.spots[3][0] > 150 && p.spots[3][1] > 150; })()`, 20000, what + ': Fill to cover 9:16 frame without black bars');
+    // Rotate 90° CW + Flip H + Flip V -> TL green, TR yellow, BL red, BR blue.
+    await clickAt(await named('transform-rot-cw'));
+    await did(`s.tracks.find((t) => t.id === 'video-1').clips[0].transform?.rotation === 90`, what + ': Rotate CW');
+    await clickAt(await named('transform-flip-h'));
+    await did(`s.tracks.find((t) => t.id === 'video-1').clips[0].transform?.flipH === true`, what + ': Flip H');
+    await clickAt(await named('transform-flip-v'));
+    await did(`s.tracks.find((t) => t.id === 'video-1').clips[0].transform?.flipV === true`, what + ': Flip V');
+    await until(`(() => { const p = ${seenQuads}; return !!p && p.spots[0][1] > 140 && p.spots[1][0] > 150 && p.spots[1][1] > 150 && p.spots[2][0] > 150 && p.spots[3][2] > 150; })()`, 20000, what + ': preview to show rotated and flipped quadrants');
+    const previewTr = await ev(seenQuads);
+
+    // Export MP4 and verify exported pixels match live preview exactly.
+    const trFile = await exportFilm(seen, 'transformed 9:16');
+    await setFiles('#smoke-film', [trFile]);
+    const w = await ev(`${inPage.watch}([1.0], ${JSON.stringify(quads)})`);
+    results.transform = { preview: previewTr.spots.slice(0, 4), exported: { width: w.width, height: w.height, spots: w.spots[0] } };
+    check(w.width === 1080 && w.height === 1920, what + ': exported size ' + w.width + 'x' + w.height);
+    check(near(w.spots[0][0], GREEN) && near(w.spots[0][1], YELLOW) && near(w.spots[0][2], RED) && near(w.spots[0][3], BLUE),
+      what + ': exported quadrants ' + JSON.stringify(w.spots[0]) + ' do not match preview ' + JSON.stringify(previewTr.spots.slice(0, 4)));
+
+    // Reset clears the transform, and Ctrl+Z brings it back.
+    await clickAt(await named('transform-reset'));
+    await did(`!s.tracks.find((t) => t.id === 'video-1').clips[0].transform`, what + ': Reset transform');
+    await toEditor();
+    await key('z', CTRL, `s.tracks.find((t) => t.id === 'video-1').clips[0].transform?.rotation === 90`, what + ': Ctrl+Z to restore transform');
   }
 
   check(await ev(`document.getElementById('fatal').hidden`), 'the editor says it stopped');

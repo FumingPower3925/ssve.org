@@ -13,8 +13,14 @@ type VideoLayer struct {
 	AssetID string `json:"assetId"`
 	Image   bool   `json:"image"`
 	// SourceTime is the position in the source asset (0 for images).
-	SourceTime Us      `json:"sourceTime"`
-	Alpha      float64 `json:"alpha"`
+	SourceTime Us        `json:"sourceTime"`
+	Alpha      float64   `json:"alpha"`
+	Transform  Transform `json:"transform,omitzero"`
+	// SrcWidth, SrcHeight and Matrix hold the affine placement computed by
+	// Place when the source asset's dimensions are known.
+	SrcWidth  int         `json:"srcWidth,omitzero"`
+	SrcHeight int         `json:"srcHeight,omitzero"`
+	Matrix    *[6]float64 `json:"matrix,omitempty"`
 }
 
 // AudioLayer says which source position plays and how loud: the volume of
@@ -50,14 +56,22 @@ type Frame struct {
 // reuse it for every frame: a preview while the project is unchanged, an
 // export from start to end.
 type Composer struct {
-	p      Project
-	assets map[string]Asset
+	p          Project
+	assets     map[string]Asset
+	dstW, dstH int
 }
 
 // NewComposer indexes p. The project value must not be modified afterwards,
 // which commands never do.
 func NewComposer(p Project) *Composer {
-	return &Composer{p: p, assets: p.assetIndex()}
+	return NewComposerForSize(p, p.Width, p.Height)
+}
+
+// NewComposerForSize indexes p and computes layer placement matrices for a
+// destination frame of width by height pixels (for example, an export whose
+// frame size was rounded to even pixels).
+func NewComposerForSize(p Project, width, height int) *Composer {
+	return &Composer{p: p, assets: p.assetIndex(), dstW: width, dstH: height}
 }
 
 // Project returns the project the composer was made for.
@@ -89,12 +103,21 @@ func (c *Composer) Frame(t Us) Frame {
 			continue
 		}
 		src, level := cl.In+(t-cl.Start), cl.Level(t)
-		image := c.assets[cl.AssetID].Kind == AssetImage
+		asset := c.assets[cl.AssetID]
+		image := asset.Kind == AssetImage
 		if tr.Kind == TrackVideo {
 			if image {
 				src = 0
 			}
-			f.Videos = append(f.Videos, VideoLayer{TrackID: tr.ID, ClipID: cl.ID, AssetID: cl.AssetID, Image: image, SourceTime: src, Alpha: level})
+			vl := VideoLayer{
+				TrackID: tr.ID, ClipID: cl.ID, AssetID: cl.AssetID, Image: image,
+				SourceTime: src, Alpha: level, Transform: cl.Transform,
+			}
+			if asset.Width > 0 && asset.Height > 0 && c.dstW > 0 && c.dstH > 0 {
+				m := Place(float64(asset.Width), float64(asset.Height), float64(c.dstW), float64(c.dstH), cl.Transform).Matrix
+				vl.SrcWidth, vl.SrcHeight, vl.Matrix = asset.Width, asset.Height, &m
+			}
+			f.Videos = append(f.Videos, vl)
 		}
 		if audible && !image && !cl.Muted {
 			f.Audio = append(f.Audio, AudioLayer{TrackID: tr.ID, ClipID: cl.ID, AssetID: cl.AssetID, SourceTime: src, Gain: tr.Volume * level})

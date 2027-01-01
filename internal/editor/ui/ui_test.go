@@ -1213,9 +1213,19 @@ func TestInspectorFollowsTheSelection(t *testing.T) {
 	if r := h.rect; math.Abs(float64(r[2]/r[3])-9.0/16) > 0.01 {
 		t.Fatalf("the preview is at %v: not 9:16", r)
 	}
+	if err := tt.Click("4:5"); err != nil {
+		t.Fatal(err)
+	}
+	if p := c.Project(); p.Width != 1080 || p.Height != 1350 || !tt.HasExactText("Portrait 4:5 · 1080×1350 · 30 fps") {
+		t.Fatalf("after 4:5: %d by %d, %v", p.Width, p.Height, tt.Texts())
+	}
+	if r := h.rect; math.Abs(float64(r[2]/r[3])-4.0/5) > 0.01 {
+		t.Fatalf("the preview is at %v: not 4:5", r)
+	}
+	c.Undo()
 	c.Undo()
 	tt.Frame()
-	if !tt.Checked("720p") || tt.Checked("9:16") || !tt.HasExactText("720p 16:9 · 1280×720 · 30 fps") {
+	if !tt.Checked("720p") || tt.Checked("9:16") || tt.Checked("4:5") || !tt.HasExactText("720p 16:9 · 1280×720 · 30 fps") {
 		t.Fatalf("after undo: %v", tt.Texts())
 	}
 	// a size that is none of those on offer shows as none of them
@@ -1239,11 +1249,57 @@ func TestInspectorFollowsTheSelection(t *testing.T) {
 	id := clips(c, "video-1")[0].ID
 	c.Select(id)
 	tt.Frame()
-	for _, want := range []string{"CLIP", "holiday.mp4", "Track", "V1", "Start", "0:00.0 · 6.0s long", "Mute", "Off", "FADES", "In", "Out", "0.0s"} {
+	for _, want := range []string{"CLIP", "holiday.mp4", "Track", "V1", "Start", "0:00.0 · 6.0s long", "Mute", "Off", "TRANSFORM", "Reset", "Scale", "Rotate", "0°", "Flip", "FADES", "In", "Out", "0.0s"} {
 		if !tt.HasExactText(want) {
 			t.Fatalf("missing %q in the clip's inspector: %v", want, tt.Texts())
 		}
 	}
+	radioChecked := func(name string) bool {
+		for _, a := range tt.AccessAll() {
+			if a.Role == gui.RoleRadio && a.Name == name {
+				return a.Checked
+			}
+		}
+		return false
+	}
+	if !named(t, tt, "Reset transform").Disabled || !radioChecked("Fit") || radioChecked("Fill") {
+		t.Fatalf("initial transform state: reset disabled=%v, fit=%v, fill=%v", named(t, tt, "Reset transform").Disabled, radioChecked("Fit"), radioChecked("Fill"))
+	}
+	if err := tt.Click("Fill"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("Rotate right"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("Flip horizontal"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("Flip vertical"); err != nil {
+		t.Fatal(err)
+	}
+	if _, cl, _ := c.Project().FindClip(id); cl.Transform != (timeline.Transform{Scale: timeline.ScaleFill, Rotation: 90, FlipH: true, FlipV: true}) {
+		t.Fatalf("after transform clicks: %+v", cl.Transform)
+	}
+	if named(t, tt, "Reset transform").Disabled || !tt.HasExactText("90°") || !tt.Checked("Fill") || !tt.Checked("Flip horizontal") || !tt.Checked("Flip vertical") {
+		t.Fatalf("transform controls did not update: %v", tt.Texts())
+	}
+	if err := tt.Click("Reset transform"); err != nil {
+		t.Fatal(err)
+	}
+	if _, cl, _ := c.Project().FindClip(id); !cl.Transform.IsZero() || !named(t, tt, "Reset transform").Disabled || !tt.HasExactText("0°") {
+		t.Fatalf("after reset: %+v", cl.Transform)
+	}
+	// Audio clips do not show video transform controls.
+	c.ImportAssets([]editor.Media{voice})
+	audID := clips(c, "audio-1")[0].ID
+	c.Select(audID)
+	tt.Frame()
+	if tt.HasExactText("TRANSFORM") {
+		t.Fatalf("audio clip inspector shows TRANSFORM: %v", tt.Texts())
+	}
+	c.Undo() // remove voice import so the rest of the test sees the original project
+	c.Select(id)
+	tt.Frame()
 	if tt.HasExactText("INSPECTOR") || tt.HasExactText("Split") || buttons(tt, "Delete") != 1 {
 		t.Fatalf("the inspector of a clip offers to split or to delete it: %v", tt.Texts())
 	}
@@ -2188,10 +2244,16 @@ func TestNamesHaveTheirRoom(t *testing.T) {
 			if _, all := v.needs(11, kinds); all > sh.media-panelEdge {
 				t.Errorf("%s: the kinds of media need %v of the %v a panel %v wide has", l, all, sh.media-panelEdge, sh.media)
 			}
-			for _, labels := range [][]string{places, editor.TextSizes(), {"1080p", "720p", "9:16", "1:1"}} {
+			for _, labels := range [][]string{places, editor.TextSizes(), {"1080p", "720p", "9:16", "1:1", "4:5"}, {say("Fit"), say("Fill")}} {
 				if _, all := v.needs(12, labels); all > sh.side-panelEdge {
 					t.Errorf("%s: %q need %v of the %v a panel %v wide has", l, labels, all, sh.side-panelEdge, sh.side)
 				}
+			}
+			// Transform legend and Reset button fit on one row in every language.
+			legendW := v.wide(caps(say("Transform")), 9.5, s.Semibold) + 1.1*float32(len([]rune(caps(say("Transform")))))
+			resetW := v.wide(say("Reset"), 11, s.Regular) + 2*(1+6) + 2
+			if legendW+resetW+16 > sh.side-panelEdge {
+				t.Errorf("%s: Transform (%v) + Reset (%v) exceed %v", l, legendW, resetW, sh.side-panelEdge)
 			}
 		}
 	}

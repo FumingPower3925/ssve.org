@@ -1866,7 +1866,7 @@ func TestFormat(t *testing.T) {
 			t.Fatalf("SetFormat(%+v): %d by %d, format %d, shown as %d by %d", f, p.Width, p.Height, c.Format(), h.last().Width, h.last().Height)
 		}
 	}
-	for _, name := range []string{"1080p 16:9", "720p 16:9", "Vertical 9:16", "Square 1:1"} {
+	for _, name := range []string{"1080p 16:9", "720p 16:9", "Vertical 9:16", "Square 1:1", "Portrait 4:5"} {
 		if !seen[name] {
 			t.Errorf("no format named %q", name)
 		}
@@ -1883,13 +1883,13 @@ func TestFormat(t *testing.T) {
 	c.Say("")
 	c.SetFormat(1080, 1920)
 	c.Undo()
-	if p := c.Project(); p.Width != 1080 || p.Height != 1080 || c.Status() != "" {
+	if p := c.Project(); p.Width != 1080 || p.Height != 1350 || c.Status() != "" {
 		t.Fatalf("one undo: %d by %d, %q", p.Width, p.Height, c.Status())
 	}
 	// Only the sizes on offer are taken.
 	for _, size := range [][2]int{{0, 0}, {1000, 1000}, {1920, 1920}, {1080, 1921}, {-1280, 720}, {1 << 20, 1 << 20}} {
 		c.SetFormat(size[0], size[1])
-		if p := c.Project(); p.Width != 1080 || p.Height != 1080 || !strings.HasSuffix(c.Status(), "is not a video size on offer.") {
+		if p := c.Project(); p.Width != 1080 || p.Height != 1350 || !strings.HasSuffix(c.Status(), "is not a video size on offer.") {
 			t.Fatalf("SetFormat(%v): %d by %d, %q", size, p.Width, p.Height, c.Status())
 		}
 	}
@@ -1900,6 +1900,98 @@ func TestFormat(t *testing.T) {
 	}
 	if o := NewController(newFake(), &manual{}, odd); o.Format() != -1 {
 		t.Fatalf("640 by 362 is format %d", o.Format())
+	}
+}
+
+func TestClipTransformUndoRedo(t *testing.T) {
+	c, h, _ := loaded(t)
+	v := clips(c, "video-1")[0]
+	img := clips(c, "video-1")[1]
+	aud := clips(c, "audio-1")[0]
+	if !c.Visual(v) || !c.Visual(img) || c.Visual(aud) {
+		t.Fatalf("Visual: video=%v image=%v audio=%v", c.Visual(v), c.Visual(img), c.Visual(aud))
+	}
+
+	c.SetClipScale(v.ID, timeline.ScaleFill)
+	if _, cl, _ := c.Project().FindClip(v.ID); cl.Transform.Scale != timeline.ScaleFill || c.Status() != "Clip set to fill the frame." {
+		t.Fatalf("fill: %+v %q", cl.Transform, c.Status())
+	}
+	// Setting the same scale is a no-op.
+	c.Say("")
+	c.SetClipScale(v.ID, timeline.ScaleFill)
+	if c.Status() != "" {
+		t.Fatalf("no-op scale said %q", c.Status())
+	}
+
+	c.RotateClip(v.ID, false)
+	if _, cl, _ := c.Project().FindClip(v.ID); cl.Transform.Rotation != 90 || c.Status() != "Clip rotated to 90°." {
+		t.Fatalf("rot cw: %+v %q", cl.Transform, c.Status())
+	}
+	c.RotateClip(v.ID, true)
+	if _, cl, _ := c.Project().FindClip(v.ID); cl.Transform.Rotation != 0 || c.Status() != "Clip rotated to 0°." {
+		t.Fatalf("rot ccw: %+v %q", cl.Transform, c.Status())
+	}
+	c.RotateClip(v.ID, true)
+	if _, cl, _ := c.Project().FindClip(v.ID); cl.Transform.Rotation != 270 || c.Status() != "Clip rotated to 270°." {
+		t.Fatalf("rot ccw wrap: %+v %q", cl.Transform, c.Status())
+	}
+
+	c.FlipClip(v.ID, false)
+	if _, cl, _ := c.Project().FindClip(v.ID); !cl.Transform.FlipH || c.Status() != "Clip flipped horizontally." {
+		t.Fatalf("flip h: %+v %q", cl.Transform, c.Status())
+	}
+	c.FlipClip(v.ID, true)
+	if _, cl, _ := c.Project().FindClip(v.ID); !cl.Transform.FlipV || c.Status() != "Clip flipped vertically." {
+		t.Fatalf("flip v: %+v %q", cl.Transform, c.Status())
+	}
+	// Live preview frame carries the updated transform and matrix.
+	c.Seek(sec)
+	want := timeline.Transform{Scale: timeline.ScaleFill, Rotation: 270, FlipH: true, FlipV: true}
+	if fv := h.last().Frame.Videos; len(fv) != 1 || fv[0].Transform != want || fv[0].Matrix == nil {
+		t.Fatalf("preview frame: %+v", fv)
+	}
+
+	// Clearing flips and resetting transform.
+	c.FlipClip(v.ID, false)
+	if c.Status() != "Horizontal flip cleared." {
+		t.Fatalf("clear flip h: %q", c.Status())
+	}
+	c.FlipClip(v.ID, true)
+	if c.Status() != "Vertical flip cleared." {
+		t.Fatalf("clear flip v: %q", c.Status())
+	}
+	c.ResetTransform(v.ID)
+	if _, cl, _ := c.Project().FindClip(v.ID); !cl.Transform.IsZero() || c.Status() != "Transform reset." {
+		t.Fatalf("reset: %+v %q", cl.Transform, c.Status())
+	}
+	// Reset on default transform is a no-op.
+	c.Say("")
+	c.ResetTransform(v.ID)
+	if c.Status() != "" {
+		t.Fatalf("no-op reset said %q", c.Status())
+	}
+	// Undo brings back the pre-reset transform.
+	c.Undo()
+	if _, cl, _ := c.Project().FindClip(v.ID); cl.Transform != (timeline.Transform{Scale: timeline.ScaleFill, Rotation: 270}) {
+		t.Fatalf("undo reset: %+v", cl.Transform)
+	}
+	c.Redo()
+	if _, cl, _ := c.Project().FindClip(v.ID); !cl.Transform.IsZero() {
+		t.Fatalf("redo reset: %+v", cl.Transform)
+	}
+
+	// Audio clip cannot be transformed.
+	c.RotateClip(aud.ID, false)
+	if c.Status() != "That media does not fit this track." {
+		t.Fatalf("audio clip rotate: %q", c.Status())
+	}
+	// Locked while exporting.
+	if _, err := c.ExportBegin(); err != nil {
+		t.Fatal(err)
+	}
+	c.SetClipScale(v.ID, timeline.ScaleFill)
+	if _, cl, _ := c.Project().FindClip(v.ID); !cl.Transform.IsZero() {
+		t.Fatal("transform changed during export")
 	}
 }
 

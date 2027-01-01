@@ -921,7 +921,13 @@ type Format struct {
 
 // Formats lists the sizes of film on offer.
 func Formats() []Format {
-	return []Format{{"1080p 16:9", 1920, 1080}, {"720p 16:9", 1280, 720}, {"Vertical 9:16", 1080, 1920}, {"Square 1:1", 1080, 1080}}
+	return []Format{
+		{"1080p 16:9", 1920, 1080},
+		{"720p 16:9", 1280, 720},
+		{"Vertical 9:16", 1080, 1920},
+		{"Square 1:1", 1080, 1080},
+		{"Portrait 4:5", 1080, 1350},
+	}
 }
 
 // Format is which of Formats the film has, or -1 for another size, as a

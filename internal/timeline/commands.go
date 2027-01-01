@@ -439,6 +439,26 @@ func (p Project) SetClipMute(id string, muted bool) (Project, error) {
 	return q, nil
 }
 
+// SetTransform sets how a video or image clip is framed inside the film: its
+// scale mode (fit or fill), quarter-turn rotation (0, 90, 180 or 270) and
+// horizontal or vertical flip. Only clips on a video track have a picture to
+// transform.
+func (p Project) SetTransform(id string, tr Transform) (Project, error) {
+	ti, ci := p.locate(id)
+	if ti < 0 {
+		return p, notFound("clip", id)
+	}
+	if p.Tracks[ti].Kind != TrackVideo {
+		return p, fmt.Errorf("%w: only a video or image clip can be transformed", ErrWrongTrack)
+	}
+	if !tr.Valid() {
+		return p, fmt.Errorf("%w: transform %+v", ErrInvalidValue, tr)
+	}
+	q := p.Clone()
+	q.Tracks[ti].Clips[ci].Transform = tr.Normalized()
+	return q, nil
+}
+
 // sounds reports whether a clip has sound of its own: it plays a video or
 // a sound file.
 func (p Project) sounds(c Clip) bool {

@@ -119,6 +119,7 @@ var formats = []struct {
 	{"720p 16:9", 1280, 720, "r169"},
 	{"Vertical 9:16", 1080, 1920, "r916"},
 	{"Square 1:1", 1080, 1080, "r11"},
+	{"Portrait 4:5", 1080, 1350, "r45"},
 }
 
 // qualities are how finely the film is encoded (bridge.js: QUALITY).
@@ -350,8 +351,8 @@ func landingPage(r refs) ([]byte, error) {
 							"Every clip shows the waveform of its sound. Drag a top corner to fade it in or out, detach the sound of a video to edit it on its own, and balance the tracks in the mixer."),
 						feature(4, "Titles", "Clean text over the picture",
 							"Titles in three sizes, three positions and five colors, with a readable backdrop and soft fades."),
-						feature(5, "Export", "MP4 in four formats",
-							"1080p, 720p, vertical or square, in two qualities. WebCodecs H.264 + AAC/Opus, encoded on your device."),
+						feature(5, "Export", "MP4 in five formats",
+							"1080p, 720p, vertical, square or 4:5 portrait, in two qualities. WebCodecs H.264 + AAC/Opus, encoded on your device."),
 						feature(6, "Projects", "A project is a small file",
 							"Save a project as a JSON file and keep it. Open it later, add the same media files, and they are linked again."),
 					),

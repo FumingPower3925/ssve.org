@@ -174,8 +174,12 @@ type Clip struct {
 	FadeIn  Us `json:"fadeIn,omitzero"`
 	FadeOut Us `json:"fadeOut,omitzero"`
 	// Muted silences the clip's own sound, whatever its track plays.
-	Muted   bool     `json:"muted,omitzero"`
-	Overlay *Overlay `json:"overlay,omitempty"`
+	Muted bool `json:"muted,omitzero"`
+	// Transform frames a video or image clip inside the film (fit or fill,
+	// quarter-turn rotation, horizontal/vertical flip). It is omitted when
+	// left at the default.
+	Transform Transform `json:"transform,omitzero"`
+	Overlay   *Overlay  `json:"overlay,omitempty"`
 }
 
 // End is where the clip stops on the timeline.
@@ -299,6 +303,9 @@ func (p *Project) Normalize() {
 	for i := range p.Tracks {
 		if p.Tracks[i].Clips == nil {
 			p.Tracks[i].Clips = []Clip{}
+		}
+		for j := range p.Tracks[i].Clips {
+			p.Tracks[i].Clips[j].Transform = p.Tracks[i].Clips[j].Transform.Normalized()
 		}
 		sortClips(&p.Tracks[i])
 	}

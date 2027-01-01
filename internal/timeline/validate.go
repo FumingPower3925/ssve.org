@@ -206,10 +206,19 @@ func (p Project) checkClip(t Track, c Clip, assets map[string]Asset) error {
 		if c.FadeIn != 0 || c.FadeOut != 0 || c.Muted {
 			return fmt.Errorf("%w: a text clip keeps its fades in its overlay, and has no sound to mute", ErrInvalidValue)
 		}
+		if !c.Transform.IsZero() {
+			return fmt.Errorf("%w: only a video or image clip can be transformed", ErrInvalidValue)
+		}
 		return validOverlay(*c.Overlay, c.Duration)
 	}
 	if c.Overlay != nil {
 		return fmt.Errorf("%w: an overlay on a %s track", ErrWrongTrack, t.Kind)
+	}
+	if t.Kind != TrackVideo && !c.Transform.IsZero() {
+		return fmt.Errorf("%w: only a video or image clip can be transformed", ErrInvalidValue)
+	}
+	if t.Kind == TrackVideo && !c.Transform.Valid() {
+		return fmt.Errorf("%w: clip transform", ErrInvalidValue)
 	}
 	if c.FadeIn < 0 || c.FadeOut < 0 || c.FadeIn > c.Duration || c.FadeOut > c.Duration || c.FadeIn+c.FadeOut > c.Duration {
 		return fmt.Errorf("%w: fades longer than the clip", ErrInvalidValue)
