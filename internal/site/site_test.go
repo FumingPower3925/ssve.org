@@ -61,8 +61,11 @@ func TestFilesAreTheWholeSite(t *testing.T) {
 	worker := one(t, files, `editor/asr-worker\.[0-9a-f]{8}\.js`)
 	recognizer := one(t, files, `editor/tinyasr\.[0-9a-f]{8}\.wasm`)
 	models := one(t, files, `editor/asr-models\.[0-9a-f]{8}\.json`)
+	demoHero := one(t, files, `demo-hero\.[0-9a-f]{8}\.gif`)
+	demoCaptions := one(t, files, `demo-captions\.[0-9a-f]{8}\.gif`)
+	demoExport := one(t, files, `demo-export\.[0-9a-f]{8}\.gif`)
 	want := []string{"404.html", "_headers", "apple-touch-icon.png", "editor/index.html", "favicon.ico", "icon.svg", "index.html",
-		"licenses.txt", "manifest.webmanifest", "og.png", "robots.txt", "sitemap.xml", wasm, exec, bridge, landing, theme, lang, worker, recognizer, models}
+		"licenses.txt", "manifest.webmanifest", "og.png", "robots.txt", "sitemap.xml", wasm, exec, bridge, landing, theme, lang, worker, recognizer, models, demoHero, demoCaptions, demoExport}
 	slices.Sort(want)
 	if got := slices.Sorted(maps.Keys(files)); !slices.Equal(got, want) {
 		t.Fatalf("files:\n got %v\nwant %v", got, want)
@@ -78,7 +81,7 @@ func TestFilesAreTheWholeSite(t *testing.T) {
 
 	// The pages load exactly those files, by address from the root.
 	index, editor := string(files["index.html"]), string(files["editor/index.html"])
-	for _, ref := range []string{`src="/` + landing + `"`, `data-wasm="/` + wasm + `"`} {
+	for _, ref := range []string{`src="/` + landing + `"`, `data-wasm="/` + wasm + `"`, `src="/` + demoHero + `"`, `src="/` + demoCaptions + `"`, `src="/` + demoExport + `"`} {
 		if !strings.Contains(index, ref) {
 			t.Errorf("index.html lacks %s", ref)
 		}
@@ -136,7 +139,11 @@ func TestNamesFollowContent(t *testing.T) {
 }
 
 func TestLandingPage(t *testing.T) {
-	s := string(build(t)["index.html"])
+	files := build(t)
+	s := string(files["index.html"])
+	demoHero := one(t, files, `demo-hero\.[0-9a-f]{8}\.gif`)
+	demoCaptions := one(t, files, `demo-captions\.[0-9a-f]{8}\.gif`)
+	demoExport := one(t, files, `demo-export\.[0-9a-f]{8}\.gif`)
 	for _, want := range []string{
 		"<!doctype html>", `<html lang="en">`, `name="viewport"`,
 		`<title>SSVE – Super Simple Video Editor</title>`,
@@ -148,61 +155,39 @@ func TestLandingPage(t *testing.T) {
 		`<link rel="icon" href="/favicon.ico?v=`, `<link rel="icon" href="/icon.svg?v=`, `<link rel="apple-touch-icon" href="/apple-touch-icon.png?v=`, `<link rel="manifest" href="/manifest.webmanifest?v=`,
 		`<meta name="theme-color" content="` + palette.Light.Background + `" media="(prefers-color-scheme: light)">`,
 		`<meta name="theme-color" content="` + palette.Dark.Background + `" media="(prefers-color-scheme: dark)">`,
-		`type="file"`, `multiple`, `accept="video/*,audio/*,image/*"`, `id="engine"`, `id="handoff"`, `href="/editor/"`, `href="#main"`,
-		`<label id="drop" for="files">`, "Drop video, audio or image files here", `<a class="btn primary big" href="/editor/" data-t>Open editor</a>`,
+		`id="engine"`, `href="/editor/"`, `href="#main"`,
+		`<a class="btn primary big" href="/editor/" data-t>Open editor</a>`,
 		`<button id="btn-theme" type="button"`, `<span id="theme-name">Auto</span>`, `<select id="lang" autocomplete="off">`,
-		`<h1 data-t>Simple video editing, right in your browser.</h1>`, `<ul class="wrap slate">`,
-		`<svg viewBox="0 0 640 432" role="img" aria-label="`, `id="features"`, `id="shortcuts"`,
-		"Your videos never leave this device", "Video, Audio, Music and Text", "WebCodecs H.264 + AAC/Opus",
-		"Keyboard shortcuts", `<th scope="row">`, "<noscript>",
+		`<h1 id="hero-title" data-t>Simple video editing, right in your browser.</h1>`,
+		`<img src="/` + demoHero + `"`, `<img src="/` + demoCaptions + `"`, `<img src="/` + demoExport + `"`,
+		"Zero uploads", "Zero accounts", "Free software", "<noscript>",
 		"AGPL-3.0", `href="https://github.com/FumingPower3925/ssve.org"`, `href="/licenses.txt"`,
 		"[hidden]{display:none!important}", ".sr:focus-visible{", ".btn{display:inline-block;text-decoration:none}",
-		"@media(prefers-reduced-motion:reduce)", "#drop.over{", "html[data-wait] body{visibility:hidden}",
+		"@media(prefers-reduced-motion:reduce)", "html[data-wait] body{visibility:hidden}",
 	} {
 		if !strings.Contains(s, want) {
 			t.Errorf("the landing page lacks %q", want)
 		}
 	}
-	// One way in stands out: the others are plain.
+	// Streamlined header & page: no crowded nav links, no drop box, no shortcuts table.
+	for _, absent := range []string{`id="drop"`, `id="files"`, `id="handoff"`, `id="shortcuts"`, `<th scope="row">`, `class="link"`, `class="slate"`} {
+		if strings.Contains(s, absent) {
+			t.Errorf("the landing page should not contain %q", absent)
+		}
+	}
+	// One focal primary button stands out; the header button is plain.
 	if n := strings.Count(s, `class="btn primary`); n != 1 {
 		t.Errorf("the landing page has %d main buttons", n)
 	}
-	// What the editor does is told in rows, numbered in their order, and
-	// what the site keeps from doing in a short list.
-	rows := regexp.MustCompile(`<li><span class="n">(\d\d)</span><span class="k" data-t>[^<]+</span><h3 data-t>[^<]+</h3><p data-t>[^<]+</p></li>`).FindAllStringSubmatch(s, -1)
-	for i, row := range rows {
-		if row[1] != fmt.Sprintf("%02d", i+1) {
-			t.Errorf("row %d of what the editor does is numbered %s", i+1, row[1])
-		}
-	}
-	if len(rows) != 6 || strings.Count(s, `<span class="n">`) != len(rows) {
-		t.Errorf("the landing page tells what the editor does in %d rows", len(rows))
-	}
-	if n := len(regexp.MustCompile(`<li><h3 data-t>No [^<]+</h3><p data-t>[^<]+</p></li>`).FindAllString(s, -1)); n != 4 {
-		t.Errorf("the landing page has %d principles", n)
-	}
-	// The line of facts names the kinds of track in the order of the
-	// timeline, from the top one down.
-	var kinds []string
-	for _, k := range timeline.TrackKinds() {
-		kinds = append(kinds, strings.ToUpper(string(k)[:1])+string(k)[1:])
-	}
-	if want := `<b data-t>` + strings.Join(kinds, " · ") + `</b>`; !strings.Contains(s, want) {
-		t.Errorf("the landing page lacks %s", want)
-	}
-	// It holds facts alone, each a name and what it is.
-	line := regexp.MustCompile(`<ul class="wrap slate">(.*?)</ul>`).FindStringSubmatch(s)
-	if line == nil {
-		t.Fatal("the landing page has no line of facts")
-	}
-	if facts := regexp.MustCompile(`<li><span data-t>[^<]+</span> <b data-t>[^<]+</b></li>`).FindAllString(line[1], -1); len(facts) != 4 || strings.Join(facts, "") != line[1] {
-		t.Errorf("the line of facts holds %d facts in %s", len(facts), line[1])
+	// Three compact pillars summarize local privacy and free software.
+	if n := len(regexp.MustCompile(`<li><h3 data-t>[^<]+</h3><p data-t>[^<]+</p></li>`).FindAllString(s, -1)); n != 3 {
+		t.Errorf("the landing page has %d pillars, want 3", n)
 	}
 	if strings.Contains(s, `name="robots"`) {
 		t.Error("the landing page is kept out of search engines")
 	}
-	if len(s) > 40<<10 {
-		t.Errorf("the landing page is %d bytes; it should stay under 40 KiB", len(s))
+	if len(s) > 30<<10 {
+		t.Errorf("the landing page is %d bytes; it should stay under 30 KiB", len(s))
 	}
 }
 
@@ -431,66 +416,63 @@ func TestStylesUseThePalette(t *testing.T) {
 	}
 }
 
-// The shortcuts are listed twice, on the landing page and in the editor's
-// dialog: both from one list, each key on a key cap, and what a keyboard
-// writes in its own language marked to be said in the visitor's.
-func TestShortcutsAreListedOnBothPages(t *testing.T) {
+// The shortcuts are listed in the editor's dialog, each key on a key cap,
+// and what a keyboard writes in its own language marked to be said in the
+// visitor's.
+func TestShortcutsAreListedInEditor(t *testing.T) {
 	files := build(t)
-	for _, name := range []string{"index.html", "editor/index.html"} {
-		s := string(files[name])
-		rows := 0
-		for _, group := range shortcuts {
-			if !strings.Contains(s, "<h3 data-t>"+group.name+"</h3>") {
-				t.Errorf("%s: no group %q", name, group.name)
+	s := string(files["editor/index.html"])
+	rows := 0
+	for _, group := range shortcuts {
+		if !strings.Contains(s, "<h3 data-t>"+group.name+"</h3>") {
+			t.Errorf("editor/index.html: no group %q", group.name)
+		}
+		for _, k := range group.list {
+			rows++
+			if !strings.Contains(s, "<td data-t>"+k.does+"</td>") {
+				t.Errorf("editor/index.html: no shortcut that does %q", k.does)
 			}
-			for _, k := range group.list {
-				rows++
-				if !strings.Contains(s, "<td data-t>"+k.does+"</td>") {
-					t.Errorf("%s: no shortcut that does %q", name, k.does)
-				}
-				if k.keys == "" && k.mouse == "" || k.does == "" {
-					t.Errorf("a shortcut of %s is half written: %+v", group.name, k)
-				}
-			}
-		}
-		if got := strings.Count(s, `<th scope="row"`); got != rows {
-			t.Errorf("%s lists %d shortcuts of %d", name, got, rows)
-		}
-		for _, want := range []string{
-			`<th scope="row"><kbd data-t>Space</kbd></th>`, `<th scope="row"><kbd data-t>Shift</kbd> <kbd>←</kbd> <kbd>→</kbd></th>`,
-			`<th scope="row"><kbd>V</kbd></th>`, `<th scope="row"><kbd>C</kbd></th>`, `<th scope="row"><kbd>N</kbd></th>`,
-			`<th scope="row"><kbd data-t>Delete</kbd> <span data-t>or</span> <kbd data-t>Backspace</kbd></th>`,
-			`<th scope="row"><kbd data-t>Ctrl/⌘</kbd> + <span data-t>wheel</span></th>`,
-			`<th scope="row" data-t>Drag a clip</th>`, `<th scope="row" data-t>Drag a top corner of a clip</th>`, `<th scope="row" data-t>Right-click a clip or a track</th>`,
-			`<th scope="row"><kbd data-t>Ctrl/⌘</kbd> <kbd>S</kbd></th>`, `<th scope="row"><kbd>F6</kbd></th>`,
-		} {
-			if !strings.Contains(s, want) {
-				t.Errorf("%s lacks %s", name, want)
-			}
-		}
-		if strings.Contains(s, "<kbd>or</kbd>") || strings.Contains(s, "<kbd></kbd>") || strings.Contains(s, "<kbd data-t>or</kbd>") {
-			t.Errorf("%s has a key cap that is no key", name)
-		}
-		// A key with a name is said in the visitor's language; a letter or a
-		// sign is the same on every keyboard.
-		for _, m := range regexp.MustCompile(`<kbd( data-t)?>([^<]*)</kbd>`).FindAllStringSubmatch(s, -1) {
-			if said := m[1] != ""; said != namedKeys[m[2]] {
-				t.Errorf("%s: the key %q is marked to be said: %t", name, m[2], said)
+			if k.keys == "" && k.mouse == "" || k.does == "" {
+				t.Errorf("a shortcut of %s is half written: %+v", group.name, k)
 			}
 		}
 	}
+	if got := strings.Count(s, `<th scope="row"`); got != rows {
+		t.Errorf("editor/index.html lists %d shortcuts of %d", got, rows)
+	}
+	for _, want := range []string{
+		`<th scope="row"><kbd data-t>Space</kbd></th>`, `<th scope="row"><kbd data-t>Shift</kbd> <kbd>←</kbd> <kbd>→</kbd></th>`,
+		`<th scope="row"><kbd>V</kbd></th>`, `<th scope="row"><kbd>C</kbd></th>`, `<th scope="row"><kbd>N</kbd></th>`,
+		`<th scope="row"><kbd data-t>Delete</kbd> <span data-t>or</span> <kbd data-t>Backspace</kbd></th>`,
+		`<th scope="row"><kbd data-t>Ctrl/⌘</kbd> + <span data-t>wheel</span></th>`,
+		`<th scope="row" data-t>Drag a clip</th>`, `<th scope="row" data-t>Drag a top corner of a clip</th>`, `<th scope="row" data-t>Right-click a clip or a track</th>`,
+		`<th scope="row"><kbd data-t>Ctrl/⌘</kbd> <kbd>S</kbd></th>`, `<th scope="row"><kbd>F6</kbd></th>`,
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("editor/index.html lacks %s", want)
+		}
+	}
+	if strings.Contains(s, "<kbd>or</kbd>") || strings.Contains(s, "<kbd></kbd>") || strings.Contains(s, "<kbd data-t>or</kbd>") {
+		t.Errorf("editor/index.html has a key cap that is no key")
+	}
+	// A key with a name is said in the visitor's language; a letter or a
+	// sign is the same on every keyboard.
+	for _, m := range regexp.MustCompile(`<kbd( data-t)?>([^<]*)</kbd>`).FindAllStringSubmatch(s, -1) {
+		if said := m[1] != ""; said != namedKeys[m[2]] {
+			t.Errorf("editor/index.html: the key %q is marked to be said: %t", m[2], said)
+		}
+	}
 	for k := range namedKeys {
-		if !strings.Contains(string(files["index.html"]), "<kbd data-t>"+k+"</kbd>") {
+		if !strings.Contains(s, "<kbd data-t>"+k+"</kbd>") {
 			t.Errorf("no shortcut is pressed with %q, which is listed as a key with a name", k)
 		}
 	}
 }
 
-// The drawings are SVG that a browser reads without a complaint, and they
-// show what the editor has: its kinds of track, in their colours and in the
-// order of the timeline, and the colours a text is offered in.
+// The drawings are SVG that a browser reads without a complaint, and the
+// 404 page's tracks stand in their colours and in the order of the timeline.
 func TestDrawings(t *testing.T) {
-	for name, art := range map[string]string{"editor": editorArt(), "lost": lostArt(), "mark": markArt, "theme": themeArt, "drop": dropArt} {
+	for name, art := range map[string]string{"lost": lostArt(), "mark": markArt, "theme": themeArt} {
 		d := xml.NewDecoder(strings.NewReader(art))
 		for {
 			if _, err := d.Token(); errors.Is(err, io.EOF) {
@@ -504,23 +486,6 @@ func TestDrawings(t *testing.T) {
 			t.Errorf("%s is not a drawing that stands alone", name)
 		}
 	}
-	art := editorArt()
-	for _, want := range []string{">Text<", ">V2<", ">V1<", ">A1<", ">Music<", palette.ClipVideo, palette.ClipAudio, palette.ClipMusic, palette.ClipText,
-		`fill="` + palette.Plate + `"`, `class="i-q"`, `class="i-f"`, `class="i-v"`, `class="i-p"`} {
-		if !strings.Contains(art, want) {
-			t.Errorf("the drawing of the editor lacks %s", want)
-		}
-	}
-	// The tracks stand as the timeline has them: text over the pictures,
-	// the pictures over what is heard, and the music last.
-	above := -1
-	for _, lane := range []string{">Text<", ">V2<", ">V1<", ">A1<", ">Music<"} {
-		at := strings.LastIndex(art, lane)
-		if at < above {
-			t.Errorf("the drawing has the track %s above the one before it", lane)
-		}
-		above = at
-	}
 	colors := map[timeline.TrackKind]string{timeline.TrackText: palette.ClipText, timeline.TrackVideo: palette.ClipVideo, timeline.TrackAudio: palette.ClipAudio, timeline.TrackMusic: palette.ClipMusic}
 	lost, last := lostArt(), -1
 	for _, k := range timeline.TrackKinds() {
@@ -532,18 +497,8 @@ func TestDrawings(t *testing.T) {
 	}
 	// The mark is one shape wherever it is drawn: in the pages, and in the
 	// icon a browser fetches.
-	if icon := string(build(t)["icon.svg"]); !strings.Contains(icon, markShapes) || !strings.Contains(markArt, markShapes) || !strings.Contains(art, markShapes) {
+	if icon := string(build(t)["icon.svg"]); !strings.Contains(icon, markShapes) || !strings.Contains(markArt, markShapes) {
 		t.Error("the mark of the site is drawn in more than one way")
-	}
-	var offered []string
-	for _, c := range editor.TextColors() {
-		offered = append(offered, c.Color)
-	}
-	if !slices.Equal(artSwatches, offered) {
-		t.Errorf("the drawing shows the text colours %v; the editor offers %v", artSwatches, offered)
-	}
-	if a, b := editorArt(), editorArt(); a != b {
-		t.Error("the drawing differs from one build to the next")
 	}
 }
 
@@ -931,7 +886,7 @@ func TestThePagesSayWhatTheCatalogHas(t *testing.T) {
 			t.Errorf("the editor page's #%s is %q: a script writes it, and lang.js must not", id, m)
 		}
 	}
-	for _, id := range []string{"engine", "handoff", "theme-name"} {
+	for _, id := range []string{"engine", "theme-name"} {
 		m := regexp.MustCompile(`<[a-z]+\b[^<>]*\sid="` + id + `"[^<>]*>`).FindString(string(files["index.html"]))
 		if m == "" || marked(strings.TrimSuffix(m, ">"), "data-t") {
 			t.Errorf("the landing page's #%s is %q: a script writes it, and lang.js must not", id, m)

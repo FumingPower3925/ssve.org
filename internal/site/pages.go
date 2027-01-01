@@ -289,29 +289,32 @@ func shortcutLists() g.Node {
 	return Div(Class("keys"), lists)
 }
 
-// fact is one entry of the line of facts under the top of the landing
-// page: what is told, and what it is.
-func fact(name, value string) g.Node {
-	return Li(Span(words(name)), g.Text(" "), B(words(value)))
-}
-
-// feature is one row of what the editor does: its number, its name in a
-// word, what it is in a line, and the detail.
-func feature(n int, name, title, text string) g.Node {
-	return Li(
-		Span(Class("n"), g.Text(fmt.Sprintf("%02d", n))),
-		Span(Class("k"), words(name)),
-		H3(words(title)),
-		P(words(text)),
+// showcaseRow is one alternating editorial feature block: sharp copy paired
+// with a real recorded editor GIF inside a cutting-room frame.
+func showcaseRow(over, title, text, imgSrc, imgAlt string, flip bool) g.Node {
+	cls := "split"
+	if flip {
+		cls = "split flip"
+	}
+	return Div(Class(cls),
+		Div(Class("copy"),
+			P(Class("over"), words(over)),
+			H2(words(title)),
+			P(words(text)),
+		),
+		Div(Class("frame"),
+			Img(Src(imgSrc), Width("960"), Height("600"), Alt(imgAlt), saidIn("alt"), Loading("lazy"), g.Attr("decoding", "async")),
+		),
 	)
 }
 
-// principle is one of the things the site does not do.
-func principle(title, text string) g.Node {
+// pillar is one item of the compact 3-column privacy and capability strip.
+func pillar(title, text string) g.Node {
 	return Li(H3(words(title)), P(words(text)))
 }
 
-// landingPage is / : what SSVE is, and the way into the editor.
+// landingPage is / : what SSVE is, shown with real editor recordings and
+// one clear path into the editor.
 func landingPage(r refs) ([]byte, error) {
 	p := page{title: siteName, desc: landingDesc, path: "/", css: landingCSS, listed: true, named: true}
 	return render(Doctype(HTML(Lang("en"),
@@ -323,91 +326,60 @@ func landingPage(r refs) ([]byte, error) {
 				Div(Class("wrap top"),
 					brand(),
 					Nav(Aria("label", "Site"), saidIn("aria-label"),
-						A(Class("link"), Href("#features"), words("Features")),
-						A(Class("link"), Href("#shortcuts"), words("Shortcuts")),
-						A(Class("link"), Href(Repo), words("Source")),
 						languagePicker(),
 						themeButton(),
 						A(Class("btn"), Href("/editor/"), words("Open editor")),
 					),
 				),
-				// The facts of the matter, in one line.
-				Div(Class("band"),
-					Ul(Class("wrap slate"),
-						fact("Runs", "In your browser"),
-						fact("Tracks", "Text · Video · Audio · Music"),
-						fact("Export", "MP4 · H.264"),
-						fact("Uploaded", "0 bytes"),
-					),
-				),
 			),
 			Main(ID("main"), Class("wrap"),
-				Div(Class("hero"),
-					Div(
-						P(Class("kicker"), g.Text("Super Simple Video Editor")),
-						H1(words("Simple video editing, right in your browser.")),
-						P(Class("lead"), words("Lay clips on a multi-track timeline, cut them with a blade, fade picture and sound, and export an MP4. Every frame is decoded, mixed and encoded on your device.")),
-						P(Class("cta"),
-							A(Class("btn primary big"), Href("/editor/"), words("Open editor")),
-							Span(ID("engine"), Role("status")),
-						),
-						Label(ID("drop"), For("files"),
-							Span(Class("tile"), g.Raw(dropArt)),
-							Span(
-								Strong(words("Drop video, audio or image files here")),
-								Small(words("or browse for them. They open in the editor and never leave this device.")),
+				Section(Class("hero"), Aria("labelledby", "hero-title"),
+					P(Class("kicker"), g.Text("Super Simple Video Editor")),
+					H1(ID("hero-title"), words("Simple video editing, right in your browser.")),
+					P(Class("lead"), words("Cut, layer, caption and export MP4, GIF or WAV on a multi-track timeline. Every frame stays on your device.")),
+					P(Class("cta"),
+						A(Class("btn primary big"), Href("/editor/"), words("Open editor")),
+						Span(ID("engine"), Role("status")),
+					),
+					Figure(Class("stage"),
+						Div(Class("frame"),
+							Img(
+								Src(r.demoHero), Width("1000"), Height("625"),
+								Alt("The SSVE editor showing a multi-track timeline with cross-dissolve transition, picture-in-picture overlay, color controls and live preview."),
+								saidIn("alt"), g.Attr("decoding", "async"),
 							),
-							Input(ID("files"), Type("file"), Multiple(), Accept("video/*,audio/*,image/*")),
 						),
-						P(ID("handoff"), Role("status")),
-					),
-					Figure(Class("art"),
-						g.Raw(editorArt()),
-						FigCaption(B(words("Fig. 1")), g.Text(" "), Span(words("The editor: media library, preview, tool rail, and multi-track timeline."))),
+						FigCaption(words("Multi-track timeline, cross-dissolve transitions, picture-in-picture and live waveforms — running locally in your browser.")),
 					),
 				),
-				Section(ID("features"), Aria("labelledby", "features-title"),
-					P(Class("over"), words("Features")),
-					H2(ID("features-title"), words("Built to stay simple — and useful.")),
-					Ol(Class("rows"),
-						feature(1, "Timeline", "As many tracks as you need",
-							"Video, Audio, Music and Text. Stack video tracks to lay one picture over another, add audio tracks for voices and effects, and keep the music on its own."),
-						feature(2, "Cut", "A blade, a selection tool, a snap",
-							"Take the blade and click: the clip is cut exactly there. Drag a clip to move it, or one of its ends to trim it. Edges snap to the playhead and to other clips, and undo takes back any step."),
-						feature(3, "Sound", "Waveforms and fades you can see",
-							"Every clip shows the waveform of its sound. Drag a top corner to fade it in or out, detach the sound of a video to edit it on its own, and balance the tracks in the mixer."),
-						feature(4, "Titles", "Clean text over the picture",
-							"Titles in three sizes, three positions and five colors, with a readable backdrop and soft fades."),
-						feature(5, "Export", "MP4 in five formats",
-							"1080p, 720p, vertical, square or 4:5 portrait, in three quality presets. WebCodecs H.264 + AAC/Opus, encoded on your device."),
-						feature(6, "Projects", "A project is a small file",
-							"Save a project as a JSON file and keep it. Open it later, add the same media files, and they are linked again."),
+				Section(Class("showcase"), Aria("label", "Features"), saidIn("aria-label"),
+					showcaseRow(
+						"Captions & titles",
+						"Stack titles, lower thirds and timed captions.",
+						"Keep subtitles on their own Captions track above layered T1/T2 titles. Edit cues inline, import or export .srt and .vtt, or run Auto-caption on your device.",
+						r.demoCaptions,
+						"The SSVE editor displaying stacked T2 title, T1 lower third and dedicated Captions track with inline cue editor and local Auto-caption dialog.",
+						false,
+					),
+					showcaseRow(
+						"Export",
+						"MP4, GIF, WAV and snapshots, encoded locally.",
+						"Switch between 16:9, 9:16, 4:5 and 1:1 with live framing. Export H.264 MP4 in three quality presets, animated GIFs, 16-bit WAV audio or PNG snapshots via WebCodecs.",
+						r.demoExport,
+						"The SSVE export dialog switching aspect ratios from 16:9 to 9:16, 4:5 and 1:1 and selecting MP4, animated GIF and WAV formats.",
+						true,
 					),
 				),
-				Section(Aria("labelledby", "principles-title"),
-					P(Class("over"), words("Principles")),
-					H2(ID("principles-title"), words("Your videos never leave this device.")),
-					P(Class("sub"), words("The editor and the video encoder run locally in your browser, and projects are saved as files you keep.")),
-					Ul(Class("creed"),
-						principle("No upload", "Your media is read where it lies. There is no server to send it to."),
-						principle("No account", "Nothing to sign up for, nothing to sign in to."),
-						principle("No analytics", "No trackers, no cookies, no telemetry."),
-						principle("No third-party requests", "Every file of this site comes from this site."),
-					),
-				),
-				Section(ID("shortcuts"), Aria("labelledby", "shortcuts-title"),
-					P(Class("over"), words("Reference")),
-					H2(ID("shortcuts-title"), words("Keyboard shortcuts")),
-					P(Class("sub"), words("Each of them is also a button, a drag or a click.")),
-					shortcutLists(),
+				Ul(Class("pillars"),
+					pillar("Zero uploads", "Your media is read where it lies. There is no server to send it to."),
+					pillar("Zero accounts", "Nothing to sign up for, nothing to sign in to."),
+					pillar("Free software", "Open source under AGPL-3.0. Every file of this site runs locally in your browser."),
 				),
 			),
 			Footer(Class("wrap"),
 				Div(Class("foot"),
-					P(words("Exporting needs a browser with WebCodecs (a recent Chrome, Edge, Safari or Firefox). Editing works wherever WebAssembly and WebGL 2 do, on a screen at least 760 pixels wide.")),
+					P(words("Editing runs on WebAssembly and WebGL 2. Exporting MP4 uses WebCodecs.")),
 					P(Class("lic"),
-						Span(words("Free software")),
-						g.Text(" · "),
 						A(Href(Repo+"/blob/main/LICENSE"), g.Text("AGPL-3.0")),
 						g.Text(" · "),
 						A(Href(Repo), words("Source code")),

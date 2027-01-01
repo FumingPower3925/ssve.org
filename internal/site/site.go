@@ -44,6 +44,7 @@ type Parts struct {
 type refs struct {
 	wasm, wasmExec, bridge, landing, theme, lang string
 	favicon, icon, touch, og, manifest           string
+	demoHero, demoCaptions, demoExport           string
 	// The speech recognizer of the editor's auto-captions: the worker that
 	// runs it, its WebAssembly, and the list of the language packs it is
 	// given (which are not part of the site).
@@ -121,7 +122,7 @@ func Files(in Parts) (map[string][]byte, error) {
 		return nil, errors.New("site: the editor, its wasm_exec.js and the license notices are all needed")
 	}
 	static := map[string][]byte{}
-	for _, name := range []string{"js/bridge.js", "js/asr-worker.js", "asr/tinyasr.wasm", "asr/models.json", "js/landing.js", "js/theme.js", "js/lang.js", "_headers", "robots.txt", "sitemap.xml", "icon.svg", "manifest.webmanifest"} {
+	for _, name := range []string{"js/bridge.js", "js/asr-worker.js", "asr/tinyasr.wasm", "asr/models.json", "js/landing.js", "js/theme.js", "js/lang.js", "_headers", "robots.txt", "sitemap.xml", "icon.svg", "manifest.webmanifest", "demo-hero.gif", "demo-captions.gif", "demo-export.gif"} {
 		b, err := asset(name)
 		if err != nil {
 			return nil, err
@@ -138,19 +139,22 @@ func Files(in Parts) (map[string][]byte, error) {
 	}
 
 	r := refs{
-		wasm:      "/editor/" + hashed("ssve", ".wasm", in.Wasm),
-		wasmExec:  "/editor/" + hashed("wasm_exec", ".js", in.WasmExec),
-		bridge:    "/editor/" + hashed("bridge", ".js", static["js/bridge.js"]),
-		landing:   "/" + hashed("landing", ".js", static["js/landing.js"]),
-		asrWorker: "/editor/" + hashed("asr-worker", ".js", static["js/asr-worker.js"]),
-		asrWasm:   "/editor/" + hashed("tinyasr", ".wasm", static["asr/tinyasr.wasm"]),
-		asrModels: "/editor/" + hashed("asr-models", ".json", static["asr/models.json"]),
-		theme:     "/" + hashed("theme", ".js", static["js/theme.js"]),
-		lang:      "/" + hashed("lang", ".js", lang),
-		favicon:   "/favicon.ico?v=" + hash8(ico),
-		icon:      "/icon.svg?v=" + hash8(static["icon.svg"]),
-		touch:     "/apple-touch-icon.png?v=" + hash8(touch),
-		og:        "/og.png?v=" + hash8(og),
+		wasm:         "/editor/" + hashed("ssve", ".wasm", in.Wasm),
+		wasmExec:     "/editor/" + hashed("wasm_exec", ".js", in.WasmExec),
+		bridge:       "/editor/" + hashed("bridge", ".js", static["js/bridge.js"]),
+		landing:      "/" + hashed("landing", ".js", static["js/landing.js"]),
+		asrWorker:    "/editor/" + hashed("asr-worker", ".js", static["js/asr-worker.js"]),
+		asrWasm:      "/editor/" + hashed("tinyasr", ".wasm", static["asr/tinyasr.wasm"]),
+		asrModels:    "/editor/" + hashed("asr-models", ".json", static["asr/models.json"]),
+		theme:        "/" + hashed("theme", ".js", static["js/theme.js"]),
+		lang:         "/" + hashed("lang", ".js", lang),
+		demoHero:     "/" + hashed("demo-hero", ".gif", static["demo-hero.gif"]),
+		demoCaptions: "/" + hashed("demo-captions", ".gif", static["demo-captions.gif"]),
+		demoExport:   "/" + hashed("demo-export", ".gif", static["demo-export.gif"]),
+		favicon:      "/favicon.ico?v=" + hash8(ico),
+		icon:         "/icon.svg?v=" + hash8(static["icon.svg"]),
+		touch:        "/apple-touch-icon.png?v=" + hash8(touch),
+		og:           "/og.png?v=" + hash8(og),
 	}
 	// The manifest names the icons as the pages do, so that a new icon is
 	// not hidden by the old one in a cache.
@@ -182,6 +186,9 @@ func Files(in Parts) (map[string][]byte, error) {
 		r.landing[1:]:          static["js/landing.js"],
 		r.theme[1:]:            static["js/theme.js"],
 		r.lang[1:]:             lang,
+		r.demoHero[1:]:         static["demo-hero.gif"],
+		r.demoCaptions[1:]:     static["demo-captions.gif"],
+		r.demoExport[1:]:       static["demo-export.gif"],
 	}
 	for name, page := range map[string]func(refs) ([]byte, error){"index.html": landingPage, "editor/index.html": editorPage, "404.html": notFoundPage} {
 		b, err := page(r)

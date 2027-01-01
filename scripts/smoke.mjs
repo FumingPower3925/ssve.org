@@ -13,8 +13,9 @@
 //   1. a page that does not exist answers 404; the pages and the files they
 //      load carry the headers they should;
 //   2. the editor starts, and its loading notice goes away;
-//   3. the look chosen on the landing page is the editor's too, and a file
-//      chosen there arrives in the editor and shows in the preview;
+//   3. the streamlined landing page loads its recorded editor GIFs, theme and
+//      language controls work, and its hero CTA opens the editor with the
+//      chosen look preserved;
 //   4. the keys of the editor do what the list of shortcuts says; a film of
 //      pictures is exported, then that film and a sound file are exported
 //      together: the result plays, shows the right pictures and has a
@@ -152,7 +153,7 @@ const check = (ok, what) => { if (!ok) failures.push(what); return ok; };
 const types = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.wasm': 'application/wasm',
   '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.txt': 'text/plain; charset=utf-8', '.xml': 'application/xml',
-  '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon',
+  '.svg': 'image/svg+xml', '.png': 'image/png', '.gif': 'image/gif', '.ico': 'image/x-icon',
 };
 
 // The rules of _headers, as Cloudflare Pages reads them: "*" is anything,
@@ -785,12 +786,13 @@ async function run() {
     }
     check(index.status === 200 && index.cache === 'no-cache' && ed.status === 200 && ed.cache === 'no-cache', 'the pages are not served with Cache-Control: no-cache');
     const loaded = [...(index.body + ed.body + nope.body).matchAll(/(?:src|data-wasm)="(\/[^"]+)"/g)].map((m) => m[1]);
-    // The look, the language, the landing page's script, the program, what runs it and the bridge.
-    check(new Set(loaded).size === 6 && loaded.every((u) => /\.[0-9a-f]{8}\.(js|wasm)$/.test(u)), 'the pages load files not named by their hash: ' + loaded.join(' '));
+    // The look, the language, the landing page's script, the program, what runs it, the bridge, and the three demo GIFs.
+    check(new Set(loaded).size === 9 && loaded.every((u) => /\.[0-9a-f]{8}\.(js|wasm|gif)$/.test(u)), 'the pages load files not named by their hash: ' + loaded.join(' '));
     for (const u of new Set(loaded)) {
       const r = await fetch(base + u, { method: 'HEAD' });
       check(r.status === 200 && r.headers.get('cache-control') === 'public, max-age=31536000, immutable', u + ': Cache-Control: ' + r.headers.get('cache-control'));
       if (u.endsWith('.wasm')) check(r.headers.get('content-type') === 'application/wasm', u + ': Content-Type: ' + r.headers.get('content-type'));
+      if (u.endsWith('.gif')) check(r.headers.get('content-type') === 'image/gif', u + ': Content-Type: ' + r.headers.get('content-type'));
     }
     // The speech recognizer: a worker, its WebAssembly and the list of its packs,
     // named by the editor's page, with the headers of files that never change.
@@ -840,19 +842,37 @@ async function run() {
   await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
   const seen = new Set();
 
-  /* 3. From the landing page to the editor, with a file. */
+  /* 3. Streamlined landing page, demo GIFs, look persistence, and hero CTA into the editor. */
   await navigate(base + '/');
   await until(`document.getElementById('engine').dataset.state === 'ready'`, 120000, 'the landing page to fetch the editor ahead');
-  results.landing = await ev(`({ title: document.title, engine: document.getElementById('engine').textContent, canonical: document.querySelector('link[rel=canonical]').href })`);
-  check(results.landing.title === 'SSVE – Super Simple Video Editor' && results.landing.canonical === 'https://ssve.org/', 'the landing page: ' + JSON.stringify(results.landing));
+  // Scroll through the page so lazy-loaded showcase GIFs load and verify every image renders cleanly.
+  await ev(`(async () => {
+    for (const img of document.querySelectorAll('img')) {
+      img.scrollIntoView();
+      await new Promise((r) => setTimeout(r, 120));
+    }
+    window.scrollTo(0, 0);
+  })()`);
+  await until(`Array.from(document.querySelectorAll('img[src$=".gif"]')).every((img) => img.complete && img.naturalWidth > 0 && img.naturalHeight > 0)`, 20000, 'all landing demo GIFs to load');
+  results.landing = await ev(`({
+    title: document.title,
+    engine: document.getElementById('engine').textContent,
+    canonical: document.querySelector('link[rel=canonical]').href,
+    primaries: document.querySelectorAll('a.btn.primary[href="/editor/"]').length,
+    noDrop: !document.getElementById('drop') && !document.getElementById('shortcuts'),
+    gifs: Array.from(document.querySelectorAll('img[src$=".gif"]')).map((img) => ({ src: new URL(img.src).pathname, w: img.naturalWidth, h: img.naturalHeight })),
+  })`);
+  check(results.landing.title === 'SSVE – Super Simple Video Editor' && results.landing.canonical === 'https://ssve.org/' &&
+    results.landing.primaries === 1 && results.landing.noDrop && results.landing.gifs.length === 3 &&
+    results.landing.gifs.every((g) => g.w >= 960 && g.h >= 600), 'the landing page: ' + JSON.stringify(results.landing));
   // The look: as the system has it, then light, then dark. The choice is kept.
   const look = `({ name: document.getElementById('theme-name').textContent, page: document.documentElement.dataset.theme || '', editor: document.documentElement.dataset.mygoTheme || '', kept: localStorage.getItem('ssve-theme') })`;
   const looks = [await ev(look)];
   for (let i = 0; i < 2; i++) { await click('#btn-theme'); looks.push(await ev(look)); }
   results.look = { landing: looks.map((l) => l.name + ':' + l.page + ':' + l.kept).join(' ') };
   check(results.look.landing === 'Auto::null Light:light:light Dark:dark:dark' && looks[2].editor === 'dark', 'the look on the landing page: ' + JSON.stringify(looks));
-  await ev(`(async () => { ${inPage.choose}('files', [await ${inPage.png}('card.png', 'rgb(40, 140, 220)')]); })()`);
-  await until(`location.pathname === '/editor/' && !!window.SSVEGo && getComputedStyle(document.getElementById('loading')).display === 'none'`, 120000, 'the editor to open with the file chosen on the landing page');
+  await click('a.btn.primary[href="/editor/"]');
+  await until(`location.pathname === '/editor/' && !!window.SSVEGo && getComputedStyle(document.getElementById('loading')).display === 'none'`, 120000, 'the hero CTA to open the editor');
 
   /* 2. The editor runs, and its loading notice is gone. */
   results.started = await ev(`({ loading: getComputedStyle(document.getElementById('loading')).display, fatal: document.getElementById('fatal').hidden, canvases: document.querySelectorAll('#mygo canvas').length,
@@ -863,10 +883,11 @@ async function run() {
   check(results.look.editor.name === 'Dark' && results.look.editor.page === 'dark' && results.look.editor.editor === 'dark', 'the look in the editor: ' + JSON.stringify(results.look.editor));
   await click('#btn-theme');
   check(await ev(`(() => { const l = ${look}; return l.name === 'Auto' && !l.page && !l.editor && l.kept === null; })()`), 'the look, given back to the system: ' + JSON.stringify(await ev(look)));
-  await until(`${inPage.state}.assets === 1`, 30000, 'the file from the landing page to arrive in the editor');
-  await until(`(() => { const p = ${inPage.pixel}; return !!p && p[2] > 150 && p[0] < 110; })()`, 30000, 'the file from the landing page to show in the preview');
+  await ev(`(async () => { ${inPage.choose}('file-input', [await ${inPage.png}('card.png', 'rgb(40, 140, 220)')]); })()`);
+  await until(`${inPage.state}.assets === 1`, 30000, 'the picture to arrive in the editor');
+  await until(`(() => { const p = ${inPage.pixel}; return !!p && p[2] > 150 && p[0] < 110; })()`, 30000, 'the picture to show in the preview');
   results.handoff = { state: await state(), pixel: await ev(inPage.pixel) };
-  check(results.handoff.state.clips === 1 && results.handoff.state.missing.length === 0 && /^Added 1 file/.test(results.handoff.state.status), 'the handed-over file: ' + JSON.stringify(results.handoff.state));
+  check(results.handoff.state.clips === 1 && results.handoff.state.missing.length === 0 && /^Added 1 file/.test(results.handoff.state.status), 'the added file: ' + JSON.stringify(results.handoff.state));
 
   // The buttons of the bar reach the editor, and what it does comes back.
   await click('#btn-play');
