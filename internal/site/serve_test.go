@@ -68,7 +68,7 @@ func TestHeadersOfEveryFile(t *testing.T) {
 		switch {
 		case strings.HasSuffix(name, ".html"):
 			cache = "no-cache"
-		case strings.HasSuffix(name, ".wasm"), strings.HasSuffix(name, ".js"), strings.HasSuffix(name, ".json"), strings.HasSuffix(name, ".png"), strings.HasSuffix(name, ".svg"), strings.HasSuffix(name, ".ico"):
+		case strings.HasSuffix(name, ".wasm"), strings.HasSuffix(name, ".js"), strings.HasSuffix(name, ".json"), strings.HasSuffix(name, ".png"), strings.HasSuffix(name, ".gif"), strings.HasSuffix(name, ".svg"), strings.HasSuffix(name, ".ico"):
 			cache = forever
 		}
 		// One value each: a header that two rules set would be sent twice.

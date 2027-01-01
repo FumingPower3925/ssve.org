@@ -1,21 +1,21 @@
 /* SSVE theme: the look of the site, on every page of it.
  *
- * A page is light or dark as the system asks, unless the visitor chose one
- * with the button #btn-theme. The choice is kept in this browser and holds
- * for the landing page and the editor alike; the editor's own canvas takes
- * it from the same attribute of the page.
+ * On first visit (or when no explicit preference is saved), the page follows
+ * the OS prefers-color-scheme and tracks OS changes until the visitor clicks
+ * #btn-theme, which toggles cleanly between dark and light and saves the
+ * choice in localStorage for the landing page and the editor alike.
  *
  * This script is loaded in the head of a page and is waited for, so that
  * the page is never painted in a look it then leaves. It comes after
- * lang.js, which says the name of the look in the language of the page.
+ * lang.js, which translates the button's aria-label and title.
  * A plain script: no build step, no dependencies. */
 (() => {
   'use strict';
   const KEY = 'ssve-theme';
-  const NAMES = { '': 'Auto', light: 'Light', dark: 'Dark' };
-  const ORDER = ['', 'light', 'dark'];
   const root = document.documentElement;
   const L = window.SSVELang;
+  const t = (key) => (L ? L.t(key) : key);
+  const media = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
 
   const read = () => {
     try {
@@ -30,20 +30,29 @@
   };
 
   let theme = read();
+  const resolved = () => theme || (media && media.matches ? 'dark' : 'light');
+
   function apply() {
     if (theme) { root.dataset.theme = theme; root.dataset.mygoTheme = theme; } else { delete root.dataset.theme; delete root.dataset.mygoTheme; }
-    const name = document.getElementById('theme-name');
-    if (name) name.textContent = L ? L.t(NAMES[theme]) : NAMES[theme];
+    const button = document.getElementById('btn-theme');
+    if (button) {
+      const label = resolved() === 'dark' ? t('Switch to light theme') : t('Switch to dark theme');
+      button.setAttribute('aria-label', label);
+      button.title = label;
+    }
   }
   apply();
   if (L) L.on(apply);
+  if (media && media.addEventListener) {
+    media.addEventListener('change', () => { if (!theme) apply(); });
+  }
 
   function wire() {
     apply();
     const button = document.getElementById('btn-theme');
     if (!button) return;
     button.addEventListener('click', () => {
-      theme = ORDER[(ORDER.indexOf(theme) + 1) % ORDER.length];
+      theme = resolved() === 'dark' ? 'light' : 'dark';
       write(theme);
       apply();
     });
