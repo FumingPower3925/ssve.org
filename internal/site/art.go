@@ -91,7 +91,7 @@ const (
 )
 
 // The colours a text is offered in, as internal/editor has them.
-var artSwatches = []string{"#ffffff", "#fbbf24", "#38bdf8", "#34d399", "#fb7185"}
+var artSwatches = []string{"#ffffff", "#16130c", "#fbbf24", "#fb7185", "#38bdf8"}
 
 // editorArt draws the editor in small, as a figure of it: its bar, the
 // media with their pictures, the preview on its matte with the transport

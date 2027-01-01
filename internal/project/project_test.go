@@ -684,3 +684,100 @@ func TestTransformPersistenceAndBackwardsCompatibility(t *testing.T) {
 		}
 	}
 }
+
+// The looks of a text that came with the titles and lower thirds (its
+// backdrop kind, alignment, vertical place and style) are written only where
+// a text has them: a project of either format that has none opens as it
+// always did and saves as it was, and one that has them keeps them.
+func TestTextLooksAreOptional(t *testing.T) {
+	names := []string{`"plate"`, `"align"`, `"valign"`, `"style"`}
+	p1, err := Load([]byte(formatOne))
+	if err != nil {
+		t.Fatalf("the first format: %v", err)
+	}
+	for _, tr := range p1.Tracks {
+		for _, cl := range tr.Clips {
+			if o := cl.Overlay; o != nil && (o.Plate != "" || o.Align != "" || o.VAlign != "" || o.Style != "") {
+				t.Fatalf("the first format: a text has a look it never had: %+v", o)
+			}
+		}
+	}
+	saved, err := Save(p1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range names {
+		if strings.Contains(string(saved), n) {
+			t.Errorf("the first format saves with %s:\n%s", n, saved)
+		}
+	}
+	plain, err := Save(sample(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range names {
+		if strings.Contains(string(plain), n) {
+			t.Errorf("the sample names %s", n)
+		}
+	}
+	// A lower third, and a title with its subtitle, round-trip whole.
+	p := sample(t)
+	lower := timeline.Overlay{Text: "Jane Doe\nDirector", FadeIn: 300 * timeline.Millisecond, FadeOut: 300 * timeline.Millisecond, Color: "#ffffff"}.WithPreset(timeline.StyleLower, 1080, 1920)
+	title := timeline.Overlay{Text: "Catalan col·legi\n日本語 한국어 中文", Color: "#fbbf24"}.WithPreset(timeline.StyleTitle, 1920, 1080)
+	title.Color = "#fbbf24"
+	p, _, err = p.AddText("text-1", sec, 2*sec, lower)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, id, err := p.AddText("text-1", 2*sec, 2*sec, title)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err = p.SetFrame(1080, 1920)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := Save(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"plate": "bar"`, `"align": "left"`, `"valign": "bottom"`, `"style": "lower"`, `"style": "title"`, `"backdrop": true`} {
+		if strings.Count(string(data), want) != 1 {
+			t.Errorf("the file should have %s once:\n%s", want, data)
+		}
+	}
+	// The title is centered in the middle, the defaults, and so writes none of them.
+	if _, cl, _ := p.FindClip(id); cl.Overlay.Align != "" || cl.Overlay.VAlign != "" || cl.Overlay.Plate != "" || cl.Overlay.Backdrop {
+		t.Fatalf("a title: %+v", cl.Overlay)
+	}
+	back, err := Load(data)
+	if err != nil || !reflect.DeepEqual(p, back) {
+		t.Fatalf("round trip: %v\n%+v\n%+v", err, p, back)
+	}
+	if again, _ := Save(back); !bytes.Equal(again, data) {
+		t.Fatal("the file does not save as it was")
+	}
+	// A look this version does not know is refused, as a member is.
+	for name, bad := range map[string]string{
+		"align":     strings.Replace(string(data), `"align": "left"`, `"align": "justify"`, 1),
+		"valign":    strings.Replace(string(data), `"valign": "bottom"`, `"valign": "baseline"`, 1),
+		"plate":     strings.Replace(string(data), `"plate": "bar"`, `"plate": "glass"`, 1),
+		"style":     strings.Replace(string(data), `"style": "lower"`, `"style": "banner"`, 1),
+		"not text":  strings.Replace(string(data), `"align": "left"`, `"align": 1`, 1),
+		"misspelt":  strings.Replace(string(data), `"align": "left"`, `"aligned": "left"`, 1),
+		"uppercase": strings.Replace(string(data), `"align": "left"`, `"align": "Left"`, 1),
+	} {
+		if bad == string(data) {
+			t.Fatalf("%s: setup did not edit the file", name)
+		}
+		if _, err := Load([]byte(bad)); err == nil {
+			t.Errorf("a text look %s was accepted", name)
+		}
+	}
+	// A file of the first format with a look is a file of this one: the
+	// looks are not what made the second format.
+	first := strings.Replace(string(data), `"version": 2`, `"version": 1`, 1)
+	if _, err := Load([]byte(first)); err != nil {
+		t.Errorf("looks in a file of the first format: %v", err)
+	}
+}

@@ -37,6 +37,7 @@ const (
 	MenuDuplicate     = "duplicate"
 	MenuResetFades    = "reset-fades"
 	MenuDelete        = "delete"
+	MenuAddText       = "add-text"
 	MenuAddVideo      = "add-video-track"
 	MenuAddAudio      = "add-audio-track"
 	MenuAddMusic      = "add-music-track"
@@ -48,7 +49,7 @@ const (
 // which it selects: to cut it there or at the playhead, to set its sound
 // apart, mute it, copy it, take its fades off, delete it. On the header of
 // a track, or beside its clips: to add a track, and to mute or delete that
-// one. It offers nothing on the ruler, nor while a film is exported.
+// one; on a text track, also to add a text there. It offers nothing on the ruler, nor while a film is exported.
 func (c *Controller) Menu(x, y float32) []MenuItem {
 	defer c.flush()
 	if c.session != nil || x < 0 || y < RulerH {
@@ -62,7 +63,11 @@ func (c *Controller) Menu(x, y float32) []MenuItem {
 		c.selectClip(h.Clip)
 		return c.clipMenu(p, h.Clip, c.geo.T(x))
 	}
-	return c.trackMenu(p, h.Track)
+	at := c.geo.T(x)
+	if x < HeaderW { // on the header of the track, which has no time: the playhead's
+		at = c.playhead
+	}
+	return c.trackMenu(p, h.Track, at)
 }
 
 // MenuOf is the menu of a clip when there is no click to say where on it:
@@ -122,7 +127,7 @@ func (c *Controller) clipMenu(p timeline.Project, id string, at timeline.Us) []M
 		MenuItem{ID: MenuDelete, Label: c.T("Delete"), Key: "Del", Danger: true, run: func() { c.DeleteClip(id) }})
 }
 
-func (c *Controller) trackMenu(p timeline.Project, id string) []MenuItem {
+func (c *Controller) trackMenu(p timeline.Project, id string, at timeline.Us) []MenuItem {
 	full := func(k timeline.TrackKind) bool {
 		n := 0
 		for _, t := range p.Tracks {
@@ -132,11 +137,15 @@ func (c *Controller) trackMenu(p timeline.Project, id string) []MenuItem {
 		}
 		return n >= timeline.MaxLanes || len(p.Tracks) >= timeline.MaxTracks
 	}
-	items := []MenuItem{
+	var items []MenuItem
+	if tr, ok := p.Track(id); ok && tr.Kind == timeline.TrackText {
+		items = append(items, MenuItem{ID: MenuAddText, Label: c.T("Add text here"), run: func() { c.AddTextAt(at) }}, MenuItem{})
+	}
+	items = append(items, []MenuItem{
 		{ID: MenuAddVideo, Label: c.T("Add video track"), Disabled: full(timeline.TrackVideo), run: func() { c.AddTrack(timeline.TrackVideo) }},
 		{ID: MenuAddAudio, Label: c.T("Add audio track"), Disabled: full(timeline.TrackAudio), run: func() { c.AddTrack(timeline.TrackAudio) }},
 		{ID: MenuAddMusic, Label: c.T("Add music track"), Disabled: full(timeline.TrackMusic), run: func() { c.AddTrack(timeline.TrackMusic) }},
-	}
+	}...)
 	tr, ok := p.Track(id)
 	if !ok {
 		return items

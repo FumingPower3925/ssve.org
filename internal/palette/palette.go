@@ -103,6 +103,17 @@ const (
 	PlateAlpha = 0.85
 )
 
+// PlateLight is the light plate a dark text can stand on, and PlateLightAlpha
+// how much of the picture behind it it hides; TextInk is that dark text, and
+// TextBar the accent bar that stands at the edge of a lower third. The bar
+// is the accent of the site, as its mark has it.
+const (
+	PlateLight      = "#f7f5ef"
+	PlateLightAlpha = 0.88
+	TextInk         = MarkInk
+	TextBar         = MarkTile
+)
+
 // What the pages and the editor's interface share besides colours.
 const (
 	// Radius rounds the corners of controls, Panel those of panels and

@@ -165,7 +165,7 @@ func offered() map[string][]string {
 		refusals = append(refusals, err.Error())
 	}
 	return map[string][]string{
-		"n":                        append(editor.MediaFilters(), editor.TextPositions()...),
+		"n":                        slices.Concat(editor.MediaFilters(), editor.TextPresets(), editor.TextRows(), editor.TextColumns(), editor.TextBackdrops()),
 		"sw.Name":                  colors,
 		"editor.Formats()[i].Name": formats,
 		"f.Name":                   formats,

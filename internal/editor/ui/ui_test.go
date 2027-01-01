@@ -208,6 +208,14 @@ func loud(seconds, of int) []byte {
 	return peaks
 }
 
+// sameRect reports whether two rectangles are one, to a thousandth of a
+// unit: the height of a field that grows with its text is the sum of
+// lines, and is not the same number to the last bit in two computations.
+func sameRect(a, b gui.Rect) bool {
+	near := func(x, y float32) bool { return math.Abs(float64(x-y)) < 1e-3 }
+	return near(a.X, b.X) && near(a.Y, b.Y) && near(a.W, b.W) && near(a.H, b.H)
+}
+
 // TestPanelsFitTheWindow: whatever the width of the window, down to the
 // narrowest the editor is made for, and whatever the language, every panel
 // and every tool is inside it, whole, the transport says as much as it has
@@ -251,7 +259,7 @@ func TestPanelsFitTheWindow(t *testing.T) {
 			}, rail...) {
 				info := named(t, tt, name)
 				b := info.Bounds
-				if b != info.UnclippedBounds || b.W <= 0 || b.H <= 0 || b.X < 0 || b.Y < 0 || b.X+b.W > size.w || b.Y+b.H > size.h {
+				if !sameRect(b, info.UnclippedBounds) || b.W <= 0 || b.H <= 0 || b.X < 0 || b.Y < 0 || b.X+b.W > size.w || b.Y+b.H > size.h {
 					t.Errorf("%v × %v, %s: %s is at %v, of which %v shows", size.w, size.h, l, name, info.UnclippedBounds, b)
 				}
 			}
@@ -293,7 +301,7 @@ func TestPanelsFitTheWindow(t *testing.T) {
 				size float32
 			}
 			var segments []segment
-			for _, k := range editor.TextPositions() {
+			for _, k := range slices.Concat(editor.TextRows(), editor.TextColumns(), editor.TextBackdrops()) {
 				segments = append(segments, segment{say(k), 12})
 			}
 			for _, k := range editor.MediaFilters() {
@@ -1402,6 +1410,7 @@ func TestInspectorFollowsTheSelection(t *testing.T) {
 
 func TestTextIsEditedInTheInspector(t *testing.T) {
 	tt, c, _ := window(t, Options{}, video)
+	tt.Resize(1440, 900) // the whole inspector of a text, its fades too, is in view
 	value := func() string { return named(t, tt, "Overlay text").Value }
 	look := func() editor.TextLook {
 		cl, ok := c.SelectedText()
@@ -1432,7 +1441,8 @@ func TestTextIsEditedInTheInspector(t *testing.T) {
 	c.AddText(editor.DefaultText, editor.DefaultFade, editor.DefaultFade)
 	tt.Frame()
 	first := c.Selected()
-	if !tt.HasExactText("TEXT") || value() != editor.DefaultText || !tt.Checked("M") || !tt.Checked("Bottom") || !tt.Checked("White") || tt.Checked("Readable backdrop") {
+	if !tt.HasExactText("PRESET") || !tt.HasExactText("TEXT") || !tt.HasExactText("STYLE") || !tt.HasExactText("FADES") || value() != editor.DefaultText ||
+		!tt.Checked("Bottom") || !tt.Checked("Center") || !tt.Checked("White") || !tt.Checked("None") {
 		t.Fatalf("a new text in the inspector: %q, %v", value(), tt.Texts())
 	}
 	base := steps()
@@ -1478,22 +1488,80 @@ func TestTextIsEditedInTheInspector(t *testing.T) {
 	}
 
 	// The look, one choice at a time.
-	for _, pick := range []string{"L", "Top", "Coral", "Readable backdrop"} {
+	for _, pick := range []string{"Left", "Top", "Coral", "Accent"} {
 		if err := tt.Click(pick); err != nil {
 			t.Fatalf("%s: %v", pick, err)
 		}
 	}
-	if got := look(); got != (editor.TextLook{Size: 2, Position: 2, Color: 4, Backdrop: true}) {
+	if got := look(); got != (editor.TextLook{Row: 0, Column: 0, Color: 3, Backdrop: 3}) {
 		t.Fatalf("the look is %+v", got)
 	}
-	if !tt.Checked("L") || tt.Checked("M") || !tt.Checked("Top") || !tt.Checked("Coral") || !tt.Checked("Readable backdrop") || !tt.HasExactText("On") {
+	if !tt.Checked("Left") || tt.Checked("Center") || !tt.Checked("Top") || !tt.Checked("Coral") || !tt.Checked("Accent") || tt.Checked("None") {
 		t.Fatalf("the controls do not show the look: %v", tt.Texts())
 	}
 	c.Undo() // the backdrop
 	c.Undo() // the colour
 	tt.Frame()
-	if got := look(); got != (editor.TextLook{Size: 2, Position: 2}) || tt.Checked("Readable backdrop") || !tt.Checked("White") || !tt.HasExactText("Off") {
+	if got := look(); got != (editor.TextLook{Row: 0, Column: 0, Color: 0, Backdrop: 0}) || tt.Checked("Accent") || !tt.Checked("White") || !tt.Checked("None") {
 		t.Fatalf("after two undos the look is %+v", got)
+	}
+	// A preset is one click, and the fields stay open to change.
+	if err := tt.Click("Lower third"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if got := look(); got != (editor.TextLook{Row: 2, Column: 0, Color: 0, Backdrop: 3}) {
+		t.Fatalf("the look after the preset is %+v", got)
+	}
+	if err := tt.Click("Right"); err != nil {
+		t.Fatal(err)
+	}
+	if cl, _ := c.SelectedText(); cl.Overlay.Style != timeline.StyleLower || cl.Overlay.Align != timeline.AlignRight || !tt.Checked("Right") || !tt.Checked("Accent") {
+		t.Fatalf("a field changed after a preset: %+v", cl.Overlay)
+	}
+	c.Undo()
+	c.Undo() // the alignment, and the preset
+	tt.Frame()
+
+	// The words may be of several lines: Enter breaks a line, all of it one
+	// step of history.
+	was := steps()
+	if err := tt.Focus("Overlay text"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Key(gui.Cmd, gui.KeyA)
+	tt.Type("Jane Doe")
+	tt.Key(0, gui.KeyEnter)
+	tt.Type("Director")
+	if words() != "Jane Doe\nDirector" || c.Playing() {
+		t.Fatalf("two lines typed: %q", words())
+	}
+	if err := tt.Focus("Fade in time"); err != nil {
+		t.Fatal(err)
+	}
+	if got := steps(); got != was+1 {
+		t.Fatalf("two lines are %d steps, not one", got-was)
+	}
+
+	// A drag of the size slider is one step, in whole steps of the slider, and the slider follows undo.
+	size := named(t, tt, "Text size")
+	sb := size.Bounds
+	sy := sb.Y + sb.H/2
+	tt.Press(gui.Point{X: sb.X + sb.W/4, Y: sy}, 0)
+	for _, f := range []float32{0.3, 0.5, 0.7, 0.6} {
+		tt.MoveTo(gui.Point{X: sb.X + sb.W*f, Y: sy})
+	}
+	tt.Release(gui.Point{X: sb.X + sb.W*0.6, Y: sy})
+	if cl, _ := c.SelectedText(); cl.Overlay.Size <= 0.05 || cl.Overlay.Size >= timeline.MaxTextSize || math.Abs(cl.Overlay.Size/timeline.TextSizeStep-math.Round(cl.Overlay.Size/timeline.TextSizeStep)) > 1e-6 {
+		t.Fatalf("a drag of the size left %v", cl.Overlay.Size)
+	}
+	if got := steps(); got != was+2 {
+		t.Fatalf("the size drag made %d steps, want one", got-was-1)
+	}
+	c.Undo()
+	tt.Frame()
+	if got := named(t, tt, "Text size").Now; math.Abs(got-8) > 1e-6 {
+		t.Fatalf("after undo the size slider reads %v, want 8", got)
 	}
 
 	// A drag of a fade's slider is one step, and a fade never outlasts the clip.
@@ -1525,12 +1593,12 @@ func TestTextIsEditedInTheInspector(t *testing.T) {
 	c.Seek(4 * sec)
 	c.AddText("Chapter two", 0, 0)
 	tt.Frame()
-	if value() != "Chapter two" || !tt.Checked("M") || !tt.Checked("Bottom") || !tt.HasExactText("0:04.0 · 3.0s long") {
+	if value() != "Chapter two" || !tt.Checked("Center") || !tt.Checked("Bottom") || !tt.HasExactText("0:04.0 · 3.0s long") {
 		t.Fatalf("second clip: %q %v", value(), tt.Texts())
 	}
 	c.Select(first)
 	tt.Frame()
-	if value() != "Sea side sunset" || !tt.Checked("L") || !tt.Checked("Top") {
+	if value() != "Jane Doe\nDirector" || !tt.Checked("Left") || !tt.Checked("Top") {
 		t.Fatalf("first clip again: %q", value())
 	}
 	// A clip of media has no words to type.
@@ -2210,7 +2278,7 @@ func TestNamesHaveTheirRoom(t *testing.T) {
 		// The names of the inspector's rows have a column as wide as the
 		// longest of them.
 		column := v.nameColumn()
-		for _, key := range []string{"Track", "Start", "Mute", "In", "Out", "Size", "Position", "Color", "Backdrop"} {
+		for _, key := range []string{"Track", "Start", "Mute", "In", "Out", "Size", "Position", "Align", "Color", "Backdrop"} {
 			if w := width(say(key), 12, s.Regular); w > column || column < nameMin || column > nameMax {
 				t.Errorf("%s: %q is %v wide in a column of %v", l, say(key), w, column)
 			}
@@ -2234,17 +2302,26 @@ func TestNamesHaveTheirRoom(t *testing.T) {
 		// kinds of media in one row, the places and the sizes of a text
 		// and those of the film beside their name or under it.
 		for _, sh := range []struct{ media, side float32 }{{mediaW, sideW}, {mediaNarrow, sideNarrow}, {sideNarrow, sideNarrow}} {
-			var kinds, places []string
+			var kinds, rows, columns, backdrops, presets []string
 			for _, k := range editor.MediaFilters() {
 				kinds = append(kinds, say(k))
 			}
-			for _, k := range editor.TextPositions() {
-				places = append(places, say(k))
+			for _, k := range editor.TextRows() {
+				rows = append(rows, say(k))
+			}
+			for _, k := range editor.TextColumns() {
+				columns = append(columns, say(k))
+			}
+			for _, k := range editor.TextBackdrops() {
+				backdrops = append(backdrops, say(k))
+			}
+			for _, k := range editor.TextPresets() {
+				presets = append(presets, say(k))
 			}
 			if _, all := v.needs(11, kinds); all > sh.media-panelEdge {
 				t.Errorf("%s: the kinds of media need %v of the %v a panel %v wide has", l, all, sh.media-panelEdge, sh.media)
 			}
-			for _, labels := range [][]string{places, editor.TextSizes(), {"1080p", "720p", "9:16", "1:1", "4:5"}, {say("Fit"), say("Fill")}} {
+			for _, labels := range [][]string{presets, rows, columns, backdrops, {"1080p", "720p", "9:16", "1:1", "4:5"}, {say("Fit"), say("Fill")}} {
 				if _, all := v.needs(12, labels); all > sh.side-panelEdge {
 					t.Errorf("%s: %q need %v of the %v a panel %v wide has", l, labels, all, sh.side-panelEdge, sh.side)
 				}

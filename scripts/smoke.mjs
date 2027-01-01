@@ -48,7 +48,14 @@
 //      Traditional), Japanese and Korean among them;
 //  11. canvas aspect ratio presets (4:5 portrait, 9:16 vertical) and clip
 //      transform controls (Fit/Fill, Rotate 90°, Flip H, Flip V, Reset)
-//      render identically in live preview and WebCodecs MP4 export.
+//      render identically in live preview and WebCodecs MP4 export;
+//  12. a text is made a lower third, and another a title, in the inspector:
+//      its preset, its multi-line words, its place and its backdrop are
+//      changed and undone; the words are drawn, on their backdrop, where the
+//      look says (at the bottom left of a wide film, inside the margins of a
+//      vertical one) and as much as the fades let through, in the preview and
+//      in the film that is exported alike; a text is added from the right
+//      click on the text track; a text has no transform in the inspector.
 //
 // Any error on a page fails the check: an exception, console.error, a failed
 // or refused request, a crash of the Go program.
@@ -333,6 +340,48 @@ const inPage = {
     let n = 0;
     for (let i = 0; i < d.length; i += 4) if (Math.abs(d[i] - like[0]) <= 60 && Math.abs(d[i + 1] - like[1]) <= 60 && Math.abs(d[i + 2] - like[2]) <= 60) n++;
     return { shape: c.width / c.height, spots: spots.map(([fx, fy]) => at(fx, fy)), like: n / (d.length / 4) };
+  })`,
+  // boxes is where the words and their backdrop are in the preview of
+  // a film: the smallest rectangle (as fractions of the film's width and
+  // height) that holds the pixels lighter than light, and the one that holds
+  // those darker than dark, or null if there are none of either.
+  boxes: `((light, dark) => {
+    const c = document.getElementById('preview');
+    if (!c || getComputedStyle(c).display === 'none' || !c.width) return null;
+    const s = SSVEGo.state().value, k = Math.min(c.width / s.width, c.height / s.height), x0 = (c.width - s.width * k) / 2, y0 = (c.height - s.height * k) / 2;
+    const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+    const bright = { x0: 2, y0: 2, x1: -1, y1: -1, n: 0 }, shade = { x0: 2, y0: 2, x1: -1, y1: -1, n: 0 };
+    const grow = (b, x, y) => { b.x0 = Math.min(b.x0, x); b.y0 = Math.min(b.y0, y); b.x1 = Math.max(b.x1, x); b.y1 = Math.max(b.y1, y); b.n++; };
+    for (let y = Math.ceil(y0) + 1; y < y0 + s.height * k - 1; y++) for (let x = Math.ceil(x0) + 1; x < x0 + s.width * k - 1; x++) {
+      const i = 4 * (y * c.width + x), l = (d[i] + d[i + 1] + d[i + 2]) / 3, fx = (x - x0) / (s.width * k), fy = (y - y0) / (s.height * k);
+      if (l >= light) grow(bright, fx, fy); else if (l <= dark) grow(shade, fx, fy);
+    }
+    return { bright: bright.n ? bright : null, shade: shade.n ? shade : null };
+  })`,
+  // filmBoxes is boxes for a film file given to the input #smoke-film: at
+  // each of some times, and with the colors at some spots of the picture.
+  filmBoxes: `(async (times, spots, light, dark) => {
+    const file = document.getElementById('smoke-film').files[0];
+    const v = document.createElement('video'); v.muted = true; v.preload = 'auto';
+    v.src = URL.createObjectURL(file);
+    await new Promise((res, rej) => { v.onloadeddata = res; v.onerror = () => rej(new Error('the film does not play: ' + (v.error && v.error.message))); setTimeout(() => rej(new Error('the film did not load')), 20000); });
+    const W = 400, H = Math.round((W * v.videoHeight) / v.videoWidth), out = [];
+    const c = document.createElement('canvas'); c.width = W; c.height = H; const x = c.getContext('2d', { willReadFrequently: true });
+    for (const t of times) {
+      await new Promise((res, rej) => { v.onseeked = res; setTimeout(() => rej(new Error('the film did not seek to ' + t)), 20000); v.currentTime = t; });
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      x.drawImage(v, 0, 0, W, H);
+      const d = x.getImageData(0, 0, W, H).data;
+      const bright = { x0: 2, y0: 2, x1: -1, y1: -1, n: 0 }, shade = { x0: 2, y0: 2, x1: -1, y1: -1, n: 0 };
+      const grow = (b, fx, fy) => { b.x0 = Math.min(b.x0, fx); b.y0 = Math.min(b.y0, fy); b.x1 = Math.max(b.x1, fx); b.y1 = Math.max(b.y1, fy); b.n++; };
+      for (let yy = 1; yy < H - 1; yy++) for (let xx = 1; xx < W - 1; xx++) {
+        const i = 4 * (yy * W + xx), l = (d[i] + d[i + 1] + d[i + 2]) / 3;
+        if (l >= light) grow(bright, xx / W, yy / H); else if (l <= dark) grow(shade, xx / W, yy / H);
+      }
+      const at = (fx, fy) => { const i = 4 * (Math.min(H - 1, Math.floor(fy * H)) * W + Math.min(W - 1, Math.floor(fx * W))); return [d[i], d[i + 1], d[i + 2]]; };
+      out.push({ bright: bright.n ? bright : null, shade: shade.n ? shade : null, spots: spots.map(([fx, fy]) => at(fx, fy)) });
+    }
+    return out;
   })`,
   // watch plays a film file given to the input #smoke-film: the color in
   // its middle at some times, at other spots of the picture if asked (each
@@ -1573,6 +1622,169 @@ async function run() {
     await key('z', CTRL, `s.tracks.find((t) => t.id === 'video-1').clips[0].transform?.rotation === 90`, what + ': Ctrl+Z to restore transform');
   }
 
+
+  /* 12. A lower third and a title: their look, their words, their fades, in the preview and in the film. */
+  {
+    const what = 'text';
+    const lum = (c) => (c[0] + c[1] + c[2]) / 3;
+    const within = (v, lo, hi) => typeof v === 'number' && v >= lo && v <= hi;
+    // In a window of 1440 by 900, in which all of the inspector of a text is in view.
+    await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+    // A picture of mid, plain blue (lighter than any backdrop, darker than any word) as the film.
+    await editor(base);
+    await ev(`(async () => {
+      const c = document.createElement('canvas'); c.width = 1280; c.height = 720;
+      const x = c.getContext('2d'); x.fillStyle = '#3c82d2'; x.fillRect(0, 0, 1280, 720);
+      ${inPage.choose}('file-input', [new File([await new Promise((r) => c.toBlob(r, 'image/png'))], 'sea.png', { type: 'image/png' })]);
+    })()`);
+    await did('s.clips === 1', what + ': the picture to be added', 30000);
+
+    // A text is added from the right click on the text track, at the place of the click.
+    await openMenu(await spot('text-1', 3 * SECOND));
+    await press('ArrowDown'); await sleep(70);
+    await press('Enter');
+    await did(`s.clips === 2 && s.tracks[0].clips.length === 1`, what + ': "Add text here" to add a text on the text track');
+    const made = clipsOn(await state(), 'text-1')[0];
+    check(Math.abs(made.start - 3 * SECOND) < SECOND / 4 && made.overlay.text === 'Your title' && made.overlay.valign === 'bottom' && !made.overlay.style, what + ': the text the track menu adds: ' + JSON.stringify(made));
+    await click('button[data-cmd="undo"]');
+    await did('s.clips === 1', what + ': Undo to take the text away');
+    await click('button[data-cmd="redo"]');
+    await did('s.clips === 2', what + ': Redo to bring the text back');
+    await click('button[data-cmd="undo"]');
+    await did('s.clips === 1', what + ': Undo to take the text away again');
+
+    // The same text, from the bar, at the start of the film: it is selected, and the inspector is its own.
+    await toEditor();
+    await key('Home', 0, 's.playhead === 0', what + ': Home to go to the start');
+    await click('button[data-cmd="text"]');
+    await did('s.clips === 2', what + ': Add text to add a text');
+    const id = clipsOn(await state(), 'text-1')[0].id;
+    await did(`s.selected === ${JSON.stringify(id)} && 'text-preset-1' in s.places && !('transform-fit' in s.places)`, what + ': the inspector of a text, which has no transform');
+
+    // A preset is one click: the lower third stands bottom left, on a bar.
+    await clickAt(await named('text-preset-1'));
+    await did(`(() => { const o = s.tracks[0].clips[0].overlay; return o.style === 'lower' && o.align === 'left' && o.valign === 'bottom' && o.plate === 'bar' && o.backdrop === true && o.x === 0.07 && o.y === 0.93 && o.color === '#ffffff'; })()`, what + ': Lower third to set the look of a lower third');
+    // Every field stays open to change, and each change is a step of history.
+    await clickAt(await named('text-backdrop-1'));
+    await did(`(() => { const o = s.tracks[0].clips[0].overlay; return o.backdrop === true && !o.plate && o.style === 'lower'; })()`, what + ': a dark backdrop after the preset');
+    await clickAt(await named('text-backdrop-2'));
+    await did(`(() => { const o = s.tracks[0].clips[0].overlay; return o.backdrop === true && o.plate === 'light' && o.color === '#16130c'; })()`, what + ': a light backdrop, and the ink that reads on it');
+    await clickAt(await named('text-backdrop-3'));
+    await did(`(() => { const o = s.tracks[0].clips[0].overlay; return o.plate === 'bar' && o.color === '#ffffff'; })()`, what + ': the bar, with white words again');
+    await clickAt(await named('text-color-2'));
+    await did(`s.tracks[0].clips[0].overlay.color === '#fbbf24'`, what + ': the amber swatch');
+    await click('button[data-cmd="undo"]');
+    await did(`s.tracks[0].clips[0].overlay.color === '#ffffff'`, what + ': Undo to take the colour back');
+    await clickAt(await named('text-column-2'));
+    await did(`(() => { const o = s.tracks[0].clips[0].overlay; return o.align === 'right' && o.x === 0.93 && o.style === 'lower'; })()`, what + ': right alignment after the preset');
+    await clickAt(await named('text-column-0'));
+    await did(`s.tracks[0].clips[0].overlay.align === 'left' && s.tracks[0].clips[0].overlay.x === 0.07`, what + ': left alignment again');
+
+    // The words, of two lines: typed in the field, Enter for the line break.
+    await clickAt(await named('text-words'));
+    await press('a', CTRL);
+    await send('Input.insertText', { text: 'Jane Doe' });
+    await press('Enter');
+    await send('Input.insertText', { text: 'Film Director' });
+    await did(`s.tracks[0].clips[0].overlay.text === 'Jane Doe\\nFilm Director'`, what + ': two lines of words typed in the field');
+    await click('button[data-cmd="undo"]');
+    await did(`s.tracks[0].clips[0].overlay.text === 'Your title'`, what + ': Undo to take all the typing back in one step');
+    await click('button[data-cmd="redo"]');
+    await did(`s.tracks[0].clips[0].overlay.text === 'Jane Doe\\nFilm Director'`, what + ': Redo to bring the typing back');
+    const lower = clipsOn(await state(), 'text-1')[0].overlay;
+    results.text = { lower };
+
+    // The preview: a quarter of a second in, the backdrop is half in; a second in, it is all in.
+    // A click on the clip leaves the field of the words, and keeps the clip selected.
+    await clickAt(await spot('text-1', SECOND));
+    await did(`s.selected === ${JSON.stringify(id)}`, what + ': a click on the text clip to select it');
+    await toEditor();
+    for (let i = 0; i < 7; i++) await press('ArrowRight');
+    await did('s.playhead > 230000 && s.playhead < 240000', what + ': seven frames on');
+    const MID = `${inPage.boxes}(225, 45)`;
+    await key('ArrowRight', SHIFT, 's.playhead > 1200000', what + ': a second on');
+    await until(`(() => { const r = ${MID}; return !!r && !!r.bright && !!r.shade; })()`, 20000, what + ': the lower third to show in the preview');
+    const bar = await ev(MID);
+    check(!!bar && !!bar.bright && !!bar.shade, what + ': the preview shows no words or no backdrop: ' + JSON.stringify(bar));
+    // Bottom left, inside the safe margin: the backdrop stands 7% in from the left and the bottom, the words inside it.
+    const b = bar.shade, w = bar.bright;
+    check(within(b.x0, 0.06, 0.08) && within(b.y1, 0.915, 0.94) && b.x1 < 0.55 && b.y0 > 0.77 && w.x0 > b.x0 && w.x1 < b.x1 && w.y0 > b.y0 && w.y1 < b.y1,
+      what + ': the preview\'s lower third is not bottom left: backdrop ' + JSON.stringify(b) + ', words ' + JSON.stringify(w));
+    // The colors at the left of the backdrop (its bar, and the card beside it) at full and at half.
+    const card = [b.x0 + 0.012, (b.y0 + b.y1) / 2], accent = [b.x0 - 0.003, (b.y0 + b.y1) / 2];
+    const spotsNow = `${inPage.seen}(${JSON.stringify([card, accent])}, [0, 0, 0])`;
+    const full = await ev(spotsNow);
+    check(lum(full.spots[0]) < 50 && near(full.spots[1], [212, 144, 42]), what + ': the card and the bar of the lower third at full: ' + JSON.stringify(full.spots));
+    await toEditor();
+    await key('Home', 0, 's.playhead === 0', what + ': Home to go to the start');
+    for (let i = 0; i < 7; i++) await press('ArrowRight');
+    await did('s.playhead > 230000 && s.playhead < 240000', what + ': seven frames on, again');
+    await until(`(() => { const p = ${spotsNow}; return !!p && p.spots[0][2] < 180 && p.spots[0][2] > 60; })()`, 20000, what + ': the fading lower third to show in the preview');
+    const half = await ev(spotsNow);
+    // Its fade is half way: what shows of the card is between the film and the card.
+    check(lum(half.spots[0]) > lum(full.spots[0]) + 25 && lum(half.spots[0]) < lum([60, 130, 210]) - 25, what + ': mid-fade in the preview: the card is ' + JSON.stringify(half.spots[0]) + ' and at full ' + JSON.stringify(full.spots[0]));
+    results.text.preview = { backdrop: b, words: w, card: full.spots[0], mid: half.spots[0], bar: full.spots[1] };
+
+    // The film exported has the same look, at the same place, with the same fade.
+    const lowerFilm = await exportFilm(seen, 'lower third');
+    await setFiles('#smoke-film', [lowerFilm]);
+    const film = await ev(`${inPage.filmBoxes}([0.2333, 1.2333, 4.5], ${JSON.stringify([card])}, 225, 45)`);
+    results.text.film = film.map((f) => ({ words: f.bright && { x0: +f.bright.x0.toFixed(3), y0: +f.bright.y0.toFixed(3), x1: +f.bright.x1.toFixed(3), y1: +f.bright.y1.toFixed(3) }, spot: f.spots[0] }));
+    {
+      const [mid, whole, after] = film, fb = whole.shade, fw = whole.bright;
+      check(!!fb && !!fw && within(fb.x0, 0.055, 0.085) && within(fb.y1, 0.91, 0.945) && fb.x1 < 0.56 && fb.y0 > 0.79 && fw.x0 > fb.x0 && fw.x1 < fb.x1 && fw.y0 > fb.y0 && fw.y1 < fb.y1,
+        what + ': the exported lower third is not bottom left, inside its backdrop: backdrop ' + JSON.stringify(fb) + ', words ' + JSON.stringify(fw));
+      check(lum(whole.spots[0]) < 60 && lum(mid.spots[0]) > lum(whole.spots[0]) + 20 && lum(mid.spots[0]) < lum([60, 130, 210]) - 20,
+        what + ': the exported fade: the card is ' + JSON.stringify(mid.spots[0]) + ' at a quarter second and ' + JSON.stringify(whole.spots[0]) + ' at full');
+      check(!after.bright && !after.shade && near(after.spots[0], [60, 130, 210]), what + ': the lower third is still there after its clip: ' + JSON.stringify(after));
+    }
+
+    /* The title, in a vertical film: long words, wrapped inside the margins, centered. */
+    await toEditor();
+    await key('Escape', 0, `s.selected === ''`, what + ': Escape to inspect the film');
+    await clickAt(await named('format-9:16'));
+    await did('s.width === 1080 && s.height === 1920', what + ': the vertical format');
+    await toEditor();
+    await key('Home', 0, 's.playhead === 0', what + ': Home to go to the start');
+    for (let i = 0; i < 3; i++) await key('ArrowRight', SHIFT, `s.playhead === ${(i + 1) * SECOND}`, what + ': a second on');
+    await click('button[data-cmd="text"]');
+    await did('s.clips === 3', what + ': Add text to add a title');
+    const titleId = clipsOn(await state(), 'text-1').find((c) => c.start === 3 * SECOND).id;
+    await did(`s.selected === ${JSON.stringify(titleId)} && 'text-preset-0' in s.places`, what + ': the title to be selected');
+    await clickAt(await named('text-preset-0'));
+    await did(`(() => { const o = s.tracks[0].clips.find((c) => c.id === ${JSON.stringify(titleId)}).overlay; return o.style === 'title' && !o.backdrop && !o.align && !o.valign && o.x === 0.5 && o.y === 0.5 && o.size > 0.04 && o.size < 0.09; })()`, what + ': Title to set the look of a title, smaller in a tall film');
+    await clickAt(await named('text-words'));
+    await press('a', CTRL);
+    await send('Input.insertText', { text: 'A long title that has to wrap inside the margins' });
+    await press('Enter');
+    await send('Input.insertText', { text: 'Català col·legi 日本語 한국어 中文' });
+    await did(`s.tracks[0].clips.find((c) => c.id === ${JSON.stringify(titleId)}).overlay.text === 'A long title that has to wrap inside the margins\\nCatalà col·legi 日本語 한국어 中文'`, what + ': the words of the title');
+    await clickAt(await spot('text-1', 4 * SECOND));
+    await toEditor();
+    await key('ArrowRight', SHIFT, 's.playhead === 4000000', what + ': a second on');
+    await until(`(() => { const r = ${inPage.boxes}(225, 45); return !!r && !!r.bright; })()`, 20000, what + ': the title to show in the preview');
+    const title = await ev(`${inPage.boxes}(225, 45)`);
+    const tw = title && title.bright;
+    // Several lines, centered, inside the margins, in the middle of the film.
+    check(!!tw && within(tw.x0, 0.065, 0.3) && within(tw.x1, 0.7, 0.935) && Math.abs((tw.x0 + tw.x1) / 2 - 0.5) < 0.04 && tw.y1 - tw.y0 > 0.08 && within((tw.y0 + tw.y1) / 2, 0.4, 0.6),
+      what + ': the title in the preview: ' + JSON.stringify(tw));
+    results.text.title = { preview: tw };
+    const titleFilm = await exportFilm(seen, 'title');
+    await setFiles('#smoke-film', [titleFilm]);
+    const tf = await ev(`${inPage.filmBoxes}([4.0], [], 225, 45)`);
+    const fw2 = tf[0].bright;
+    check(!!fw2 && within(fw2.x0, 0.06, 0.3) && within(fw2.x1, 0.7, 0.94) && Math.abs((fw2.x0 + fw2.x1) / 2 - 0.5) < 0.04 && fw2.y1 - fw2.y0 > 0.08 && within((fw2.y0 + fw2.y1) / 2, 0.4, 0.6) &&
+      Math.abs(fw2.x0 - tw.x0) < 0.03 && Math.abs(fw2.x1 - tw.x1) < 0.03 && Math.abs(fw2.y0 - tw.y0) < 0.03 && Math.abs(fw2.y1 - tw.y1) < 0.03,
+    what + ': the exported title is not the title of the preview: ' + JSON.stringify(fw2) + ' and ' + JSON.stringify(tw));
+    results.text.title.film = fw2;
+
+    // The other clips show their transform again; the text's inspector returns with its clip.
+    await clickAt(await spot('video-1', SECOND));
+    await did(`s.selected !== ${JSON.stringify(titleId)} && 'transform-fit' in s.places && !('text-preset-0' in s.places)`, what + ': a clip of media to have its transform and no text inspector');
+    await clickAt(await spot('text-1', 5 * SECOND));
+    await did(`s.selected === ${JSON.stringify(titleId)} && 'text-preset-0' in s.places && !('transform-fit' in s.places)`, what + ': the title to have its inspector again');
+  }
+
   check(await ev(`document.getElementById('fatal').hidden`), 'the editor says it stopped');
 }
 
@@ -1624,5 +1836,5 @@ console.log(JSON.stringify(results, null, 2));
 if (process.env.SMOKE_LOGS) console.log(consoleLines.join('\n'));
 if (problems.length) console.log('ERRORS ON THE PAGES:\n  ' + [...new Set(problems)].join('\n  '));
 if (failures.length) console.log('FAILED:\n  ' + failures.join('\n  '));
-if (!problems.length && !failures.length) console.log('ok: headers, start, look, hand-over, bar, keys, malformed calls, five exports that play (four with sound, one square with text on four tracks, one cut by hand on six), cancel, save, open and relink, a project of the first format, the media list, the blade, snapping, the menus, tracks, fades, a silent playhead, and eleven languages');
+if (!problems.length && !failures.length) console.log('ok: headers, start, look, hand-over, bar, keys, malformed calls, five exports that play (four with sound, one square with text on four tracks, one cut by hand on six, a lower third and a title in two more), cancel, save, open and relink, a project of the first format, the media list, the blade, snapping, the menus, tracks, fades, a silent playhead, texts with looks, fades and backdrops, and eleven languages');
 process.exitCode = problems.length || failures.length ? 1 : 0;

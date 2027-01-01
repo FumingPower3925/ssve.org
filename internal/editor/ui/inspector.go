@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 
 	"github.com/FumingPower3925/ssve.org/internal/editor"
@@ -60,6 +61,7 @@ func (v *view) inspector(place s.Attr) {
 		gui.DynamicOn(v.subject, func(subject string) {
 			v.unname("format-")
 			v.unname("transform-")
+			v.unname("text-")
 			v.nameW = v.nameColumn()
 			gui.Column().Style(s.Of(s.Width(s.Fill), s.Padding(panelPad), s.Gap(6))).Children(func() {
 				switch {
@@ -92,7 +94,7 @@ func (v *view) nameColumn() float32 {
 	w := float32(nameMin)
 	for _, name := range []string{v.t("Track"), v.t("Start"), v.t("Mute"), v.t("In"), v.t("Out"),
 		v.t("Scale"), v.t("Rotate"), v.t("Flip"),
-		v.t("Size"), v.t("Position"), v.t("Color"), v.t("Backdrop")} {
+		v.t("Size"), v.t("Position"), v.t("Align"), v.t("Color"), v.t("Backdrop")} {
 		w = max(w, v.wide(name, 12, s.Regular)+2)
 	}
 	return min(w, nameMax)
@@ -241,18 +243,27 @@ func (v *view) inspectFilm() {
 
 // when says where on the timeline the selected clip is, and how long.
 func (v *view) when() {
-	v.fact(v.t("Start"), func() string {
-		_, cl := v.selectedClip()
-		return editor.FormatTime(cl.Start) + " · " + v.t("%s long", v.c.Length(cl.Duration))
-	})
+	v.fact(v.t("Start"), v.whenIs)
+}
+
+// whenIs is where the selected clip starts and how long it is, in words.
+func (v *view) whenIs() string {
+	_, cl := v.selectedClip()
+	return editor.FormatTime(cl.Start) + " · " + v.t("%s long", v.c.Length(cl.Duration))
 }
 
 // legend is the name of a part of the inspector, with a line drawn from it
 // to the edge of the panel.
-func legend(name string) {
-	gui.Row().Style(s.Of(rowStyle, s.Width(s.Fill), s.MinHeight(16))).Children(func() {
+func legend(name string) { legendWith(name, nil) }
+
+// legendWith is a legend that ends with a note, written small after the line.
+func legendWith(name string, note func() string) {
+	gui.Row().Style(s.Of(rowStyle, s.Width(s.Fill), s.MinHeight(16), s.Gap(6))).Children(func() {
 		gui.Text(caps(name)).Style(s.Of(heading, s.FontSize(9.5), s.NoShrink(true)))
 		gui.Box().Style(s.Of(hairline, s.Width(0), s.Grow(1), s.NoShrink(false)))
+		if note != nil {
+			gui.Text(note).Style(s.Of(small, mono, s.FontSize(10.5), s.SingleLine(true), s.NoShrink(true)))
+		}
 	})
 }
 
@@ -416,9 +427,10 @@ func (v *view) inspectClip() {
 	gui.Text(v.t("Drag the clip to move it, an end to trim it, a top corner to fade it. Right-click it to split, duplicate or delete it.")).Style(s.Of(small, s.LineHeight(1.5)))
 }
 
-// inspectText is the inspector of a text overlay: its words and its look.
-// Each control changes the project as the user moves it, and follows the
-// project when undo, redo or a drag change the clip underneath.
+// inspectText is the inspector of a text overlay, in four parts: a preset to
+// begin from, the words, the style (size, place, colour, backdrop) and the
+// fades. Each control changes the project as the user moves it, and follows
+// the project when undo, redo or a drag change the clip underneath.
 func (v *view) inspectText() {
 	c := v.c
 	// now is the overlay as the project has it, for a handler to read;
@@ -434,37 +446,86 @@ func (v *view) inspectText() {
 	first := now()
 	chosen := editor.LookOf(first)
 
-	gui.Text(caps(v.t("Text"))).Style(heading)
+	// The parts of a text's inspector stand closer than those of the other
+	// inspectors', so that more of it is in view without scrolling.
+	gui.Column().Style(s.Of(s.Width(s.Fill), s.Gap(4))).Children(func() { v.inspectTextParts(now, overlay, look, first, chosen) })
+}
 
+// inspectTextParts is what inspectText shows: the preset, the words, the
+// style and the fades.
+func (v *view) inspectTextParts(now func() timeline.Overlay, overlay func() timeline.Overlay, look func() editor.TextLook, first timeline.Overlay, chosen editor.TextLook) {
+	c := v.c
+	legend(v.t("Preset"))
+	presets := editor.TextPresets()
+	tips := []string{
+		v.t("A large centered headline; a second line is its subtitle"),
+		v.t("A name at the bottom left on a bar; a second line is its role"),
+		v.t("A subtitle bar at the bottom center"),
+	}
+	for i, n := range presets {
+		presets[i] = v.t(n)
+	}
+	each, _ := v.needs(11, presets)
+	gui.Row().Style(s.Of(s.Width(s.Fill), s.Gap(4))).Children(func() {
+		for i, n := range presets {
+			v.name("text-preset-"+strconv.Itoa(i), gui.Button(n).Label(n).Tooltip(tips[i]).
+				Style(s.Of(tiny, s.Padding(4, 2), s.Width(0), s.Grow(each[i]), s.SingleLine(true))).
+				OnClick(func() { c.ApplyTextPreset(i) }))
+		}
+	})
+
+	legendWith(v.t("Text"), v.whenIs)
 	words := gui.NewSignal(first.Text)
 	gui.Watch(func() string { return overlay().Text }, func(now, _ string) { words.Set(now) })
-	gui.TextInput(words).Placeholder(v.t(editor.DefaultText)).MaxLength(1000).
+	v.name("text-words", gui.TextArea(words).Placeholder(v.t(editor.DefaultText)).MaxLength(1000).Lines(1, 4).
 		OnChange(func() { c.SetText(words.Peek()) }).
-		Label(v.t("Overlay text")).Style(s.Of(s.Width(s.Fill), s.FontSize(13))).
+		Label(v.t("Overlay text")).Style(s.Of(s.Width(s.Fill), s.FontSize(13), s.MinHeight(0))).
 		OnFocus(func(in bool) {
 			if !in { // the typing is one step of history, and blank words are not kept
 				c.EndEdit()
 				words.Set(now().Text)
 			}
-		})
+		}))
 
-	size := gui.NewSignal(chosen.Size)
-	gui.Watch(func() int { return look().Size }, func(i, _ int) { size.Set(i) })
-	v.choice(v.t("Size"), v.t("Text size"), size, editor.TextSizes(), func() {
-		c.SetTextSize(size.Peek())
-		size.Set(editor.LookOf(now()).Size)
+	legend(v.t("Style"))
+	size := gui.NewSignal(first.Size * 100)
+	gui.Watch(func() float64 { return overlay().Size * 100 }, func(x, _ float64) { size.Set(x) })
+	v.field(v.t("Size"), func() {
+		slider(size, timeline.MinTextSize*100, timeline.MaxTextSize*100, timeline.TextSizeStep*100).Label(v.t("Text size")).
+			Style(s.Of(s.Width(0), s.Grow(1))).
+			OnChange(func() {
+				c.SetTextSize(size.Peek() / 100)
+				size.Set(now().Size * 100) // what the project took
+			}).
+			OnPress(v.hold).
+			OnFocus(func(in bool) {
+				if !in {
+					c.EndEdit()
+				}
+			})
+		gui.Text(func() string { return fmt.Sprintf("%.1f%%", size.Get()) }).
+			Style(s.Of(small, mono, s.Width(38), s.TextAlign(s.End), s.NoShrink(true)))
 	})
 
-	place := gui.NewSignal(chosen.Position)
-	gui.Watch(func() int { return look().Position }, func(i, _ int) { place.Set(i) })
-	places := editor.TextPositions()
-	for i, n := range places {
-		places[i] = v.t(n)
+	words3 := func(names []string) []string {
+		out := make([]string, len(names))
+		for i, n := range names {
+			out[i] = v.t(n)
+		}
+		return out
 	}
-	v.choice(v.t("Position"), v.t("Text position"), place, places, func() {
-		c.SetTextPosition(place.Peek())
-		place.Set(editor.LookOf(now()).Position)
-	})
+	row := gui.NewSignal(chosen.Row)
+	gui.Watch(func() int { return look().Row }, func(i, _ int) { row.Set(i) })
+	v.nameAll("text-row-", v.choice(v.t("Position"), v.t("Text position"), row, words3(editor.TextRows()), func() {
+		c.SetTextRow(row.Peek())
+		row.Set(editor.LookOf(now()).Row)
+	}), 3)
+	column := gui.NewSignal(chosen.Column)
+	gui.Watch(func() int { return look().Column }, func(i, _ int) { column.Set(i) })
+	v.nameAll("text-column-", v.choice(v.t("Align"), v.t("Text alignment"), column, words3(editor.TextColumns()), func() {
+		c.SetTextColumn(column.Peek())
+		column.Set(editor.LookOf(now()).Column)
+	}), 3)
 
 	colour := gui.NewSignal(chosen.Color)
 	gui.Watch(func() int { return look().Color }, func(i, _ int) { colour.Set(i) })
@@ -476,37 +537,35 @@ func (v *view) inspectText() {
 				colour.Set(editor.LookOf(now()).Color)
 			}).
 			Children(func() {
-				for _, sw := range editor.TextColors() {
+				for i, sw := range editor.TextColors() {
 					// The one chosen has a ring around it, in the page's ink.
 					name := v.t(sw.Name)
-					swatches.Segment().Label(name).Tooltip(name).Style(s.Of(s.Width(24), s.Height(24), s.Radius(12), s.Padding(3),
+					v.name("text-color-"+strconv.Itoa(i), swatches.Segment().Label(name).Tooltip(name).Style(s.Of(s.Width(24), s.Height(24), s.Radius(12), s.Padding(3),
 						s.BorderWidth(2), s.BorderColor(s.Transparent), s.Checked(s.BorderColor(s.Palette.Text)),
 						s.Cursor(s.CursorPointer))).Children(func() {
 						gui.Box().Style(s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Radius(7), s.Background(s.Hex(sw.Color)),
 							s.BorderWidth(1), s.BorderColor(s.Palette.BorderStrong)))
-					})
+					}))
 				}
 			})
 	})
 
-	plate := gui.NewSignal(first.Backdrop)
-	gui.Watch(func() bool { return overlay().Backdrop }, func(on, _ bool) { plate.Set(on) })
-	v.field(v.t("Backdrop"), func() {
-		gui.Switch(plate, "").Label(v.t("Readable backdrop")).Tooltip(v.t("A dark plate behind the words, to read them over any picture")).
-			OnChange(func() {
-				c.SetTextBackdrop(plate.Peek())
-				plate.Set(now().Backdrop)
-			})
-		gui.Text(func() string {
-			if plate.Get() {
-				return v.t("On")
-			}
-			return v.t("Off")
-		}).Style(small)
-	})
+	plate := gui.NewSignal(chosen.Backdrop)
+	gui.Watch(func() int { return look().Backdrop }, func(i, _ int) { plate.Set(i) })
+	v.nameAll("text-backdrop-", v.choice(v.t("Backdrop"), v.t("Text backdrop"), plate, words3(editor.TextBackdrops()), func() {
+		c.SetTextBackdrop(plate.Peek())
+		plate.Set(editor.LookOf(now()).Backdrop)
+	}), 4)
 
-	v.when()
 	v.fades()
+}
+
+// nameAll names the segments of a segmented control by a prefix and their
+// index, for the tests that press them.
+func (v *view) nameAll(prefix string, ch *gui.ChoiceElement, n int) {
+	for i := range n {
+		v.name(prefix+strconv.Itoa(i), ch.Choice(i))
+	}
 }
 
 // ---- mixer ----
