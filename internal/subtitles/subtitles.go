@@ -8,7 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
-	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -27,8 +27,9 @@ const (
 
 // Limits bound the size and cue count of an imported subtitle file.
 const (
-	MaxSize = 4 << 20 // 4 MiB
-	MaxCues = 5000
+	MaxSize        = 4 << 20 // 4 MiB
+	MaxCues        = 5000
+	maxRawCueBytes = 256 << 10 // 256 KiB cap on raw cue payload before tag stripping
 )
 
 // Errors returned by Parse, ParseSRT and ParseVTT. Test with errors.Is.
@@ -382,31 +383,153 @@ func isDigits(s string) bool {
 }
 
 var (
-	brTagRE    = regexp.MustCompile(`(?i)<br\s*/?>`)
-	srtTagRE   = regexp.MustCompile(`(?i)</?(?:i|b|u|s|font)(?:\s+[^>]*)?>`)
-	vttTagRE   = regexp.MustCompile(`(?i)</?(?:i|b|u|s|c|v|lang|ruby|rt)(?:[.\s][^>]*)?>|<\d{2,}:\d{2}(?::\d{2})?\.\d{3}>`)
 	vttUnesc   = strings.NewReplacer("&amp;", "&", "&lt;", "<", "&gt;", ">", "&nbsp;", "\u00a0", "&lrm;", "\u200e", "&rlm;", "\u200f")
 	vttEscaper = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
 )
 
-func stripTags(text string, re *regexp.Regexp) string {
-	text = brTagRE.ReplaceAllString(text, "\n")
-	for {
-		next := re.ReplaceAllString(text, "")
-		if next == text {
-			break
-		}
-		text = next
+func truncateUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
 	}
-	return text
+	n := maxBytes
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
+
+func isASCIISpace(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v'
+}
+
+func isBRTag(cand []byte) bool {
+	if len(cand) < 4 || cand[0] != '<' || cand[len(cand)-1] != '>' {
+		return false
+	}
+	b := cand[1 : len(cand)-1]
+	if (b[0] != 'b' && b[0] != 'B') || (b[1] != 'r' && b[1] != 'R') {
+		return false
+	}
+	i := 2
+	for i < len(b) && isASCIISpace(b[i]) {
+		i++
+	}
+	if i < len(b) && b[i] == '/' {
+		i++
+	}
+	return i == len(b)
+}
+
+func matchTagName(b []byte, allowDot bool, names ...string) bool {
+	if len(b) > 0 && b[0] == '/' {
+		b = b[1:]
+	}
+	if len(b) == 0 {
+		return false
+	}
+	// Read ASCII letters of the tag name (at most 4 bytes for all known tags).
+	end := 0
+	for end < len(b) && end < 5 && ((b[end] >= 'a' && b[end] <= 'z') || (b[end] >= 'A' && b[end] <= 'Z')) {
+		end++
+	}
+	if end == 0 || end == 5 {
+		return false
+	}
+	if end < len(b) && !isASCIISpace(b[end]) && (!allowDot || b[end] != '.') {
+		return false
+	}
+	var low [4]byte
+	for i := range end {
+		c := b[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		low[i] = c
+	}
+	name := string(low[:end])
+	return slices.Contains(names, name)
+}
+
+func isSRTTag(cand []byte) bool {
+	if len(cand) < 3 || cand[0] != '<' || cand[len(cand)-1] != '>' {
+		return false
+	}
+	return matchTagName(cand[1:len(cand)-1], false, "i", "b", "u", "s", "font")
+}
+
+func isVTTTimestampTag(b []byte) bool {
+	// \d{2,}:\d{2}(?::\d{2})?\.\d{3}
+	dot := bytes.IndexByte(b, '.')
+	if dot < 5 || len(b)-dot-1 != 3 || !isDigits(string(b[dot+1:])) {
+		return false
+	}
+	parts := strings.Split(string(b[:dot]), ":")
+	switch len(parts) {
+	case 2:
+		return len(parts[0]) >= 2 && isDigits(parts[0]) && len(parts[1]) == 2 && isDigits(parts[1])
+	case 3:
+		return len(parts[0]) >= 2 && isDigits(parts[0]) && len(parts[1]) == 2 && isDigits(parts[1]) && len(parts[2]) == 2 && isDigits(parts[2])
+	default:
+		return false
+	}
+}
+
+func isVTTTag(cand []byte) bool {
+	if len(cand) < 3 || cand[0] != '<' || cand[len(cand)-1] != '>' {
+		return false
+	}
+	b := cand[1 : len(cand)-1]
+	return matchTagName(b, true, "i", "b", "u", "s", "c", "v", "lang", "ruby", "rt") || isVTTTimestampTag(b)
+}
+
+// stripTags removes subtitle markup tags in a single O(n) linear pass using a
+// stack of '<' offsets and replaces <br> tags with newlines. Nested/crafted
+// tags such as "<b<b...>>>" are stripped completely in linear time (each input
+// byte is matched at most once), avoiding cubic regex re-scanning while
+// keeping Parse(Format(...)) idempotent.
+func stripTags(text string, match func([]byte) bool) string {
+	if len(text) > maxRawCueBytes {
+		text = truncateUTF8(text, maxRawCueBytes)
+	}
+	if !strings.Contains(text, "<") {
+		return text
+	}
+	out := make([]byte, 0, len(text))
+	var opens []int
+	for i := range len(text) {
+		ch := text[i]
+		out = append(out, ch)
+		switch ch {
+		case '<':
+			opens = append(opens, len(out)-1)
+		case '>':
+			if len(opens) == 0 {
+				continue
+			}
+			start := opens[len(opens)-1]
+			opens = opens[:len(opens)-1]
+			cand := out[start:]
+			switch {
+			case isBRTag(cand):
+				out = append(out[:start], '\n')
+			case match(cand):
+				out = out[:start]
+			default:
+				// Not a subtitle tag: tags cannot span '>', so no earlier '<'
+				// can match across this '>', keeping total match work O(n).
+				opens = opens[:0]
+			}
+		}
+	}
+	return string(out)
 }
 
 func cleanSRTText(text string) string {
-	return sanitizeCueText(stripTags(text, srtTagRE))
+	return truncateUTF8(sanitizeCueText(stripTags(text, isSRTTag)), timeline.MaxText)
 }
 
 func cleanVTTText(text string) string {
-	return sanitizeCueText(vttUnesc.Replace(stripTags(text, vttTagRE)))
+	return truncateUTF8(sanitizeCueText(vttUnesc.Replace(stripTags(text, isVTTTag))), timeline.MaxText)
 }
 
 // sanitizeCueText removes blank lines inside a cue so serialized SRT and VTT

@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/FumingPower3925/ssve.org/internal/timeline"
 )
@@ -207,5 +208,48 @@ func TestMeta(t *testing.T) {
 	}
 	if !strings.Contains(MIME(SRT), "subrip") || !strings.Contains(MIME(VTT), "text/vtt") {
 		t.Fatal("MIME")
+	}
+}
+
+func TestStripTagsLinearTime(t *testing.T) {
+	// 200 KB of deeply nested <b<b...>>> and <c<c...>>> must parse in milliseconds
+	// (regression test for cubic regex re-scanning DoS).
+	const depth = 68000 // ~204 KB raw cue payload
+	srtNested := "1\n00:00:01,000 --> 00:00:02,000\n" + strings.Repeat("<b", depth) + strings.Repeat(">", depth) + "kept\n"
+	t0 := time.Now()
+	cues, err := ParseSRT([]byte(srtNested))
+	if elapsed := time.Since(t0); err != nil || len(cues) != 1 || cues[0].Text != "kept" || elapsed > 500*time.Millisecond {
+		t.Fatalf("nested SRT (200KB): err=%v cues=%+v elapsed=%v", err, cues, elapsed)
+	}
+
+	vttNested := "WEBVTT\n\n00:01.000 --> 00:02.000\n" + strings.Repeat("<c", depth) + strings.Repeat(">", depth) + "kept\n"
+	t1 := time.Now()
+	cues, err = ParseVTT([]byte(vttNested))
+	if elapsed := time.Since(t1); err != nil || len(cues) != 1 || cues[0].Text != "kept" || elapsed > 500*time.Millisecond {
+		t.Fatalf("nested VTT (200KB): err=%v cues=%+v elapsed=%v", err, cues, elapsed)
+	}
+
+	// Oversized raw cue (> maxRawCueBytes) is safely bounded and truncated to timeline.MaxText.
+	huge := "1\n00:00:01,000 --> 00:00:02,000\n" + strings.Repeat("a", maxRawCueBytes+1024) + "\n"
+	cues, err = ParseSRT([]byte(huge))
+	if err != nil || len(cues) != 1 || len(cues[0].Text) != timeline.MaxText {
+		t.Fatalf("oversized cue: err=%v len=%d", err, len(cues[0].Text))
+	}
+}
+
+func TestFormatVTTEscapesArrowInCueText(t *testing.T) {
+	cues := []Cue{
+		{Start: sec, End: 3 * sec, Text: "Step 1 --> Step 2\nA --> B"},
+	}
+	vtt := FormatVTT(cues)
+	// No cue payload line may contain a literal "-->".
+	for line := range strings.SplitSeq(vtt, "\n") {
+		if strings.Contains(line, "-->") && !strings.HasPrefix(line, "00:00:01.000 --> 00:00:03.000") {
+			t.Fatalf("FormatVTT leaked literal --> into cue payload line %q:\n%s", line, vtt)
+		}
+	}
+	got, err := ParseVTT([]byte(vtt))
+	if err != nil || !reflect.DeepEqual(got, cues) {
+		t.Fatalf("FormatVTT arrow round-trip: err=%v got=%+v want=%+v\n%s", err, got, cues, vtt)
 	}
 }

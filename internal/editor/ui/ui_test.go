@@ -2871,4 +2871,34 @@ func TestInspectorColorAndPiP(t *testing.T) {
 	if tt.HasExactText("Brightness") || tt.HasExactText("PiP") {
 		t.Fatalf("text clip inspector showed color/PiP: %v", tt.Texts())
 	}
+
+	// Wheel-scrolling the Clip Inspector at 1280x642 (1280x720 browser canvas)
+	// in both English and German brings PiP BR into view and clicks BR accurately.
+	tt.Resize(1280, 642)
+	c.Select(imgID)
+	tt.Frame()
+	for _, tc := range []struct {
+		lang  i18n.Lang
+		label string
+	}{
+		{i18n.EN, "Bottom-right picture-in-picture"},
+		{i18n.DE, "Bild-in-Bild unten rechts"},
+	} {
+		c.ResetTransform(imgID)
+		c.SetLanguage(tc.lang, false)
+		tt.Frame()
+		before := named(t, tt, tc.label).UnclippedBounds.Y
+		tt.Wheel(gui.Point{X: 1140, Y: 120}, 0, 120, false, 0)
+		tt.Frame()
+		after := named(t, tt, tc.label).Bounds.Y
+		if !(after < before-50) {
+			t.Fatalf("%s: inspector did not scroll: before=%v after=%v", tc.lang, before, after)
+		}
+		if err := tt.Click(tc.label); err != nil {
+			t.Fatalf("%s: click %q after scroll: %v", tc.lang, tc.label, err)
+		}
+		if _, cl, _ := c.Project().FindClip(imgID); !cl.Transform.IsPiP() || cl.Transform.PosX != 1 || cl.Transform.PosY != 1 {
+			t.Fatalf("%s: clicked BR but got %+v", tc.lang, cl.Transform)
+		}
+	}
 }

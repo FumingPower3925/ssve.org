@@ -462,7 +462,11 @@
 
   SSVE.measurePeak = entry((clipId, assetId, from, span) => {
     const m = media.get(bound.get(assetId));
+    if (m && m.file && m.file.size > LISTEN_BYTES) {
+      return t('This file is too large to analyze in the browser.');
+    }
     peakOf(m, from, span).then((peak) => post('setPeak', String(clipId), peak));
+    return '';
   });
 
   /* ---------- recording a voice-over ---------- */
@@ -1405,16 +1409,19 @@
           ctx.restore();
         }
         ctx.save();
-        if (r) {
-          ctx.beginPath();
-          ctx.rect(r[0], r[1], r[2], r[3]);
-          ctx.clip();
+        try {
+          if (r) {
+            ctx.beginPath();
+            ctx.rect(r[0], r[1], r[2], r[3]);
+            ctx.clip();
+          }
+          ctx.filter = colorFilter(v.color);
+          ctx.transform(m[0], m[1], m[2], m[3], m[4], m[5]);
+          ctx.drawImage(s, 0, 0, sw, sh);
+        } finally {
+          ctx.filter = 'none';
+          ctx.restore();
         }
-        ctx.filter = colorFilter(v.color);
-        ctx.transform(m[0], m[1], m[2], m[3], m[4], m[5]);
-        ctx.drawImage(s, 0, 0, sw, sh);
-        ctx.filter = 'none';
-        ctx.restore();
         if (r) {
           ctx.save();
           ctx.filter = 'none';
@@ -2340,10 +2347,18 @@
       : t('Exported {0} ({1}).', 'ssve-export.mp4', megabytes(film.size));
   }
 
+  // WAV RIFF/data chunk sizes are 32-bit unsigned integers; cap PCM payload
+  // safely below 2 GiB so headers never wrap silently.
+  const WAV_MAX_BYTES = 0x7fffff00;
+
   // wavHeader is the 44 bytes that begin a WAV file of 16-bit PCM sound of
   // frames frames, the channels and rate of the film.
   function wavHeader(frames) {
-    const bytes = frames * CHANNELS * 2, h = new DataView(new ArrayBuffer(44));
+    const bytes = frames * CHANNELS * 2;
+    if (!Number.isFinite(bytes) || bytes < 0 || bytes > WAV_MAX_BYTES) {
+      throw new Error(t('its sound is too long to mix in memory'));
+    }
+    const h = new DataView(new ArrayBuffer(44));
     const text = (at, s) => { for (let i = 0; i < s.length; i++) h.setUint8(at + i, s.charCodeAt(i)); };
     text(0, 'RIFF'); h.setUint32(4, 36 + bytes, true); text(8, 'WAVE');
     text(12, 'fmt '); h.setUint32(16, 16, true); h.setUint16(20, 1, true); h.setUint16(22, CHANNELS, true);
