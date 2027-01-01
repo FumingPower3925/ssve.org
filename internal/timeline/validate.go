@@ -221,6 +221,9 @@ func (p Project) checkClip(t Track, c Clip, assets map[string]Asset) error {
 		if !c.Transform.IsZero() {
 			return fmt.Errorf("%w: only a video or image clip can be transformed", ErrInvalidValue)
 		}
+		if !c.Color.IsZero() {
+			return fmt.Errorf("%w: only a video or image clip can have color adjustments", ErrInvalidValue)
+		}
 		if !c.Transition.IsZero() {
 			return fmt.Errorf("%w: only a clip of a video track has a transition", ErrInvalidValue)
 		}
@@ -234,6 +237,12 @@ func (p Project) checkClip(t Track, c Clip, assets map[string]Asset) error {
 	}
 	if t.Kind == TrackVideo && !c.Transform.Valid() {
 		return fmt.Errorf("%w: clip transform", ErrInvalidValue)
+	}
+	if t.Kind != TrackVideo && !c.Color.IsZero() {
+		return fmt.Errorf("%w: only a video or image clip can have color adjustments", ErrInvalidValue)
+	}
+	if t.Kind == TrackVideo && !c.Color.Valid() {
+		return fmt.Errorf("%w: clip color", ErrInvalidValue)
 	}
 	if !c.Transition.IsZero() {
 		if t.Kind != TrackVideo {

@@ -67,6 +67,7 @@ func (v *view) inspector(place s.Attr) {
 		gui.DynamicOn(v.subject, func(subject string) {
 			v.unname("format-")
 			v.unname("transform-")
+			v.unname("color-")
 			v.unname("speed-")
 			v.unname("gain-")
 			v.unname("transition-")
@@ -80,7 +81,7 @@ func (v *view) inspector(place s.Attr) {
 				case strings.HasPrefix(subject, "text"):
 					v.inspectText()
 				default:
-					v.inspectClip()
+					gui.Column().Style(s.Of(s.Width(s.Fill), s.Gap(4))).Children(v.inspectClip)
 				}
 			})
 		})
@@ -104,7 +105,8 @@ func (v *view) nameColumn() float32 {
 	w := float32(nameMin)
 	for _, name := range []string{v.t("Track"), v.t("Start"), v.t("In"), v.t("Out"),
 		v.t("Scale"), v.t("Rotate"), v.t("Flip"), v.t("Type"),
-		v.t("Size"), v.t("Position"), v.t("Align"), v.t("Color"), v.t("Backdrop")} {
+		v.t("Size"), v.t("Position"), v.t("Align"), v.t("Color"), v.t("Backdrop"),
+		v.t("Brightness"), v.t("Contrast"), v.t("Saturation")} {
 		w = max(w, v.wide(name, 12, s.Regular)+2)
 	}
 	return min(w, nameMax)
@@ -400,7 +402,7 @@ func (v *view) transform() {
 		gui.Text(caps(v.t("Transform"))).Style(s.Of(heading, s.FontSize(9.5), s.NoShrink(true)))
 		gui.Box().Style(s.Of(hairline, s.Width(0), s.Grow(1), s.NoShrink(false)))
 		v.name("transform-reset", gui.Button(v.t("Reset")).Label(v.t("Reset transform")).
-			Tooltip(v.t("Reset scale, rotation and flip")).
+			Tooltip(v.t("Reset scale, rotation, flip and picture-in-picture")).
 			Style(s.Of(tiny, s.Padding(1, 6), s.NoShrink(true))).
 			Disabled(func() bool { v.projectRev.Get(); return now().IsZero() }).
 			OnClick(func() { c.ResetTransform(c.Selected()) }))
@@ -459,6 +461,129 @@ func (v *view) transform() {
 				gui.Text("V").Style(s.Of(mono, s.FontSize(10.5), s.SingleLine(true)))
 			}))
 	})
+
+	type pipChoice struct {
+		preset timeline.PiPPreset
+		key    string
+		text   string
+		tip    string
+	}
+	pips := []pipChoice{
+		{timeline.PiPFull, "full", v.t("Full"), v.t("Full frame")},
+		{timeline.PiPTL, "tl", v.t("TL"), v.t("Top-left picture-in-picture")},
+		{timeline.PiPTR, "tr", v.t("TR"), v.t("Top-right picture-in-picture")},
+		{timeline.PiPBL, "bl", v.t("BL"), v.t("Bottom-left picture-in-picture")},
+		{timeline.PiPBR, "br", v.t("BR"), v.t("Bottom-right picture-in-picture")},
+	}
+	pipLabels := make([]string, len(pips))
+	for i, pc := range pips {
+		pipLabels[i] = pc.text
+	}
+	eachPiP, allPiP := v.needs(10.5, pipLabels)
+	drawPiP := func(w s.Attr) {
+		gui.Row().Style(s.Of(w, s.Gap(2))).Children(func() {
+			for i, pc := range pips {
+				choice := pc
+				on := gui.NewSignal(first.PiPPreset() == choice.preset)
+				gui.Watch(func() bool { v.projectRev.Get(); return now().PiPPreset() == choice.preset }, func(active, _ bool) { on.Set(active) })
+				v.name("transform-pip-"+choice.key,
+					gui.Toggle(on, "").Label(choice.tip).Tooltip(choice.tip).
+						Style(s.Of(tiny, s.Padding(3, 2), s.Width(0), s.Grow(eachPiP[i]), pressedOn)).
+						OnChange(func() {
+							c.SetClipPiPPreset(c.Selected(), choice.preset)
+							on.Set(now().PiPPreset() == choice.preset)
+						}).
+						Children(func() {
+							gui.Text(choice.text).Style(s.Of(mono, s.FontSize(10.5), s.SingleLine(true)))
+						}))
+			}
+		})
+	}
+	if room := v.sideIn - v.nameW - 8; allPiP <= room {
+		v.field(v.t("PiP"), func() { drawPiP(s.Of(s.Width(0), s.Grow(1))) })
+	} else {
+		gui.Text(v.t("PiP")).Style(muted)
+		drawPiP(s.Width(s.Fill))
+	}
+
+	pipPct := func(tr timeline.Transform) float64 {
+		return math.Round(tr.EffectiveSize() * 100)
+	}
+	pipSize := gui.NewSignal(pipPct(first))
+	gui.Watch(func() float64 { v.projectRev.Get(); return pipPct(now()) }, func(x, _ float64) { pipSize.Set(x) })
+	v.field(v.t("Size"), func() {
+		v.name("transform-pip-size", slider(pipSize, 20, 100, 1).Label(v.t("Picture-in-picture size")).
+			Style(s.Of(s.Width(0), s.Grow(1))).
+			OnChange(func() {
+				c.SetClipPiPSize(c.Selected(), pipSize.Peek()/100)
+				pipSize.Set(pipPct(now()))
+			}).
+			OnPress(v.hold).
+			OnFocus(func(in bool) {
+				if !in {
+					c.EndEdit()
+				}
+			}))
+		gui.Text(func() string { return fmt.Sprintf("%d%%", int(math.Round(pipSize.Get()))) }).
+			Style(s.Of(small, mono, s.Width(38), s.TextAlign(s.End), s.NoShrink(true)))
+	})
+}
+
+// color shows brightness, contrast and saturation sliders plus a Reset
+// button for a selected video or image clip.
+func (v *view) color() {
+	c := v.c
+	now := func() timeline.Color {
+		_, cl, _ := c.SelectedClip()
+		return cl.Color
+	}
+	first := now()
+
+	gui.Row().Style(s.Of(rowStyle, s.Width(s.Fill), s.MinHeight(20))).Children(func() {
+		gui.Text(caps(v.t("Color"))).Style(s.Of(heading, s.FontSize(9.5), s.NoShrink(true)))
+		gui.Box().Style(s.Of(hairline, s.Width(0), s.Grow(1), s.NoShrink(false)))
+		v.name("color-reset", gui.Button(v.t("Reset")).Label(v.t("Reset color")).
+			Tooltip(v.t("Reset brightness, contrast and saturation")).
+			Style(s.Of(tiny, s.Padding(1, 6), s.NoShrink(true))).
+			Disabled(func() bool { v.projectRev.Get(); return now().IsZero() }).
+			OnClick(func() { c.ResetColor(c.Selected()) }))
+	})
+
+	bright := gui.NewSignal(float64(first.Brightness))
+	contrast := gui.NewSignal(float64(first.Contrast))
+	sat := gui.NewSignal(float64(first.Saturation))
+	gui.Watch(func() int { v.projectRev.Get(); return now().Brightness }, func(x, _ int) { bright.Set(float64(x)) })
+	gui.Watch(func() int { v.projectRev.Get(); return now().Contrast }, func(x, _ int) { contrast.Set(float64(x)) })
+	gui.Watch(func() int { v.projectRev.Get(); return now().Saturation }, func(x, _ int) { sat.Set(float64(x)) })
+
+	channel := func(key, name, label string, val *gui.Signal[float64]) {
+		v.field(name, func() {
+			v.name("color-"+key, slider(val, timeline.MinColor, timeline.MaxColor, 1).Label(label).
+				Style(s.Of(s.Width(0), s.Grow(1))).
+				OnChange(func() {
+					c.SetClipColor(c.Selected(), timeline.Color{
+						Brightness: int(math.Round(bright.Peek())),
+						Contrast:   int(math.Round(contrast.Peek())),
+						Saturation: int(math.Round(sat.Peek())),
+					})
+					cur := now()
+					bright.Set(float64(cur.Brightness))
+					contrast.Set(float64(cur.Contrast))
+					sat.Set(float64(cur.Saturation))
+				}).
+				OnPress(v.hold).
+				OnFocus(func(in bool) {
+					if !in {
+						c.EndEdit()
+					}
+				}))
+			gui.Text(func() string { return fmt.Sprintf("%d%%", 100+int(math.Round(val.Get()))) }).
+				Style(s.Of(small, mono, s.Width(38), s.TextAlign(s.End), s.NoShrink(true)))
+		})
+	}
+	channel("brightness", v.t("Brightness"), v.t("Clip brightness"), bright)
+	channel("contrast", v.t("Contrast"), v.t("Clip contrast"), contrast)
+	channel("saturation", v.t("Saturation"), v.t("Clip saturation"), sat)
 }
 
 // transition shows the kind (none, cross-dissolve, dip to black) and the
@@ -646,6 +771,9 @@ func (v *view) inspectClip() {
 		v.speed(cl)
 	}
 	v.fades()
+	if tr.Kind == timeline.TrackVideo {
+		v.color()
+	}
 	if c.Sounds(cl) {
 		v.gain()
 	}

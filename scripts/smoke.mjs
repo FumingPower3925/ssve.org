@@ -99,7 +99,11 @@
 //      sound alone is saved as a 16-bit WAV file of the mix (and refused, in
 //      words, where every track with sound is muted); an animated GIF of the
 //      film is 480 wide, 10 frames a second, loops and shows the film's
-//      pictures in time, and a film over 30 seconds is refused as one.
+//      pictures in time, and a film over 30 seconds is refused as one;
+//  19. per-clip color adjustments (Saturation 0% grayscale) and Picture-in-
+//      Picture overlays (Bottom-Right V2 green over V1 blue): render identically
+//      in live preview and exported MP4, and Undo/Reset cleanly restore full
+//      frame and neutral color.
 //
 // Any error on a page fails the check: an exception, console.error, a failed
 // or refused request, a crash of the Go program.
@@ -2698,6 +2702,91 @@ async function run() {
     await until(exportClosed, 10000, what + ': Close to close the export');
     results[what].long = { message: message.long };
   }
+
+  /* 19. Per-clip Color adjustments (grayscale) and Picture-in-Picture overlays (BR V2 over V1), preview and exported MP4. */
+  {
+    const what = 'color-pip';
+    const RED = [224, 0, 0], GREEN = [0, 192, 0], BLUE = [0, 0, 224];
+    const isGray = (c, tol = 8) => Array.isArray(c) && Math.abs(c[0] - c[1]) <= tol && Math.abs(c[1] - c[2]) <= tol && Math.abs(c[0] - c[2]) <= tol && c[0] > 15 && c[0] < 120;
+    // In a window of 1440 by 1000, in which all of the clip inspector (TRANSFORM, PiP, FADES, COLOR) is in view.
+    await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
+
+    // 19a. Saturation 0% (grayscale) turns a pure red clip gray in live preview AND exported MP4.
+    await editor(base);
+    await ev(`(async () => { ${inPage.choose}('file-input', [await ${inPage.png}('red.png', '#e00000')]); })()`);
+    await did('s.clips === 1', what + ': red picture to be added', 30000);
+    await until(`(() => { const p = ${inPage.pixel}; return !!p && p[0] > 170 && p[1] < 60 && p[2] < 60; })()`, 20000, what + ': preview to show red before desaturating');
+
+    const redId = clipsOn(await state(), 'video-1')[0].id;
+    await clickAt(await spot('video-1', 2 * SECOND));
+    await did(`s.selected === ${JSON.stringify(redId)} && 'color-saturation' in s.places && 'color-reset' in s.places`, what + ': COLOR controls in inspector');
+    {
+      const r = await rectOf('color-saturation');
+      await clickAt({ x: r.x + 2, y: r.y + r.h / 2 });
+    }
+    await did(`s.tracks.find((t) => t.id === 'video-1').clips[0].color?.saturation === -100`, what + ': Saturation slider set to 0% (-100)');
+    await until(`(() => { const p = ${inPage.pixel}; return !!p && p[0] === p[1] && p[1] === p[2] && p[0] > 15 && p[0] < 120; })()`, 20000, what + ': preview to render crisp grayscale (R == G == B)');
+    const grayPreview = await ev(inPage.pixel);
+    check(isGray(grayPreview, 0), what + ': grayscale preview pixel is ' + JSON.stringify(grayPreview));
+
+    const grayMp4 = await exportFilm(seen, 'grayscale color');
+    await setFiles('#smoke-film', [grayMp4]);
+    const grayWatch = await ev(`${inPage.watch}([1.0])`);
+    check(isGray(grayWatch.colors[0], 8) && !near(grayWatch.colors[0], RED), what + ': grayscale exported MP4 pixel is ' + JSON.stringify(grayWatch.colors[0]));
+
+    // Reset color restores neutral red; Ctrl+Z brings grayscale back.
+    await clickAt(await named('color-reset'));
+    await did(`!s.tracks.find((t) => t.id === 'video-1').clips[0].color`, what + ': Reset color');
+    await until(`(() => { const p = ${inPage.pixel}; return !!p && p[0] > 170 && p[1] < 60 && p[2] < 60; })()`, 20000, what + ': preview back to pure red after Reset color');
+    await toEditor();
+    await key('z', CTRL, `s.tracks.find((t) => t.id === 'video-1').clips[0].color?.saturation === -100`, what + ': Ctrl+Z to restore grayscale');
+    await until(`(() => { const p = ${inPage.pixel}; return !!p && p[0] === p[1] && p[1] === p[2] && p[0] > 15 && p[0] < 120; })()`, 20000, what + ': preview back to grayscale after Undo');
+    await clickAt(await named('color-reset'));
+    await did(`!s.tracks.find((t) => t.id === 'video-1').clips[0].color`, what + ': Reset color after Undo');
+
+    // 19b. Picture-in-Picture Bottom-Right: V2 green over V1 blue -> blue top-left AND green bottom-right in preview AND exported MP4.
+    await editor(base);
+    await ev(`(async () => { ${inPage.choose}('file-input', [await ${inPage.png}('blue.png', '#0000e0'), await ${inPage.png}('green.png', '#00c000')]); })()`);
+    await did('s.clips === 2 && s.duration === 10000000', what + ': blue and green pictures added on V1', 30000);
+    await clickAt(await named('add-video'));
+    await did('s.tracks.length === 5', what + ': add V2 video track');
+    const v2Id = (await state()).tracks.find((t) => t.kind === 'video' && t.id !== 'video-1').id;
+    // Drag green clip from V1 [5s..10s] onto V2 [0s..5s] directly over blue V1.
+    await dragTo(await spot('video-1', 7.5 * SECOND), await spot(v2Id, 2.5 * SECOND));
+    await did(`s.tracks.find((t) => t.id === ${JSON.stringify(v2Id)}).clips.length === 1 && s.duration === 5000000`, what + ': drag green clip onto V2 over blue V1');
+    const greenId = clipsOn(await state(), v2Id)[0].id;
+
+    // Before PiP, V2 green covers the whole frame.
+    const pipSpots = [[0.2, 0.2], [0.8, 0.8]];
+    const seenPiP = `${inPage.seen}(${JSON.stringify(pipSpots)}, ${JSON.stringify(GREEN)})`;
+    await until(`(() => { const p = ${seenPiP}; return !!p && p.spots[0][1] > 140 && p.spots[1][1] > 140; })()`, 20000, what + ': V2 green full frame before PiP');
+
+    // Select V2 green clip and click Bottom-Right PiP preset.
+    await clickAt(await spot(v2Id, 2 * SECOND));
+    await did(`s.selected === ${JSON.stringify(greenId)} && 'transform-pip-br' in s.places && 'transform-pip-full' in s.places && 'transform-pip-size' in s.places`, what + ': PiP controls in inspector');
+    await clickAt(await named('transform-pip-br'));
+    await did(`(() => { const t = s.tracks.find((x) => x.id === ${JSON.stringify(v2Id)}).clips[0].transform; return !!t && t.size === 0.3 && t.posX === 1 && t.posY === 1; })()`, what + ': Bottom-Right PiP preset');
+    await until(`(() => { const p = ${seenPiP}; return !!p && p.spots[0][2] > 160 && p.spots[0][1] < 60 && p.spots[1][1] > 140 && p.spots[1][2] < 60; })()`, 20000, what + ': preview shows blue top-left and green bottom-right PiP');
+    const pipPreview = await ev(seenPiP);
+    check(near(pipPreview.spots[0], BLUE) && near(pipPreview.spots[1], GREEN), what + ': PiP preview spots: ' + JSON.stringify(pipPreview.spots));
+
+    // Export MP4 and verify blue top-left AND green bottom-right match preview identically.
+    const pipMp4 = await exportFilm(seen, 'pip bottom-right');
+    await setFiles('#smoke-film', [pipMp4]);
+    const pipWatch = await ev(`${inPage.watch}([1.0], ${JSON.stringify(pipSpots)})`);
+    check(near(pipWatch.spots[0][0], BLUE) && near(pipWatch.spots[0][1], GREEN), what + ': PiP exported spots: ' + JSON.stringify(pipWatch.spots[0]));
+
+    // Undo restores full-frame green; Redo restores BR PiP; Reset transform restores full-frame green.
+    await toEditor();
+    await key('z', CTRL, `!s.tracks.find((x) => x.id === ${JSON.stringify(v2Id)}).clips[0].transform`, what + ': Ctrl+Z to undo PiP');
+    await until(`(() => { const p = ${seenPiP}; return !!p && p.spots[0][1] > 140 && p.spots[1][1] > 140; })()`, 20000, what + ': preview restored to full-frame green after Undo');
+    await key('y', CTRL, `s.tracks.find((x) => x.id === ${JSON.stringify(v2Id)}).clips[0].transform?.size === 0.3`, what + ': Ctrl+Y to redo PiP');
+    await clickAt(await named('transform-reset'));
+    await did(`!s.tracks.find((x) => x.id === ${JSON.stringify(v2Id)}).clips[0].transform`, what + ': Reset transform clears PiP');
+    await until(`(() => { const p = ${seenPiP}; return !!p && p.spots[0][1] > 140 && p.spots[1][1] > 140; })()`, 20000, what + ': preview restored to full-frame green after Reset');
+
+    results[what] = { grayPreview, grayExported: grayWatch.colors[0], pipPreview: pipPreview.spots, pipExported: pipWatch.spots[0] };
+  }
 }
 
 // group says whether a process of the browser is still there, and ends
@@ -2748,5 +2837,5 @@ console.log(JSON.stringify(results, null, 2));
 if (process.env.SMOKE_LOGS) console.log(consoleLines.join('\n'));
 if (problems.length) console.log('ERRORS ON THE PAGES:\n  ' + [...new Set(problems)].join('\n  '));
 if (failures.length) console.log('FAILED:\n  ' + failures.join('\n  '));
-if (!problems.length && !failures.length) console.log('ok: headers, start, look, hand-over, bar, keys, malformed calls, exports that play (with sound, square with text, cut by hand, lower third, title, 2x speed, freeze frame, cross-dissolve, dip to black, video into picture, restored autosave, and captions burned in or hidden), track solo, clip gain and normalize, a voice-over recorded from the microphone (and one that is refused), subtitles (.srt/.vtt import, edit, burn-in toggle, export, and malformed error handling), cancel, save, open and relink, a project of the first format, the media list, the blade, snapping, the menus, tracks, fades, a silent playhead, speed control, freeze frames, transitions (cross-dissolve and dip to black), local autosave and session recovery, texts with looks, fades and backdrops, and eleven languages');
+if (!problems.length && !failures.length) console.log('ok: headers, start, look, hand-over, bar, keys, malformed calls, exports that play (with sound, square with text, cut by hand, lower third, title, 2x speed, freeze frame, cross-dissolve, dip to black, video into picture, restored autosave, captions burned in or hidden, grayscale color and PiP bottom-right), track solo, clip gain and normalize, a voice-over recorded from the microphone (and one that is refused), subtitles (.srt/.vtt import, edit, burn-in toggle, export, and malformed error handling), cancel, save, open and relink, a project of the first format, the media list, the blade, snapping, the menus, tracks, fades, a silent playhead, speed control, freeze frames, transitions (cross-dissolve and dip to black), local autosave and session recovery, color adjustments and PiP overlays, texts with looks, fades and backdrops, and eleven languages');
 process.exitCode = problems.length || failures.length ? 1 : 0;

@@ -2177,6 +2177,85 @@ func TestClipTransformUndoRedo(t *testing.T) {
 	}
 }
 
+func TestClipColorAndPiPUndoRedo(t *testing.T) {
+	c, h, _ := loaded(t)
+	v := clips(c, "video-1")[0]
+	aud := clips(c, "audio-1")[0]
+
+	// Color slider drag coalesces into one undo step until EndEdit.
+	c.SetClipColor(v.ID, timeline.Color{Brightness: 10})
+	c.SetClipColor(v.ID, timeline.Color{Brightness: 25, Contrast: -15, Saturation: -100})
+	c.EndEdit()
+	wantCol := timeline.Color{Brightness: 25, Contrast: -15, Saturation: -100}
+	if _, cl, _ := c.Project().FindClip(v.ID); cl.Color != wantCol {
+		t.Fatalf("color after drag: %+v", cl.Color)
+	}
+	c.Seek(sec)
+	if fv := h.last().Frame.Videos; len(fv) != 1 || fv[0].Color != wantCol {
+		t.Fatalf("preview frame color: %+v", fv)
+	}
+	// Reset color is one undo step.
+	c.ResetColor(v.ID)
+	if _, cl, _ := c.Project().FindClip(v.ID); !cl.Color.IsZero() || c.Status() != "Color reset." {
+		t.Fatalf("after ResetColor: %+v %q", cl.Color, c.Status())
+	}
+	// Resetting neutral color is a no-op.
+	c.Say("")
+	c.ResetColor(v.ID)
+	if c.Status() != "" {
+		t.Fatalf("no-op ResetColor said %q", c.Status())
+	}
+	c.Undo()
+	if _, cl, _ := c.Project().FindClip(v.ID); cl.Color != wantCol {
+		t.Fatalf("undo ResetColor: %+v", cl.Color)
+	}
+	c.Undo()
+	if _, cl, _ := c.Project().FindClip(v.ID); !cl.Color.IsZero() {
+		t.Fatalf("undo coalesced color drag: %+v", cl.Color)
+	}
+	c.Redo()
+	if _, cl, _ := c.Project().FindClip(v.ID); cl.Color != wantCol {
+		t.Fatalf("redo color drag: %+v", cl.Color)
+	}
+
+	// PiP corner presets and coalesced size slider.
+	c.SetClipPiPPreset(v.ID, timeline.PiPBR)
+	if _, cl, _ := c.Project().FindClip(v.ID); !cl.Transform.IsPiP() || cl.Transform.PosX != 1 || cl.Transform.PosY != 1 || c.Status() != "Picture-in-picture moved to bottom-right." {
+		t.Fatalf("PiPBR: %+v %q", cl.Transform, c.Status())
+	}
+	if fv := h.last().Frame.Videos; len(fv) != 1 || fv[0].Rect == nil {
+		t.Fatalf("preview frame PiP rect missing: %+v", fv)
+	}
+	// Resizing PiP coalesces into one undo step, and switching corners keeps custom size.
+	c.SetClipPiPSize(v.ID, 0.40)
+	c.SetClipPiPSize(v.ID, 0.50)
+	c.EndEdit()
+	c.SetClipPiPPreset(v.ID, timeline.PiPTL)
+	if _, cl, _ := c.Project().FindClip(v.ID); cl.Transform.Size != 0.50 || cl.Transform.PosX != -1 || cl.Transform.PosY != -1 || c.Status() != "Picture-in-picture moved to top-left." {
+		t.Fatalf("PiPTL keeping 0.50: %+v %q", cl.Transform, c.Status())
+	}
+	// ResetTransform clears PiP along with Scale/Rotate/Flip in one step.
+	c.RotateClip(v.ID, false)
+	c.ResetTransform(v.ID)
+	if _, cl, _ := c.Project().FindClip(v.ID); !cl.Transform.IsZero() || c.Status() != "Transform reset." {
+		t.Fatalf("ResetTransform with PiP: %+v %q", cl.Transform, c.Status())
+	}
+	c.Undo()
+	if _, cl, _ := c.Project().FindClip(v.ID); cl.Transform.Rotation != 90 || cl.Transform.Size != 0.50 || cl.Transform.PosX != -1 {
+		t.Fatalf("undo ResetTransform: %+v", cl.Transform)
+	}
+
+	// Audio clip cannot receive color or PiP.
+	c.SetClipColor(aud.ID, timeline.Color{Saturation: -100})
+	if c.Status() != "That media does not fit this track." {
+		t.Fatalf("audio color status: %q", c.Status())
+	}
+	c.SetClipPiPPreset(aud.ID, timeline.PiPBR)
+	if c.Status() != "That media does not fit this track." {
+		t.Fatalf("audio PiP status: %q", c.Status())
+	}
+}
+
 func TestHelp(t *testing.T) {
 	c, h, _ := fresh(t)
 	h.hasHelp = true

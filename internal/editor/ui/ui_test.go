@@ -2325,7 +2325,7 @@ func TestNamesHaveTheirRoom(t *testing.T) {
 		// The names of the inspector's rows have a column as wide as the
 		// longest of them.
 		column := v.nameColumn()
-		for _, key := range []string{"Track", "Start", "In", "Out", "Size", "Position", "Align", "Color", "Backdrop"} {
+		for _, key := range []string{"Track", "Start", "In", "Out", "Size", "Position", "Align", "Color", "Backdrop", "Brightness", "Contrast", "Saturation"} {
 			if w := width(say(key), 12, s.Regular); w > column || column < nameMin || column > nameMax {
 				t.Errorf("%s: %q is %v wide in a column of %v", l, say(key), w, column)
 			}
@@ -2373,11 +2373,18 @@ func TestNamesHaveTheirRoom(t *testing.T) {
 					t.Errorf("%s: %q need %v of the %v a panel %v wide has", l, labels, all, sh.side-panelEdge, sh.side)
 				}
 			}
-			// Transform legend and Reset button fit on one row in every language.
-			legendW := v.wide(caps(say("Transform")), 9.5, s.Semibold) + 1.1*float32(len([]rune(caps(say("Transform")))))
+			// Transform and Color legends + Reset button fit on one row in every language.
 			resetW := v.wide(say("Reset"), 11, s.Regular) + 2*(1+6) + 2
-			if legendW+resetW+16 > sh.side-panelEdge {
-				t.Errorf("%s: Transform (%v) + Reset (%v) exceed %v", l, legendW, resetW, sh.side-panelEdge)
+			for _, secName := range []string{"Transform", "Color"} {
+				legendW := v.wide(caps(say(secName)), 9.5, s.Semibold) + 1.1*float32(len([]rune(caps(say(secName)))))
+				if legendW+resetW+16 > sh.side-panelEdge {
+					t.Errorf("%s: %s (%v) + Reset (%v) exceed %v", l, secName, legendW, resetW, sh.side-panelEdge)
+				}
+			}
+			// PiP preset labels fit on one row in every language.
+			pipLabels := []string{say("Full"), say("TL"), say("TR"), say("BL"), say("BR")}
+			if _, all := v.needs(10.5, pipLabels); all > sh.side-panelEdge {
+				t.Errorf("%s: PiP presets %q need %v of %v", l, pipLabels, all, sh.side-panelEdge)
 			}
 		}
 	}
@@ -2768,5 +2775,100 @@ func TestRecordVoiceButton(t *testing.T) {
 	tt.Frame()
 	if !tt.HasExactText("Record voice") || tt.HasExactText("Stop 0:03") {
 		t.Fatal(tt.Texts())
+	}
+}
+
+func TestInspectorColorAndPiP(t *testing.T) {
+	tt, c, _ := window(t, Options{}, photo, voice)
+	tt.Resize(1440, 900)
+	imgID := clips(c, "video-1")[0].ID
+	audID := clips(c, "audio-1")[0].ID
+	c.Select(imgID)
+	tt.Frame()
+
+	// Video/image clip shows PiP presets, Size slider, and COLOR section.
+	for _, want := range []string{"PiP", "Full", "TL", "TR", "BL", "BR", "COLOR", "Brightness", "Contrast", "Saturation"} {
+		if !tt.HasExactText(want) {
+			t.Fatalf("missing %q in image inspector: %v", want, tt.Texts())
+		}
+	}
+	if !tt.Checked("Full frame") || !named(t, tt, "Reset color").Disabled {
+		t.Fatalf("initial PiP/Color state unexpected")
+	}
+
+	// Clicking Bottom-right PiP preset applies 30% BR inset.
+	if err := tt.Click("Bottom-right picture-in-picture"); err != nil {
+		t.Fatal(err)
+	}
+	if _, cl, _ := c.Project().FindClip(imgID); !cl.Transform.IsPiP() || cl.Transform.PosX != 1 || cl.Transform.PosY != 1 || !tt.Checked("Bottom-right picture-in-picture") {
+		t.Fatalf("after BR PiP click: %+v", cl.Transform)
+	}
+
+	// Dragging PiP size slider coalesces into one undo step.
+	steps := func() (n int) {
+		for c.CanUndo() {
+			c.Undo()
+			n++
+		}
+		for range n {
+			c.Redo()
+		}
+		c.Select(imgID)
+		tt.Frame()
+		return n
+	}
+	before := steps()
+	sizeSlider := named(t, tt, "Picture-in-picture size")
+	sb := sizeSlider.Bounds
+	sy := sb.Y + sb.H/2
+	tt.Press(gui.Point{X: sb.X + sb.W*0.3, Y: sy}, 0)
+	tt.MoveTo(gui.Point{X: sb.X + sb.W*0.5, Y: sy})
+	tt.Release(gui.Point{X: sb.X + sb.W*0.5, Y: sy})
+	if _, cl, _ := c.Project().FindClip(imgID); cl.Transform.Size < 0.45 || cl.Transform.Size > 0.70 {
+		t.Fatalf("PiP size after drag: %+v", cl.Transform)
+	}
+	if got := steps(); got != before+1 {
+		t.Fatalf("PiP size drag created %d undo steps, want 1", got-before)
+	}
+
+	// Dragging Saturation slider to left edge sets grayscale (-100) in one undo step.
+	before = steps()
+	satSlider := named(t, tt, "Clip saturation")
+	cb := satSlider.Bounds
+	cy := cb.Y + cb.H/2
+	tt.Press(gui.Point{X: cb.X + cb.W*0.3, Y: cy}, 0)
+	tt.MoveTo(gui.Point{X: cb.X + 2, Y: cy})
+	tt.Release(gui.Point{X: cb.X + 2, Y: cy})
+	if _, cl, _ := c.Project().FindClip(imgID); cl.Color.Saturation != -100 || named(t, tt, "Reset color").Disabled {
+		t.Fatalf("saturation after drag: %+v", cl.Color)
+	}
+	if got := steps(); got != before+1 {
+		t.Fatalf("saturation drag created %d undo steps, want 1", got-before)
+	}
+	if err := tt.Click("Reset color"); err != nil {
+		t.Fatal(err)
+	}
+	if _, cl, _ := c.Project().FindClip(imgID); !cl.Color.IsZero() || !named(t, tt, "Reset color").Disabled {
+		t.Fatalf("after Reset color: %+v", cl.Color)
+	}
+
+	// Reset transform clears PiP too.
+	if err := tt.Click("Reset transform"); err != nil {
+		t.Fatal(err)
+	}
+	if _, cl, _ := c.Project().FindClip(imgID); !cl.Transform.IsZero() || !tt.Checked("Full frame") {
+		t.Fatalf("after Reset transform: %+v", cl.Transform)
+	}
+
+	// Audio and text clips hide COLOR and PiP controls.
+	c.Select(audID)
+	tt.Frame()
+	if tt.HasExactText("COLOR") || tt.HasExactText("Brightness") || tt.HasExactText("PiP") {
+		t.Fatalf("audio clip inspector showed color/PiP: %v", tt.Texts())
+	}
+	c.AddText("Hi", 0, 0)
+	tt.Frame()
+	if tt.HasExactText("Brightness") || tt.HasExactText("PiP") {
+		t.Fatalf("text clip inspector showed color/PiP: %v", tt.Texts())
 	}
 }

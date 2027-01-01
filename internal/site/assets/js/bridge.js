@@ -1322,17 +1322,54 @@
 
   // placeMatrix computes the 2D affine matrix [a, b, c, d, e, f] matching
   // internal/timeline: Place when a layer has no precomputed matrix for the
-  // decoded element's dimensions (for example, an asset saved without size).
-  function placeMatrix(sw, sh, W, H, tr) {
+  // placeLayer computes the 2D affine matrix [a, b, c, d, e, f] and optional
+  // PiP rectangle [x, y, w, h] matching internal/timeline: Place when a layer
+  // has no precomputed matrix for the decoded element's dimensions (for
+  // example, an asset saved without size).
+  function placeLayer(sw, sh, W, H, tr) {
     const rot = (tr && tr.rotation) || 0;
     const swapped = rot === 90 || rot === 270;
     const ew = swapped ? sh : sw, eh = swapped ? sw : sh;
-    const k = tr && tr.scale === 'fill' ? Math.max(W / ew, H / eh) : Math.min(W / ew, H / eh);
+    const pip = !!(tr && tr.size >= 0.15 && tr.size < 1);
+    let boxX = 0, boxY = 0, boxW = W, boxH = H, k;
+    if (pip) {
+      const sz = tr.size;
+      if (tr.scale === 'fill') {
+        boxW = W * sz; boxH = H * sz;
+        k = Math.max(boxW / ew, boxH / eh);
+      } else {
+        k = Math.min(W / ew, H / eh) * sz;
+        boxW = ew * k; boxH = eh * k;
+      }
+      const mx = Math.min(W * 0.05, Math.max(0, (W - boxW) / 2));
+      const my = Math.min(H * 0.05, Math.max(0, (H - boxH) / 2));
+      const px = Math.max(-1, Math.min(1, tr.posX || 0));
+      const py = Math.max(-1, Math.min(1, tr.posY || 0));
+      boxX = mx + ((px + 1) / 2) * (W - 2 * mx - boxW);
+      boxY = my + ((py + 1) / 2) * (H - 2 * my - boxH);
+    } else {
+      k = tr && tr.scale === 'fill' ? Math.max(W / ew, H / eh) : Math.min(W / ew, H / eh);
+    }
     const cos = rot === 0 ? 1 : rot === 180 ? -1 : 0;
     const sin = rot === 90 ? 1 : rot === 270 ? -1 : 0;
     const sx = tr && tr.flipH ? -1 : 1, sy = tr && tr.flipV ? -1 : 1;
+    const cx = boxX + boxW / 2, cy = boxY + boxH / 2;
     const a = sx * k * cos, c = -sx * k * sin, b = sy * k * sin, d = sy * k * cos;
-    return [a, b, c, d, W / 2 - (a * sw + c * sh) / 2, H / 2 - (b * sw + d * sh) / 2];
+    return {
+      matrix: [a, b, c, d, cx - (a * sw + c * sh) / 2, cy - (b * sw + d * sh) / 2],
+      rect: pip ? [boxX, boxY, boxW, boxH] : null,
+    };
+  }
+
+  // colorFilter turns a layer's per-clip color offsets (-100..+100) into a
+  // Canvas2D CSS filter string, or 'none' when neutral.
+  function colorFilter(col) {
+    if (!col) return 'none';
+    const parts = [];
+    if (col.brightness) parts.push('brightness(' + (100 + col.brightness) + '%)');
+    if (col.contrast) parts.push('contrast(' + (100 + col.contrast) + '%)');
+    if (col.saturation) parts.push('saturate(' + (100 + col.saturation) + '%)');
+    return parts.length ? parts.join(' ') : 'none';
   }
 
   // drawFrame draws what the editor composed for one moment of a film of
@@ -1342,6 +1379,7 @@
   // picture, or null when the page does not have its file; with hint, that
   // is said in the picture.
   function drawFrame(ctx, W, H, f, source, hint) {
+    ctx.filter = 'none';
     ctx.globalAlpha = 1;
     ctx.fillStyle = '#000';
     ctx.fillRect(0, 0, W, H);
@@ -1353,12 +1391,40 @@
       const sw = s ? s.videoWidth || s.naturalWidth || 0 : 0, sh = s ? s.videoHeight || s.naturalHeight || 0 : 0;
       ctx.globalAlpha = Math.min(1, v.alpha);
       if (sw && sh) {
-        const m = v.matrix && v.srcWidth === sw && v.srcHeight === sh ? v.matrix : placeMatrix(sw, sh, W, H, v.transform);
+        const matched = v.matrix && v.srcWidth === sw && v.srcHeight === sh;
+        const placed = matched ? { matrix: v.matrix, rect: v.rect || null } : placeLayer(sw, sh, W, H, v.transform);
+        const m = placed.matrix, r = placed.rect;
+        if (r) {
+          ctx.save();
+          ctx.filter = 'none';
+          ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
+          ctx.shadowBlur = Math.max(4, Math.round(Math.min(W, H) * 0.018));
+          ctx.shadowOffsetY = Math.max(1, Math.round(Math.min(W, H) * 0.004));
+          ctx.fillStyle = '#000';
+          ctx.fillRect(r[0], r[1], r[2], r[3]);
+          ctx.restore();
+        }
         ctx.save();
+        if (r) {
+          ctx.beginPath();
+          ctx.rect(r[0], r[1], r[2], r[3]);
+          ctx.clip();
+        }
+        ctx.filter = colorFilter(v.color);
         ctx.transform(m[0], m[1], m[2], m[3], m[4], m[5]);
         ctx.drawImage(s, 0, 0, sw, sh);
+        ctx.filter = 'none';
         ctx.restore();
+        if (r) {
+          ctx.save();
+          ctx.filter = 'none';
+          ctx.strokeStyle = 'rgba(0, 0, 0, 0.55)';
+          ctx.lineWidth = Math.max(1, Math.round(Math.min(W, H) * 0.002));
+          ctx.strokeRect(r[0], r[1], r[2], r[3]);
+          ctx.restore();
+        }
       } else if (hint && !s) {
+        ctx.filter = 'none';
         ctx.fillStyle = MISSING;
         ctx.fillRect(0, 0, W, H);
         ctx.fillStyle = MISSING_TEXT;
@@ -1366,10 +1432,12 @@
         ctx.fillText(t('Media missing: add the file again'), W / 2, H / 2, W * 0.9);
       }
     }
+    ctx.filter = 'none';
     ctx.globalAlpha = 1;
     for (const t of f.texts) {
       if (t.alpha > 0) drawText(ctx, W, H, t);
     }
+    ctx.filter = 'none';
     ctx.globalAlpha = 1;
     ctx.textAlign = 'center';
   }

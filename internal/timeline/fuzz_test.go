@@ -40,6 +40,7 @@ const (
 	opSetClipGain
 	opNormalizeClip
 	opAddSubtitles
+	opSetClipColor
 	opCount
 )
 
@@ -137,7 +138,11 @@ func run(p timeline.Project, op, a, b, c byte) (timeline.Project, error) {
 	case opSetTransform:
 		scale := []timeline.ScaleMode{timeline.ScaleFit, timeline.ScaleFill, "fit", "bogus"}[b&3]
 		rot := []int{0, 90, 180, 270, 45}[int(b>>2)%5]
-		return p.SetTransform(pick(clips, a), timeline.Transform{Scale: scale, Rotation: rot, FlipH: c&1 != 0, FlipV: c&2 != 0})
+		size := []float64{0, 0.3, 0.5, 1.0, 0.05}[int(c>>2)%5]
+		pos := []float64{-1, 0, 1, 1.5}[int(c>>5)%4]
+		return p.SetTransform(pick(clips, a), timeline.Transform{Scale: scale, Rotation: rot, FlipH: c&1 != 0, FlipV: c&2 != 0, Size: size, PosX: pos, PosY: -pos})
+	case opSetClipColor:
+		return p.SetClipColor(pick(clips, a), timeline.Color{Brightness: int(int8(b)), Contrast: int(int8(c)), Saturation: int(int8(b ^ c))})
 	case opSetClipSpeed:
 		sp := []float64{0.25, 0.5, 1, 1.5, 2, 4, 0, 8}[b%8]
 		return p.SetClipSpeed(pick(clips, a), sp)

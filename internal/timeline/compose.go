@@ -22,11 +22,14 @@ type VideoLayer struct {
 	Speed     float64   `json:"speed,omitzero"`
 	Freeze    bool      `json:"freeze,omitzero"`
 	Transform Transform `json:"transform,omitzero"`
-	// SrcWidth, SrcHeight and Matrix hold the affine placement computed by
-	// Place when the source asset's dimensions are known.
+	Color     Color     `json:"color,omitzero"`
+	// SrcWidth, SrcHeight, Matrix and Rect hold the affine placement computed
+	// by Place when the source asset's dimensions are known. Rect is set only
+	// when Transform.IsPiP() is true.
 	SrcWidth  int         `json:"srcWidth,omitzero"`
 	SrcHeight int         `json:"srcHeight,omitzero"`
 	Matrix    *[6]float64 `json:"matrix,omitempty"`
+	Rect      *[4]float64 `json:"rect,omitempty"`
 }
 
 // AudioLayer says which source position plays and how loud: the volume of
@@ -153,11 +156,14 @@ func (c *Composer) composeVideo(f *Frame, tr Track, i int, t Us) {
 		}
 		vl := VideoLayer{
 			TrackID: tr.ID, ClipID: cl.ID, AssetID: cl.AssetID, Image: image, Aux: aux,
-			SourceTime: src, Alpha: alpha, Speed: cl.Speed, Freeze: cl.Freeze, Transform: cl.Transform,
+			SourceTime: src, Alpha: alpha, Speed: cl.Speed, Freeze: cl.Freeze, Transform: cl.Transform, Color: cl.Color,
 		}
 		if asset.Width > 0 && asset.Height > 0 && c.dstW > 0 && c.dstH > 0 {
-			m := Place(float64(asset.Width), float64(asset.Height), float64(c.dstW), float64(c.dstH), cl.Transform).Matrix
-			vl.SrcWidth, vl.SrcHeight, vl.Matrix = asset.Width, asset.Height, &m
+			pl := Place(float64(asset.Width), float64(asset.Height), float64(c.dstW), float64(c.dstH), cl.Transform)
+			vl.SrcWidth, vl.SrcHeight, vl.Matrix = asset.Width, asset.Height, &pl.Matrix
+			if cl.Transform.IsPiP() {
+				vl.Rect = &pl.Rect
+			}
 		}
 		f.Videos = append(f.Videos, vl)
 	}

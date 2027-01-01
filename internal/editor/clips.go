@@ -2,6 +2,7 @@ package editor
 
 import (
 	"errors"
+	"math"
 	"strconv"
 
 	"github.com/FumingPower3925/ssve.org/internal/timeline"
@@ -233,7 +234,8 @@ func (c *Controller) FlipClip(id string, vertical bool) {
 	}
 }
 
-// ResetTransform returns a video or image clip to Fit, 0° and unflipped.
+// ResetTransform returns a video or image clip to Fit, 0°, unflipped and
+// full frame.
 func (c *Controller) ResetTransform(id string) {
 	defer c.flush()
 	if !c.editable() {
@@ -249,6 +251,117 @@ func (c *Controller) ResetTransform(id string) {
 	}
 	if c.apply(func(p timeline.Project) (timeline.Project, error) { return p.SetTransform(id, timeline.Transform{}) }) {
 		c.say("Transform reset.")
+	}
+}
+
+// SetClipPiPPreset applies a Picture-in-Picture placement preset (full frame
+// or one of the four corners) to a video or image clip.
+func (c *Controller) SetClipPiPPreset(id string, preset timeline.PiPPreset) {
+	defer c.flush()
+	if !c.editable() {
+		return
+	}
+	_, cl, ok := c.ed.Project().FindClip(id)
+	if !ok {
+		c.tell(c.friendly(timeline.ErrNotFound))
+		return
+	}
+	tr := cl.Transform.WithPiPPreset(preset)
+	if tr == cl.Transform {
+		return
+	}
+	if !c.apply(func(p timeline.Project) (timeline.Project, error) { return p.SetTransform(id, tr) }) {
+		return
+	}
+	switch preset {
+	case timeline.PiPFull:
+		c.say("Picture-in-picture reset to full frame.")
+	case timeline.PiPTL:
+		c.say("Picture-in-picture moved to top-left.")
+	case timeline.PiPTR:
+		c.say("Picture-in-picture moved to top-right.")
+	case timeline.PiPBL:
+		c.say("Picture-in-picture moved to bottom-left.")
+	case timeline.PiPBR:
+		c.say("Picture-in-picture moved to bottom-right.")
+	}
+}
+
+// SetClipPiPSize changes the Picture-in-Picture scale factor of a video or
+// image clip (MinPiPSize..1.0, where 1.0 returns to full frame). Calls from
+// a slider drag coalesce into one undo step until EndEdit.
+func (c *Controller) SetClipPiPSize(id string, size float64) {
+	defer c.flush()
+	if !c.editable() {
+		return
+	}
+	_, cl, ok := c.ed.Project().FindClip(id)
+	if !ok {
+		c.tell(c.friendly(timeline.ErrNotFound))
+		return
+	}
+	s := math.Round(size*100) / 100
+	if s >= timeline.MaxPiPSize {
+		s = 0
+	} else {
+		s = max(timeline.MinPiPSize, s)
+	}
+	tr := cl.Transform
+	tr.Size = s
+	tr = tr.Normalized()
+	if tr == cl.Transform {
+		return
+	}
+	err := c.ed.Coalesce("pip:"+id, func(p timeline.Project) (timeline.Project, error) { return p.SetTransform(id, tr) })
+	if err != nil {
+		c.tell(c.friendly(err))
+		return
+	}
+	c.touch(ChangedProject)
+}
+
+// SetClipColor adjusts brightness, contrast and saturation on a video or
+// image clip. Calls from a slider drag coalesce into one undo step until
+// EndEdit.
+func (c *Controller) SetClipColor(id string, col timeline.Color) {
+	defer c.flush()
+	if !c.editable() {
+		return
+	}
+	_, cl, ok := c.ed.Project().FindClip(id)
+	if !ok {
+		c.tell(c.friendly(timeline.ErrNotFound))
+		return
+	}
+	col = col.Clamped()
+	if col == cl.Color {
+		return
+	}
+	err := c.ed.Coalesce("color:"+id, func(p timeline.Project) (timeline.Project, error) { return p.SetClipColor(id, col) })
+	if err != nil {
+		c.tell(c.friendly(err))
+		return
+	}
+	c.touch(ChangedProject)
+}
+
+// ResetColor resets a video or image clip's brightness, contrast and
+// saturation back to neutral.
+func (c *Controller) ResetColor(id string) {
+	defer c.flush()
+	if !c.editable() {
+		return
+	}
+	_, cl, ok := c.ed.Project().FindClip(id)
+	if !ok {
+		c.tell(c.friendly(timeline.ErrNotFound))
+		return
+	}
+	if cl.Color.IsZero() {
+		return
+	}
+	if c.apply(func(p timeline.Project) (timeline.Project, error) { return p.SetClipColor(id, timeline.Color{}) }) {
+		c.say("Color reset.")
 	}
 }
 

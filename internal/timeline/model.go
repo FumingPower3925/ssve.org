@@ -30,7 +30,7 @@ const (
 // version 1 is a project of version 2 that uses none of what version 2 added
 // (fades and mutes of clips, the sound of a video on an audio track, a film
 // without an audio or a music track). The optional members of a clip that
-// later commits added (speed, freeze, transform, transition, gain, solo) are omitted when
+// later commits added (speed, freeze, transform, color, transition, gain, solo) are omitted when
 // unused, so they do not change the format: a file without them is the same
 // project in either version.
 const (
@@ -204,9 +204,12 @@ type Clip struct {
 	// audio. Only a video clip on a video track may have it.
 	Freeze bool `json:"freeze,omitzero"`
 	// Transform frames a video or image clip inside the film (fit or fill,
-	// quarter-turn rotation, horizontal/vertical flip). It is omitted when
-	// left at the default.
+	// quarter-turn rotation, horizontal/vertical flip, Picture-in-Picture
+	// size and placement). It is omitted when left at the default.
 	Transform Transform `json:"transform,omitzero"`
+	// Color holds per-clip brightness, contrast and saturation offsets
+	// (-100..+100) for a video or image clip. Omitted when neutral.
+	Color Color `json:"color,omitzero"`
 	// Transition is how a clip of a video track is reached from the clip
 	// before it, when they touch: a cross-dissolve or a dip to black
 	// centred on the cut. It is omitted when there is none, as in every

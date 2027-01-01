@@ -224,6 +224,7 @@ func (p Project) FreezeFrameAt(clipID string, at, freezeDur Us) (Project, string
 			Duration:  freezeDur,
 			Freeze:    true,
 			Transform: c.Transform,
+			Color:     c.Color,
 		}
 
 		for j := ci + 1; j < len(qt.Clips); j++ {
@@ -256,6 +257,7 @@ func (p Project) FreezeFrameAt(clipID string, at, freezeDur Us) (Project, string
 			Duration:  freezeDur,
 			Freeze:    true,
 			Transform: c.Transform,
+			Color:     c.Color,
 		}
 		// The still is now what the clip before is joined to.
 		freeze.Transition, qt.Clips[ci].Transition = qt.Clips[ci].Transition, Transition{}
@@ -286,6 +288,7 @@ func (p Project) FreezeFrameAt(clipID string, at, freezeDur Us) (Project, string
 		Duration:  freezeDur,
 		Freeze:    true,
 		Transform: c.Transform,
+		Color:     c.Color,
 	}
 	for j := ci + 1; j < len(qt.Clips); j++ {
 		qt.Clips[j].Start += freezeDur
