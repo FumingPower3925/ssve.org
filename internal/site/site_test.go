@@ -55,6 +55,7 @@ func TestFilesAreTheWholeSite(t *testing.T) {
 	wasm := one(t, files, `editor/ssve\.[0-9a-f]{8}\.wasm`)
 	exec := one(t, files, `editor/wasm_exec\.[0-9a-f]{8}\.js`)
 	bridge := one(t, files, `editor/bridge\.[0-9a-f]{8}\.js`)
+	webmcp := one(t, files, `editor/webmcp\.[0-9a-f]{8}\.js`)
 	landing := one(t, files, `landing\.[0-9a-f]{8}\.js`)
 	theme := one(t, files, `theme\.[0-9a-f]{8}\.js`)
 	lang := one(t, files, `lang\.[0-9a-f]{8}\.js`)
@@ -65,7 +66,7 @@ func TestFilesAreTheWholeSite(t *testing.T) {
 	demoCaptions := one(t, files, `demo-captions\.[0-9a-f]{8}\.gif`)
 	demoExport := one(t, files, `demo-export\.[0-9a-f]{8}\.gif`)
 	want := []string{"404.html", "_headers", "apple-touch-icon.png", "editor/index.html", "favicon.ico", "icon.svg", "index.html",
-		"licenses.txt", "manifest.webmanifest", "og.png", "robots.txt", "sitemap.xml", wasm, exec, bridge, landing, theme, lang, worker, recognizer, models, demoHero, demoCaptions, demoExport}
+		"licenses.txt", "manifest.webmanifest", "og.png", "robots.txt", "sitemap.xml", wasm, exec, bridge, webmcp, landing, theme, lang, worker, recognizer, models, demoHero, demoCaptions, demoExport}
 	slices.Sort(want)
 	if got := slices.Sorted(maps.Keys(files)); !slices.Equal(got, want) {
 		t.Fatalf("files:\n got %v\nwant %v", got, want)
@@ -86,7 +87,7 @@ func TestFilesAreTheWholeSite(t *testing.T) {
 			t.Errorf("index.html lacks %s", ref)
 		}
 	}
-	for _, ref := range []string{`src="/` + exec + `"`, `src="/` + bridge + `"`, `data-wasm="/` + wasm + `"`,
+	for _, ref := range []string{`src="/` + exec + `"`, `src="/` + bridge + `"`, `src="/` + webmcp + `"`, `data-wasm="/` + wasm + `"`,
 		`data-asr-worker="/` + worker + `"`, `data-asr-wasm="/` + recognizer + `"`, `data-asr-models="/` + models + `"`} {
 		if !strings.Contains(editor, ref) {
 			t.Errorf("editor/index.html lacks %s", ref)
@@ -94,6 +95,9 @@ func TestFilesAreTheWholeSite(t *testing.T) {
 	}
 	if strings.Index(editor, exec) > strings.Index(editor, bridge) {
 		t.Error("bridge.js runs before wasm_exec.js, which it needs")
+	}
+	if strings.Index(editor, bridge) > strings.Index(editor, webmcp) {
+		t.Error("webmcp.js runs before bridge.js, which it takes the editor's tools from")
 	}
 	// The language and the look are set by two scripts on every page, in its
 	// head and waited for: a page is never read in a language, nor painted
@@ -203,6 +207,10 @@ func TestEditorPage(t *testing.T) {
 		`<button id="recovery-restore" type="button" class="primary" data-t>Restore session</button>`,
 		`<button id="recovery-discard" type="button" data-t>Discard</button>`,
 		`<div id="autosave"><span id="autosave-dot" aria-hidden="true"></span><span id="autosave-text"></span><button id="autosave-clear" type="button" class="link-btn" hidden title="Remove the locally saved session from this browser" data-ta="title" data-t>Clear local autosave</button></div>`,
+		// The AI agent access is hidden until webmcp.js finds a browser that takes tools, and both
+		// choices start off: the pictures of the film cannot be turned on before the access is.
+		`<div id="agent" role="group" aria-label="AI agent access" data-ta="aria-label" hidden>`, `<input id="agent-on" type="checkbox" title=`, `<input id="agent-frames" type="checkbox" disabled title=`,
+		`<span id="agent-badge" role="status" hidden data-t>Agent at work</span>`,
 		`<input id="file-input" type="file" multiple accept="video/*,audio/*,image/*" hidden`,
 		`<input id="subtitle-input" type="file" accept=".srt,.vtt,text/vtt,application/x-subrip" hidden`,
 		`<input id="project-input" type="file" accept=".json,.ssve,application/json" hidden`,
@@ -636,7 +644,8 @@ func TestScriptsKeepToThePolicy(t *testing.T) {
 	files := build(t)
 	theme, lang := one(t, files, `theme\..*\.js`), one(t, files, `lang\..*\.js`)
 	worker := one(t, files, `editor/asr-worker\..*\.js`)
-	for _, name := range []string{one(t, files, `editor/bridge\..*\.js`), one(t, files, `landing\..*\.js`), theme, lang, worker} {
+	webmcp := one(t, files, `editor/webmcp\..*\.js`)
+	for _, name := range []string{one(t, files, `editor/bridge\..*\.js`), webmcp, one(t, files, `landing\..*\.js`), theme, lang, worker} {
 		s := string(files[name])
 		// What the Content-Security-Policy of _headers refuses: text made
 		// into code or markup, and requests to anywhere else.
@@ -650,9 +659,18 @@ func TestScriptsKeepToThePolicy(t *testing.T) {
 		}
 		// The two scripts of a page's head load no editor; the others take
 		// its address from their own tag.
-		if name != theme && name != lang && name != worker && !strings.Contains(s, "document.currentScript.dataset.wasm") {
+		if name != theme && name != lang && name != worker && name != webmcp && !strings.Contains(s, "document.currentScript.dataset.wasm") {
 			t.Errorf("%s does not take the editor's address from its own tag", name)
 		}
+	}
+	// The script of the AI agent access takes the tools from the editor, keeps
+	// the choice in the tab alone, and says nothing of its own: what the
+	// control says is in the page.
+	if s := string(files[webmcp]); !strings.Contains(s, "sessionStorage") || strings.Contains(s, "localStorage") || strings.Contains(s, "fetch(") || strings.Contains(s, "XMLHttpRequest") || strings.Contains(s, "WebSocket") {
+		t.Errorf("%s does not keep to the tab, or reaches for the network", webmcp)
+	}
+	if got := saidByScript(t, "webmcp.js", string(files[webmcp])); len(got) > 0 {
+		t.Errorf("webmcp.js says %q of its own", got)
 	}
 	// The look is kept under one name, which the editor's canvas reads too.
 	if s := string(files[theme]); !strings.Contains(s, "'ssve-theme'") || !strings.Contains(s, "dataset.mygoTheme") || len(s) > 4<<10 {

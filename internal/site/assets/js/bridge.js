@@ -42,6 +42,9 @@
   let queued = []; // imports that came before the editor was ready
   let goReady = false; // the editor takes calls
   let dead = false; // the editor stopped
+  let editorStarted = () => {}; // resolves agentReady, when the editor takes calls
+  const agentReady = new Promise((resolve) => { editorStarted = resolve; });
+  const agentFatal = []; // what webmcp.js has done when the editor is gone
   let nextKey = 1;
   let uses = 0; // counts the uses of the pool, to tell the oldest
   let picture = null; // what the editor last asked to show
@@ -120,6 +123,7 @@
   // unless the page has already said something that matters more.
   SSVE.ready = entry(() => {
     goReady = true;
+    editorStarted();
     const l = $('loading');
     if (l) l.hidden = true;
     later(() => {
@@ -3106,9 +3110,81 @@
     $('shortcuts').showModal();
   }
 
+  /* ---------- AI agent access (webmcp.js) ---------- */
+
+  // A browser that lets a page offer tools to an AI agent (WebMCP) is served
+  // by webmcp.js, and only when the user turned that on, in this tab. This
+  // is the whole of what that script can reach of this one: the tools the
+  // editor offers, the answer to one call, a picture of the frame under the
+  // playhead, the state of the tasks that wait for a click, and a word when
+  // the editor is gone. None of it opens a file, saves, exports or records:
+  // an export and an auto-caption are only asked of the user, in their
+  // dialogs, and a click there is theirs.
+  const AGENT_SIDE = { min: 256, max: 768, def: 512 }; // the longest side of a picture an agent may be shown
+  const AGENT_QUALITY = 0.7;
+  const dialogOpen = () => {
+    const d = document.querySelector('dialog[open]');
+    return d ? d.id || 'dialog' : '';
+  };
+
+  // agentFrame draws the frame under the playhead on a canvas of its own,
+  // as the snapshot does (the preview is not read), no larger than side on
+  // its longest, and answers it as a JPEG in base64.
+  async function agentFrame(side) {
+    if (exporting || snapping) return { error: 'busy' };
+    const shot = picture;
+    if (!shot || blank()) return { error: 'empty' };
+    const long = Math.max(shot.width, shot.height);
+    const k = Math.min(1, Math.max(AGENT_SIDE.min, Math.min(AGENT_SIDE.max, Math.round(Number(side) || AGENT_SIDE.def))) / long);
+    const W = Math.max(2, Math.round(shot.width * k)), H = Math.max(2, Math.round(shot.height * k));
+    snapping = true;
+    const feed = feeder(new AbortController().signal);
+    try {
+      const canvas = Object.assign(document.createElement('canvas'), { width: W, height: H });
+      const ctx = canvas.getContext('2d');
+      const shown = await feed.show(shot.frame, 0);
+      drawFrame(ctx, W, H, shot.frame, (layer) => shown.get(layer) || null, false);
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', AGENT_QUALITY));
+      if (!blob) return { error: 'encode' };
+      const url = await new Promise((resolve, reject) => {
+        const r = new FileReader();
+        r.onload = () => resolve(String(r.result));
+        r.onerror = () => reject(r.error);
+        r.readAsDataURL(blob);
+      });
+      return { mimeType: 'image/jpeg', data: url.slice(url.indexOf(',') + 1), width: W, height: H, atSeconds: shot.frame.t / US };
+    } finally {
+      feed.close();
+      snapping = false;
+    }
+  }
+
+  // agentTasks says what the tasks that the user starts are doing.
+  function agentTasks() {
+    const running = (step, percent) => ({ running: true, step: $(step).textContent, percent: $(percent).textContent });
+    return {
+      export: exporting ? running('export-step', 'export-percent') : { running: false },
+      autoCaption: asr.abort ? running('asr-step', 'asr-percent') : { running: false },
+      dialog: dialogOpen(),
+      message: $('status') ? $('status').textContent : '',
+    };
+  }
+
+  SSVE.agent = Object.freeze({
+    ready: agentReady,
+    catalog: () => go('agentCatalog'),
+    call: (tool, args) => go('agent', String(tool), String(args)),
+    frame: agentFrame,
+    tasks: agentTasks,
+    dialog: dialogOpen,
+    onFatal: (fn) => { agentFatal.push(fn); },
+    side: Object.freeze({ ...AGENT_SIDE }),
+  });
+
   // fatal says that the editor is gone, where it cannot be missed.
   function fatal(msg) {
     dead = true;
+    for (const fn of agentFatal) { try { fn(); } catch (e) { /* what the agent's script does must not hide this */ } }
     const l = $('loading');
     if (l) l.hidden = true;
     const box = $('fatal');

@@ -70,6 +70,19 @@
 
 ---
 
+## AI agent access (WebMCP)
+
+In a browser that lets a page offer tools to an AI agent (WebMCP: `document.modelContext` in Chrome behind `--enable-features=WebMCP`, or `window.toolManager` in the newer draft), the editor can be edited live alongside you. It is **off in every new tab**: turn on "AI agent access" in the footer and the editor's tools are offered to the agent, turn it off (or leave the page) and they are taken back at once. Nothing is offered, and the control is not shown, in a browser without WebMCP.
+
+- The agent reads the project (`get_project`, `get_captions`, `get_export_options`) and edits it with tools such as `add_clip`, `split_clip`, `trim_clip`, `set_clip`, `add_text`, `import_subtitles` or `set_format`, all in seconds. Every tool call is one step of your own Undo history; `undo` and `redo` for the agent only reach its own steps, and an optional `ifRevision` refuses an edit made on a project that has since changed.
+- It is refused while you drag a clip, record a voice-over or export, and it cannot open, save or delete files, reach the microphone or use the network.
+- Exporting and auto-captioning are only ever *asked* of you (`request_export`, `request_auto_caption`): the dialog opens and waits for your click, so nothing is made or downloaded without it.
+- `get_frame` (a small JPEG of the frame under the playhead) is a second choice, "Share preview frames", off until you turn it on.
+
+The tools are defined in `internal/agent`; `scripts/smoke.mjs` exercises them in a browser with a stand-in for the API, in both of its shapes.
+
+---
+
 ## Run Locally
 
 Requires [Go 1.27.5+](https://go.dev/dl/). No Node, npm, or external backend needed.

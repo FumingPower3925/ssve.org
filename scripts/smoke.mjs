@@ -119,7 +119,18 @@
 //      in a database of its own), the sound is mixed at 16 kHz in mono, the
 //      words become captions on the Captions track in one undo step, and
 //      Delete leaves no model behind; the dialog fits 1280x720 and 1440x900,
-//      dark and light.
+//      dark and light;
+//  22. AI agent access (WebMCP), in a browser with a stand-in for the API (as
+//      the browser offers it, and in the shape of the draft that replaces it):
+//      with no API the control is not there; with it, it is off in a new tab,
+//      and no tool is on offer until it is turned on; then the whole catalog
+//      is, as the editor lists it, and tools read and change the project in
+//      steps the user's Undo takes back one by one (and the agent's own,
+//      only its own); a stale revision, a change made by the user and a
+//      picture of the film that was not allowed are refused as answers; an
+//      export and an auto-caption are only asked of the user, in their
+//      dialogs, with not one request to Hugging Face; turning it off, leaving
+//      the page or the editor dying takes every tool back.
 //
 // Any error on a page fails the check: an exception, console.error, a failed
 // or refused request, a crash of the Go program.
@@ -786,8 +797,8 @@ async function run() {
     }
     check(index.status === 200 && index.cache === 'no-cache' && ed.status === 200 && ed.cache === 'no-cache', 'the pages are not served with Cache-Control: no-cache');
     const loaded = [...(index.body + ed.body + nope.body).matchAll(/(?:src|data-wasm)="(\/[^"]+)"/g)].map((m) => m[1]);
-    // The look, the language, the landing page's script, the program, what runs it, the bridge, and the three demo GIFs.
-    check(new Set(loaded).size === 9 && loaded.every((u) => /\.[0-9a-f]{8}\.(js|wasm|gif)$/.test(u)), 'the pages load files not named by their hash: ' + loaded.join(' '));
+    // The look, the language, the landing page's script, the program, what runs it, the bridge, the agent's script, and the three demo GIFs.
+    check(new Set(loaded).size === 10 && loaded.every((u) => /\.[0-9a-f]{8}\.(js|wasm|gif)$/.test(u)), 'the pages load files not named by their hash: ' + loaded.join(' '));
     for (const u of new Set(loaded)) {
       const r = await fetch(base + u, { method: 'HEAD' });
       check(r.status === 200 && r.headers.get('cache-control') === 'public, max-age=31536000, immutable', u + ': Cache-Control: ' + r.headers.get('cache-control'));
@@ -951,6 +962,7 @@ async function run() {
       'muxBegin(1,2,3,x)': () => SSVEGo.muxBegin(1, 2, 3, 'x'), 'muxBegin(export-1)': () => SSVEGo.muxBegin('export-1', new Uint8Array(8), null, null),
       'muxVideo()': () => SSVEGo.muxVideo(), 'muxVideo(x,[])': () => SSVEGo.muxVideo('export-1', [1, 1]), 'muxAudio({},1)': () => SSVEGo.muxAudio({}, 1), 'muxFinish()': () => SSVEGo.muxFinish(), 'muxFinish(x)': () => SSVEGo.muxFinish('x'),
       'setFormat()': () => SSVEGo.setFormat(), 'setFormat(x,y)': () => SSVEGo.setFormat('1280', '720'), 'setFormat(1.5,2)': () => SSVEGo.setFormat(1.5, 2), 'setFormat(0,720)': () => SSVEGo.setFormat(0, 720), 'setFormat(1280,1e9)': () => SSVEGo.setFormat(1280, 1e9),
+      'agent()': () => SSVEGo.agent(), 'agent(1,2)': () => SSVEGo.agent(1, 2), 'agent(x)': () => SSVEGo.agent('get_project'), 'agent(x,big)': () => SSVEGo.agent('get_project', 'x'.repeat((1 << 20) + 1)), 'agent(long,{})': () => SSVEGo.agent('x'.repeat(65), '{}'),
     };
     const accepted = [];
     for (const [name, call] of Object.entries(calls)) {
@@ -3333,6 +3345,219 @@ async function run() {
     await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: spy.identifier });
     await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
   }
+
+  /* 22. AI agent access (WebMCP). The browser is given a stand-in for the API, as Chrome
+     offers it (document.modelContext) and then in the shape of the draft that replaces it
+     (window.toolManager). What is checked is what the page does with it: nothing on offer
+     until the user says so, in this tab; the tools as the editor lists them; every change
+     one step of the user's own history; the questions that wait for a click left to it. */
+  {
+    const what = 'webmcp';
+    const agent = (id) => `document.getElementById('agent-${id}')`;
+    const shape = (open, register) => `(() => {
+      const tools = new Map(), signals = [];
+      window.__mcp = { tools, signals };
+      ${open}
+      window.__call = async (name, args) => {
+        const d = tools.get(name);
+        if (!d) return { missing: name };
+        const r = await d.execute(args, { signal: new AbortController().signal });
+        return { isError: !!r.isError, body: JSON.parse(r.content[0].text), types: r.content.map((c) => c.type) };
+      };
+      const take = (name, def, signal) => {
+        if (tools.has(name)) throw new Error('a second tool called ' + name);
+        tools.set(name, def);
+        signals.push(signal);
+        signal.addEventListener('abort', () => tools.delete(name), { once: true });
+        return Promise.resolve();
+      };
+      ${register}
+    })()`;
+    const flat = shape('', `Object.defineProperty(document, 'modelContext', { configurable: true, value: { registerTool: (def, o) => take(def.name, def, o.signal) } });`);
+    const nested = shape('', `Object.defineProperty(window, 'toolManager', { configurable: true, value: { registerTool: (def, o) => take(def.name, Object.assign({ name: def.name, execute: def.execute }, def.naturalLanguageProperties, { nested: true }), o.signal) } });`);
+    const call = (name, args) => ev(`__call(${JSON.stringify(name)}, ${JSON.stringify(args)})`);
+    const said = `document.getElementById('status').textContent`;
+    const hf = { asked: [] };
+    const picture = async () => {
+      await ev(`(async () => ${inPage.choose}('file-input', [await ${inPage.png}('sky.png', '#3c82d2')]))()`);
+      await did('s.clips === 1', what + ': a picture added');
+    };
+    const rev = async () => (await call('get_project', {})).body.revision;
+    const clipsOf = async () => (await call('get_project', {})).body.tracks.flatMap((t) => t.clips.map((c) => ({ ...c, track: t.id })));
+    results[what] = {};
+
+    // 22a. A browser that offers no tools: the control is not there, and nothing else differs.
+    await navigate(base + '/editor/');
+    await ev(`sessionStorage.clear(); true`);
+    await editor(base);
+    results[what].none = await ev(`({ hidden: document.getElementById('agent').hidden, shown: getComputedStyle(document.getElementById('agent')).display, on: ${agent('on')}.checked })`);
+    check(results[what].none.hidden && results[what].none.shown === 'none' && !results[what].none.on, what + ': a browser with no WebMCP is shown the control: ' + JSON.stringify(results[what].none));
+    check(await ev(`document.getElementById('agent').getBoundingClientRect().width === 0`), what + ': the hidden control takes room');
+
+    // 22b. A browser with the flat API of Chrome.
+    const mock = await send('Page.addScriptToEvaluateOnNewDocument', { source: flat });
+    paused = (p) => {
+      hf.asked.push(p.request.url);
+      send('Fetch.failRequest', { requestId: p.requestId, errorReason: 'Failed' }).catch(() => {});
+    };
+    await send('Fetch.enable', { patterns: [{ urlPattern: 'https://huggingface.co/*' }, { urlPattern: 'https://*.hf.co/*' }] });
+    await editor(base);
+    results[what].start = await ev(`({ shown: getComputedStyle(document.getElementById('agent')).display, on: ${agent('on')}.checked, frames: ${agent('frames')}.checked, framesOff: ${agent('frames')}.disabled, badge: ${agent('badge')}.hidden, tools: __mcp.tools.size, kept: sessionStorage.getItem('ssve-agent-access') })`);
+    check(results[what].start.shown !== 'none' && !results[what].start.on && !results[what].start.frames && results[what].start.framesOff && results[what].start.badge && results[what].start.tools === 0 && results[what].start.kept === null,
+      what + ': a new tab is not off, with no tool on offer: ' + JSON.stringify(results[what].start));
+    await picture();
+    const catalog = JSON.parse(await ev(`SSVEGo.agentCatalog().value`));
+    check(catalog.length === 29 && new Set(catalog.map((c) => c.name)).size === catalog.length, what + ': the catalog lists ' + catalog.length + ' tools');
+    await sleep(500);
+    check((await ev(`__mcp.tools.size`)) === 0, what + ': tools are on offer though the user has not turned them on');
+
+    await click('#agent-on');
+    await until(`__mcp.tools.size === ${catalog.length}`, 15000, what + ': the whole catalog to be on offer');
+    results[what].offered = await ev(`({ names: [...__mcp.tools.keys()].sort(), bad: [...__mcp.tools.values()].filter((d) => !d.title || !d.description || d.inputSchema.type !== 'object' || d.inputSchema.additionalProperties !== false || typeof d.execute !== 'function').map((d) => d.name), frames: ${agent('frames')}.disabled, kept: sessionStorage.getItem('ssve-agent-access'), local: localStorage.getItem('ssve-agent-access') })`);
+    check(JSON.stringify(results[what].offered.names) === JSON.stringify(catalog.map((c) => c.name).sort()) && results[what].offered.bad.length === 0, what + ': what is offered is not the catalog: ' + JSON.stringify(results[what].offered));
+    check(!results[what].offered.frames && results[what].offered.kept === '1' && results[what].offered.local === null, what + ': the choice is not kept in this tab alone: ' + JSON.stringify(results[what].offered));
+    const annotations = await ev(`Object.fromEntries([...__mcp.tools].map(([n, d]) => [n, d.annotations]))`);
+    check(annotations.get_project.readOnlyHint && annotations.get_project.untrustedContentHint && annotations.get_frame.untrustedContentHint && !annotations.add_text.readOnlyHint && annotations.get_export_options.readOnlyHint, what + ': the hints are wrong: ' + JSON.stringify(annotations));
+
+    // Reads.
+    const first = await call('get_project', {});
+    check(first.body.ok && !first.isError && first.types.length === 1 && first.types[0] === 'text' && first.body.assets.length === 1 && first.body.totalClips === 1, what + ': get_project: ' + JSON.stringify(first).slice(0, 400));
+    const asset = first.body.assets[0].id, clip = (await clipsOf())[0].id;
+    const r0 = first.body.revision;
+    check((await call('get_export_options', {})).body.ok && (await call('get_captions', {})).body.ok, what + ': the reads of the export options and the captions');
+    check(await ev(`SSVEGo.state().value.revision === ${r0}`), what + ': the revision the tool tells is not the editor\'s');
+
+    // Edits: each is one step, told in the status line, and selects what it made.
+    const steps = [];
+    const edit = async (name, args, said_) => {
+      const before = await rev();
+      const r = await call(name, args);
+      if (!check(r.body.ok === true && !r.isError && r.body.revision === before + 1 && r.body.canUndo, what + ': ' + name + ' ' + JSON.stringify(args) + ': ' + JSON.stringify(r).slice(0, 300))) return r;
+      check(await ev(`${said}.startsWith('Agent: ')`) && new RegExp(said_).test(await ev(said)), what + ': ' + name + ' said ' + (await ev(said)));
+      steps.push(name);
+      return r;
+    };
+    await edit('add_text', { text: 'Made by an agent', startSeconds: 0, durationSeconds: 2 }, 'added a text');
+    check(await ev(`(() => { const s = SSVEGo.state().value; return !!s.selected; })()`), what + ': what the agent added is not selected');
+    await edit('set_clip', { clipId: clip, fadeInSeconds: 0.5 }, 'changed a clip');
+    await edit('split_clip', { clipId: clip, atSeconds: 2 }, 'split a clip');
+    await edit('import_subtitles', { content: '1\n00:00:00,000 --> 00:00:01,500\nHello agent\n', name: 'hello.srt' }, 'imported 1 caption');
+    await edit('add_clip', { assetId: asset }, 'added a clip');
+    const cues = (await call('get_captions', {})).body;
+    check(cues.ok && JSON.stringify(cues).includes('Hello agent'), what + ': the captions do not have the imported one: ' + JSON.stringify(cues).slice(0, 300));
+    check(await ev(`SSVEGo.state().value.canUndo`) && (await ev(`${said}`)).length > 0, what + ': nothing to undo after the edits');
+
+    // A stale revision is an answer and changes nothing.
+    const now = await rev();
+    const stale = await call('add_text', { text: 'late', ifRevision: now - 1 });
+    check(stale.isError && stale.body.ok === false && stale.body.error.code === 'stale_revision' && (await rev()) === now, what + ': a stale revision: ' + JSON.stringify(stale));
+    // What is not a call is an answer too, never a thrown error.
+    for (const [name, args, code] of [['add_text', { text: 5 }, 'invalid_value'], ['add_text', { text: 'x', nope: 1 }, 'invalid_value'], ['delete_clip', { clipId: 'zz' }, 'not_found'], ['seek', {}, 'invalid_value']]) {
+      const r = await call(name, args);
+      check(r.isError && r.body.error && r.body.error.code === code, what + ': ' + name + ' ' + JSON.stringify(args) + ' is not refused with ' + code + ': ' + JSON.stringify(r));
+    }
+    check((await rev()) === now, what + ': refused calls changed the project');
+
+    // Undo and redo are the agent's own: as many steps as it took, then its own changes are gone.
+    const back = await call('undo', { steps: 2 });
+    check(back.body.ok && back.body.steps === 2 && back.body.revision === now - 2, what + ': undo of two steps: ' + JSON.stringify(back));
+    const again = await call('redo', {});
+    check(again.body.ok && again.body.steps === 1 && again.body.revision === now - 1, what + ': redo: ' + JSON.stringify(again));
+    await call('redo', {});
+    // The user's own change is not the agent's to take back (nor is the agent's, once the user has changed on top of it, its to redo).
+    await ev(`SSVEGo.setFormat(1080, 1920)`);
+    const user = await rev();
+    const refusedUndo = await call('undo', {});
+    check(refusedUndo.isError && refusedUndo.body.error.code === 'not_agent_edit' && (await rev()) === user, what + ': the agent undid the user\'s change: ' + JSON.stringify(refusedUndo));
+    check((await ev(`SSVEGo.state().value.width`)) === 1080, what + ': the format of the user was changed');
+    // The agent's steps are the user's too: Undo of the bar takes back the user's, then the agent's last.
+    await ev(`SSVEGo.command('undo')`);
+    await ev(`SSVEGo.command('undo')`);
+    check((await rev()) === user - 2, what + ': the user\'s Undo does not take the agent\'s steps one at a time');
+    await ev(`SSVEGo.command('redo')`);
+    await ev(`SSVEGo.command('redo')`);
+
+    // Seeing and steering.
+    check((await call('seek', { seconds: 1 })).body.ok && (await call('select_clip', { clipId: (await clipsOf())[0].id })).body.ok && (await call('get_task_status', {})).body.export.running === false, what + ': seek, select_clip or get_task_status');
+
+    // The picture of the film is a second choice, off until made.
+    const shut = await call('get_frame', {});
+    check(shut.isError && shut.body.error.code === 'frames_disabled', what + ': a frame was given with the pictures off: ' + JSON.stringify(shut).slice(0, 200));
+    await click('#agent-frames');
+    const shot = await call('get_frame', { maxSide: 300 });
+    check(shot.body.ok && shot.body.untrustedContentHint === true && shot.body.mimeType === 'image/jpeg' && /^\/9j\//.test(shot.body.data) && Math.max(shot.body.width, shot.body.height) <= 300 && shot.body.width >= 2, what + ': get_frame: ' + JSON.stringify(shot).slice(0, 200));
+    const bigShot = await call('get_frame', {});
+    check(bigShot.body.ok && Math.max(bigShot.body.width, bigShot.body.height) === 512, what + ': the default size of a frame: ' + bigShot.body.width + 'x' + bigShot.body.height);
+    for (const args of [{ maxSide: 100 }, { maxSide: 900 }, { maxSide: 512.5 }, { size: 512 }, 7]) {
+      const r = await call('get_frame', args);
+      check(r.isError && r.body.error.code === 'invalid_value', what + ': get_frame ' + JSON.stringify(args) + ' was taken: ' + JSON.stringify(r).slice(0, 200));
+    }
+    results[what].frame = { width: shot.body.width, height: shot.body.height, bytes: shot.body.data.length };
+    // The picture is of the film: after the agent's own edit, it is of what the editor shows.
+    await click('#agent-frames');
+    check((await call('get_frame', {})).body.error?.code === 'frames_disabled', what + ': frames still given after they were turned off');
+
+    // Export and auto-caption wait for the user: a dialog opens, nothing starts, nothing is asked of the network.
+    const before = await rev();
+    const ex = await call('request_export', {});
+    check(ex.body.ok && ex.body.status === 'awaiting_user', what + ': request_export: ' + JSON.stringify(ex));
+    await until(asked, 20000, what + ': the export dialog to open');
+    await sleep(500);
+    check(await ev(`!SSVEGo.state().value.exporting && document.getElementById('export-run').hidden && !document.getElementById('export-start').disabled`) && (await rev()) === before, what + ': the export began, or the project changed');
+    const busy = await call('request_auto_caption', {});
+    check(busy.isError && busy.body.error.code === 'user_is_editing', what + ': a request with a dialog open: ' + JSON.stringify(busy));
+    await click('#export-close');
+    await until(`!document.getElementById('export-dialog').open`, 5000, what + ': the export dialog to close');
+    const cap = await call('request_auto_caption', { language: 'en' });
+    check(cap.body.ok && cap.body.status === 'awaiting_user', what + ': request_auto_caption: ' + JSON.stringify(cap));
+    await until(`document.getElementById('asr-dialog').open && !document.getElementById('asr-options').hidden`, 15000, what + ': the auto-caption dialog to open');
+    await sleep(1000);
+    check(hf.asked.length === 0, what + ': the page asked Hugging Face before the user clicked: ' + JSON.stringify(hf.asked));
+    check((await call('get_task_status', {})).body.dialog === 'asr-dialog', what + ': get_task_status does not see the dialog');
+    await click('#asr-close');
+    await until(`!document.getElementById('asr-dialog').open`, 5000, what + ': the auto-caption dialog to close');
+    check((await rev()) === before && hf.asked.length === 0, what + ': the project changed or the network was asked');
+
+    // A drag of the user's is not the agent's to stop: the tool says the user is busy (this one is the editor's own,
+    // reached by what the editor does when a clip is pressed).
+    results[what].steps = steps;
+
+    // Turned off: every tool is taken back at once, and with them the sight of the film.
+    await click('#agent-frames');
+    await click('#agent-on');
+    await until(`__mcp.tools.size === 0`, 5000, what + ': the tools to be taken back');
+    results[what].off = await ev(`({ aborted: __mcp.signals.every((s) => s.aborted), n: __mcp.signals.length, frames: ${agent('frames')}.checked, framesOff: ${agent('frames')}.disabled, kept: sessionStorage.getItem('ssve-agent-access'), badge: ${agent('badge')}.hidden })`);
+    check(results[what].off.aborted && results[what].off.n === catalog.length && !results[what].off.frames && results[what].off.framesOff && results[what].off.kept === null, what + ': turning it off: ' + JSON.stringify(results[what].off));
+
+    // A tab that is turned on keeps it when it is loaded again; a page that is left takes the tools back.
+    await click('#agent-on');
+    await until(`__mcp.tools.size === ${catalog.length}`, 15000, what + ': the tools to be offered again');
+    await editor(base);
+    await until(`__mcp.tools.size === ${catalog.length} && ${agent('on')}.checked && !${agent('frames')}.checked`, 15000, what + ': the tab to keep the choice when it is loaded again, and the frames not');
+    await ev(`window.dispatchEvent(new Event('pagehide')); true`);
+    check(await ev(`__mcp.tools.size === 0 && __mcp.signals.every((s) => s.aborted)`), what + ': leaving the page did not take the tools back');
+    await ev(`sessionStorage.clear(); true`);
+    await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: mock.identifier });
+
+    // 22c. The shape of the draft that replaces it: the properties are nested and the hints are words.
+    const shaped = await send('Page.addScriptToEvaluateOnNewDocument', { source: nested });
+    await editor(base);
+    check(await ev(`getComputedStyle(document.getElementById('agent')).display !== 'none' && !${agent('on')}.checked && __mcp.tools.size === 0`), what + ': the draft\'s API is not taken, or its tools are on offer before they are asked for');
+    await picture();
+    await click('#agent-on');
+    await until(`__mcp.tools.size === ${catalog.length}`, 15000, what + ': the catalog to be on offer in the draft\'s shape');
+    results[what].nested = await ev(`({ reads: [...__mcp.tools.values()].filter((d) => d.annotations.effectHint === 'none').map((d) => d.name).sort(), edits: [...__mcp.tools.values()].filter((d) => d.annotations.effectHint === 'modifies').length, untrusted: [...__mcp.tools.values()].filter((d) => d.annotations.outputTrustHint === 'untrusted').map((d) => d.name).sort(), titled: [...__mcp.tools.values()].every((d) => d.title && d.description && d.inputSchema && d.outputSchema && d.nested) })`);
+    check(results[what].nested.titled && results[what].nested.reads.includes('get_project') && results[what].nested.edits > 10 && JSON.stringify(results[what].nested.untrusted) === JSON.stringify(['get_captions', 'get_frame', 'get_project']), what + ': the tools in the draft\'s shape: ' + JSON.stringify(results[what].nested));
+    check((await call('get_project', {})).body.ok && (await call('add_text', { text: 'nested' })).body.ok, what + ': a tool of the draft\'s shape does not answer');
+    await click('#agent-on');
+    await until(`__mcp.tools.size === 0`, 5000, what + ': the tools to be taken back in the draft\'s shape');
+    await ev(`sessionStorage.clear(); true`);
+    await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: shaped.identifier });
+
+    check(hf.asked.length === 0, what + ': the network was asked: ' + JSON.stringify(hf.asked));
+    paused = (p) => { send('Fetch.failRequest', { requestId: p.requestId, errorReason: 'Failed' }).catch(() => {}); };
+    await send('Fetch.disable');
+  }
 }
 
 // group says whether a process of the browser is still there, and ends
@@ -3383,5 +3608,5 @@ console.log(JSON.stringify(results, null, 2));
 if (process.env.SMOKE_LOGS) console.log(consoleLines.join('\n'));
 if (problems.length) console.log('ERRORS ON THE PAGES:\n  ' + [...new Set(problems)].join('\n  '));
 if (failures.length) console.log('FAILED:\n  ' + failures.join('\n  '));
-if (!problems.length && !failures.length) console.log('ok: headers, start, look, hand-over, bar, keys, malformed calls, exports that play (with sound, square with text, cut by hand, lower third, title, 2x speed, freeze frame, cross-dissolve, dip to black, video into picture, restored autosave, captions burned in or hidden, grayscale color and PiP bottom-right), track solo, clip gain and normalize, a voice-over recorded from the microphone (and one that is refused), subtitles (.srt/.vtt import, edit, burn-in toggle, export, and malformed error handling), cancel, save, open and relink, a project of the first format, the media list, the blade, snapping, the menus, tracks, fades, a silent playhead, speed control, freeze frames, transitions (cross-dissolve and dip to black), local autosave and session recovery, color adjustments and PiP overlays, texts with looks, fades and backdrops, the Captions track, Auto-caption (the recognizer in its worker under Trusted Types, the models kept only on a click, the captions made in one undo step), and eleven languages');
+if (!problems.length && !failures.length) console.log('ok: headers, start, look, hand-over, bar, keys, malformed calls, exports that play (with sound, square with text, cut by hand, lower third, title, 2x speed, freeze frame, cross-dissolve, dip to black, video into picture, restored autosave, captions burned in or hidden, grayscale color and PiP bottom-right), track solo, clip gain and normalize, a voice-over recorded from the microphone (and one that is refused), subtitles (.srt/.vtt import, edit, burn-in toggle, export, and malformed error handling), cancel, save, open and relink, a project of the first format, the media list, the blade, snapping, the menus, tracks, fades, a silent playhead, speed control, freeze frames, transitions (cross-dissolve and dip to black), local autosave and session recovery, color adjustments and PiP overlays, texts with looks, fades and backdrops, the Captions track, Auto-caption (the recognizer in its worker under Trusted Types, the models kept only on a click, the captions made in one undo step), AI agent access offered only when the user turns it on in the tab, in both shapes of the API, and eleven languages');
 process.exitCode = problems.length || failures.length ? 1 : 0;

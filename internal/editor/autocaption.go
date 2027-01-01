@@ -18,17 +18,28 @@ func (c *Controller) AutoCaption() {
 	if !c.editable() {
 		return
 	}
+	if why := c.autoCaptionRequest(string(c.lang)); why != "" {
+		c.tell(why)
+	}
+}
+
+// autoCaptionRequest has the host offer to caption the speech in the film
+// in lang, and answers in the language of the editor why it did not, or ""
+// when it did.
+func (c *Controller) autoCaptionRequest(lang string) string {
+	if c.session != nil {
+		return c.T("An export is running. Wait for it, or cancel it, to keep editing.")
+	}
 	if c.recording {
-		c.say("Stop the recording before captioning.")
-		return
+		return c.T("Stop the recording before captioning.")
 	}
 	if c.Project().Duration() == 0 {
-		c.say("Add a clip with speech first: there is nothing to caption yet.")
-		return
+		return c.T("Add a clip with speech first: there is nothing to caption yet.")
 	}
-	if err := c.host.Transcribe(string(c.lang)); err != nil {
-		c.tell(c.sentence(err))
+	if err := c.host.Transcribe(lang); err != nil {
+		return c.sentence(err)
 	}
+	return ""
 }
 
 // ImportWords takes the words a speech recognizer heard in the film, as the
