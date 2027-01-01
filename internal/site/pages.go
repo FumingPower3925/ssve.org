@@ -227,15 +227,10 @@ func themeButton() g.Node {
 }
 
 // speechLanguages are the choices of the language of the speech in
-// Auto-caption: the languages of the site, each by its own name, but
-// Catalan, which the recognizer cannot hear yet and which says so.
+// Auto-caption: the languages of the site, each by its own name.
 func speechLanguages() g.Node {
 	options := make(g.Group, 0, len(i18n.Langs()))
 	for _, l := range i18n.Langs() {
-		if l == i18n.CA {
-			options = append(options, Option(Value(string(l)), Lang(string(l)), words("Catalan — not available yet")))
-			continue
-		}
 		options = append(options, Option(Value(string(l)), Lang(string(l)), g.If(l == i18n.EN, Selected()), g.Text(l.Name())))
 	}
 	return options
@@ -577,13 +572,12 @@ func editorPage(r refs) ([]byte, error) {
 			Dialog(ID("asr-dialog"), Aria("labelledby", "asr-title"),
 				H2(ID("asr-title"), words("Auto-caption")),
 				Div(ID("asr-options"),
-					P(Class("muted"), words("Speech recognition runs locally on your device. Only the chosen language pack (~31–37 MiB) is downloaded once from Hugging Face.")),
+					P(Class("muted"), words("Speech recognition runs locally on your device. Only the chosen language pack (~28–37 MiB) is downloaded once from Hugging Face.")),
 					Div(Class("field"),
 						Label(For("asr-lang"), words("Language of the speech")),
 						Select(ID("asr-lang"), AutoComplete("off"), speechLanguages()),
 					),
 					P(Class("line"), Span(ID("asr-badge"), Class("badge")), Span(ID("asr-size"), Class("muted num"))),
-					P(ID("asr-unavailable"), Class("muted"), g.Attr("hidden"), words("TinyASR, the speech recognizer, does not support Catalan yet. Import an .srt or .vtt file, or write the captions by hand in the Captions panel.")),
 					P(ID("asr-message"), Class("muted"), Role("status")),
 					Div(Class("sub-actions"),
 						Button(ID("asr-download"), Type("button"), words("Download model")),

@@ -30,5 +30,14 @@ models.json
   on Cloudflare Pages: 25 MiB) can serve a pack in pieces. Whatever the
   source, the whole pack is checked against its sha256 before it is kept.
 
+  The Catalan pack ("ca") is the exception: it is published by Softcatalà at
+  https://huggingface.co/softcatala/tinyasr-ca (Apache License 2.0), and is
+  pinned to that repository's own commit in its "revision":
+  703297aa591b9ff05cb60c72e0e20129f648a5c7 (models/ca.tzf.gz: 29186299 bytes,
+  33649104 once unpacked, SHA-256
+  341896451eef262948cc688e17505fa584a1b09991416f9c2f25f3b642190dcd). It was
+  loaded with the tinyasr.wasm above (tinyasr_version() = 10) and recognizes
+  "ca" with it.
+
 NOTICE
   The notices that go with the recognizer in /licenses.txt.

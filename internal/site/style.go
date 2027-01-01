@@ -196,7 +196,7 @@ dialog h2{margin:0 0 14px;font-size:15px}dialog button{height:30px;padding:0 14p
 #asr-dialog{width:min(30rem,calc(100vw - 2rem))}#asr-dialog .field{display:flex;align-items:center;gap:10px;margin:14px 0 10px}#asr-dialog .field label{flex:none;font-size:12px}#asr-dialog .field select{flex:1;min-width:0;height:28px;padding-top:0;padding-bottom:0;font-size:12px}
 #asr-dialog .line{align-items:center;margin:0 0 8px}.badge{display:inline-block;padding:2px 8px;font:500 11px/1.5 MONO;color:var(--mut);border:1px solid var(--line);border-radius:var(--r)}.badge[data-state=ready]{color:var(--ok);border-color:var(--ok)}.badge[data-state=off]{color:var(--mut);border-style:dashed}
 #asr-message{min-height:1.4em;margin:0 0 10px}#asr-message[data-kind=error]{color:var(--fg);border-left:2px solid var(--acc);padding-left:8px}
-#asr-unavailable{margin:0 0 10px}#asr-dialog .sub-actions{flex-wrap:wrap}#asr-dialog .sub-actions button{flex:1 1 auto;white-space:normal;height:auto;min-height:28px;padding:4px 10px}
+#asr-dialog .sub-actions{flex-wrap:wrap}#asr-dialog .sub-actions button{flex:1 1 auto;white-space:normal;height:auto;min-height:28px;padding:4px 10px}
 #export-run:focus{outline:0}.line{display:flex;gap:12px;justify-content:space-between;margin:0}.num,.facts dd{font:12px/1.5 MONO}
 progress{display:block;width:100%;height:6px;margin:10px 0 12px;overflow:hidden;appearance:none;-webkit-appearance:none;background:var(--press);border:0;border-radius:1px}
 progress::-webkit-progress-bar{background:var(--press)}progress::-webkit-progress-value{background:var(--acc)}progress::-moz-progress-bar{background:var(--acc)}

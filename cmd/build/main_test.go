@@ -156,6 +156,9 @@ func TestLicenses(t *testing.T) {
 		"https://github.com/dkaraush/tinyasr", "82df8aaa266baacd80f54f80459028dd24e55b31", "Apache License, Version 2.0 (tinyasr and its models)",
 		"Apache License\n                           Version 2.0, January 2004", "Silero VAD (MIT License)", "Copyright (c) 2020-present Silero Team",
 		"YODAS v3", "CC BY 3.0", "https://creativecommons.org/licenses/by/3.0/",
+		// The Catalan pack of Softcatalà and the corpora it was trained on.
+		"softcatala/tinyasr-ca (Apache License 2.0)", "https://huggingface.co/softcatala/tinyasr-ca", "ParlamentParla v3", "Barcelona Supercomputing Center",
+		"CC BY 4.0", "https://creativecommons.org/licenses/by/4.0/", "Common Voice Catalan 28",
 	} {
 		if !strings.Contains(s, want) {
 			t.Errorf("licenses.txt lacks %q", want)

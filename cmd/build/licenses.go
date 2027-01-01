@@ -129,6 +129,6 @@ func licenses(ctx context.Context, root, goroot string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	fmt.Fprintf(&b, "\n%s\nTinyASR speech recognizer, its models, Silero VAD and YODAS v3\nhttps://github.com/dkaraush/tinyasr\n%s\n\n%s\n", rule, rule, bytes.ReplaceAll(speech, []byte("\r\n"), []byte("\n")))
+	fmt.Fprintf(&b, "\n%s\nTinyASR speech recognizer, its models, the Catalan model of Softcatalà, Silero VAD, YODAS v3,\nParlamentParla v3 and Common Voice\nhttps://github.com/dkaraush/tinyasr\n%s\n\n%s\n", rule, rule, bytes.ReplaceAll(speech, []byte("\r\n"), []byte("\n")))
 	return b.Bytes(), nil
 }

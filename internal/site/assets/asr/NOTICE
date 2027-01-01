@@ -17,6 +17,19 @@ under CC BY 3.0 (https://creativecommons.org/licenses/by/3.0/): a corpus of
 Creative Commons licensed YouTube audio, with attribution per source on its
 dataset card, https://huggingface.co/datasets/espnet/yodas3
 
+The Catalan language pack, softcatala/tinyasr-ca (Apache License 2.0)
+https://huggingface.co/softcatala/tinyasr-ca
+
+The Catalan pack (ca.tzf.gz) is made and published by Softcatalà, adapted
+from the TinyASR models above and licensed under the Apache License, Version
+2.0 (its text ends this section). It is not part of this site either: you
+download it from Hugging Face when you ask for captions in Catalan. It was
+trained on Mozilla Common Voice Catalan 28 (released by Mozilla under CC0 1.0,
+https://creativecommons.org/publicdomain/zero/1.0/) and on ParlamentParla v3,
+by the Barcelona Supercomputing Center (BSC) and Projecte Aina, which is
+licensed under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/):
+https://huggingface.co/datasets/projecte-aina/parlament_parla_v3
+
 Silero VAD (MIT License)
 https://github.com/snakers4/silero-vad
 

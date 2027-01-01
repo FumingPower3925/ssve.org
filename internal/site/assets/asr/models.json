@@ -1,5 +1,5 @@
 {
-  "note": "Pinned to one revision of https://huggingface.co/TelegramMessenger/TinyASR. See PROVENANCE.",
+  "note": "Pinned to one revision of https://huggingface.co/TelegramMessenger/TinyASR, and the pack with its own \"revision\" to one of its own repository. See PROVENANCE.",
   "version": 10,
   "revision": "688bb321efd4609a4ff1378647faba0a6ce4e48e",
   "vad": {
@@ -99,6 +99,22 @@
         {
           "base": "https://huggingface.co/TelegramMessenger/TinyASR/resolve/688bb321efd4609a4ff1378647faba0a6ce4e48e/models/",
           "file": "zh.tzf.gz"
+        }
+      ]
+    },
+    {
+      "id": "ca",
+      "langs": [
+        "ca"
+      ],
+      "revision": "703297aa591b9ff05cb60c72e0e20129f648a5c7",
+      "bytes": 29186299,
+      "unpackedBytes": 33649104,
+      "sha256": "341896451eef262948cc688e17505fa584a1b09991416f9c2f25f3b642190dcd",
+      "urls": [
+        {
+          "base": "https://huggingface.co/softcatala/tinyasr-ca/resolve/703297aa591b9ff05cb60c72e0e20129f648a5c7/models/",
+          "file": "ca.tzf.gz"
         }
       ]
     }

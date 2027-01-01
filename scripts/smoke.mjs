@@ -110,7 +110,9 @@
 //  21. Auto-caption, opt-in and on the device: the real recognizer (tinyasr)
 //      starts in its own worker under the real policy and Trusted Types, and
 //      refuses a file that is no model in its own words; with a stand-in for
-//      what it hears, Catalan is said to be unavailable, a film with nothing
+//      what it hears, every language of the site (Catalan, with the pack of
+//      Softcatalà, among them) is offered and none is said to be unavailable, a
+//      film with nothing
 //      or with no sound is refused, a model is downloaded only on a click
 //      (cancelled, refused when it is not the published file, kept when it is
 //      in a database of its own), the sound is mixed at 16 kHz in mono, the
@@ -3062,16 +3064,21 @@ async function run() {
     await picture();
     await asking();
     results[what] = { opened: await ev(`({ title: ${asr('title')}.textContent, langs: [...${asr('lang')}.options].map((o) => o.value), copy: document.querySelector('#asr-options .muted').textContent })`) };
-    check(results[what].opened.copy === 'Speech recognition runs locally on your device. Only the chosen language pack (~31–37 MiB) is downloaded once from Hugging Face.', what + ': the dialog does not say where the recognition runs: ' + results[what].opened.copy);
+    check(results[what].opened.copy === 'Speech recognition runs locally on your device. Only the chosen language pack (~28–37 MiB) is downloaded once from Hugging Face.', what + ': the dialog does not say where the recognition runs: ' + results[what].opened.copy);
     check(!hf.asked.length, what + ': the page asked the network for a model before it was asked to: ' + JSON.stringify(hf.asked));
+    // All eleven languages of the site are offered, each by its own name, none of them said
+    // to be unavailable: Catalan has the pack of Softcatalà (27.8 MiB, and 1.8 MiB of the
+    // detector of speech that every language needs, 29.7 MB together).
+    check(JSON.stringify(results[what].opened.langs) === JSON.stringify(['en', 'ca', 'es', 'fr', 'de', 'pt', 'it', 'zh-Hans', 'zh-Hant', 'ja', 'ko']), what + ': the languages of the speech are ' + JSON.stringify(results[what].opened.langs));
+    check(await ev(`!document.getElementById('asr-unavailable') && [...${asr('lang')}.options].every((o) => !/not available|yet/i.test(o.textContent))`), what + ': a language of the speech is said to be unavailable');
     await pick('ca');
-    await badge('ca', 'Not available yet');
-    const catalan = await ev(`({ option: [...${asr('lang')}.options].find((o) => o.value === 'ca').textContent, text: ${asr('unavailable')}.textContent, hidden: ${asr('unavailable')}.hidden, start: ${asr('start')}.disabled, download: ${asr('download')}.disabled })`);
-    check(!catalan.hidden && catalan.start && catalan.download && catalan.option === 'Catalan — not available yet' && /Catalan/.test(catalan.text) && /\.srt or \.vtt/.test(catalan.text), what + ': Catalan is not said to be unavailable: ' + JSON.stringify(catalan));
+    await badge('ca', 'Not downloaded');
+    const catalan = await ev(`({ option: [...${asr('lang')}.options].find((o) => o.value === 'ca').textContent, size: ${asr('size')}.textContent, start: ${asr('start')}.disabled, download: ${asr('download')}.disabled, del: ${asr('delete')}.disabled })`);
+    check(catalan.option === 'Català' && catalan.size === '29.7 MB' && catalan.start && !catalan.download && catalan.del, what + ': Catalan is not offered as a download of the pack of Softcatalà: ' + JSON.stringify(catalan));
     await pick('en');
     await badge('en', 'Not downloaded');
-    const nothing = await ev(`({ start: ${asr('start')}.disabled, download: ${asr('download')}.disabled, del: ${asr('delete')}.disabled, size: ${asr('size')}.textContent, hidden: ${asr('unavailable')}.hidden })`);
-    check(nothing.start && !nothing.download && nothing.del && nothing.hidden && /MB$/.test(nothing.size), what + ': English is not offered as a download: ' + JSON.stringify(nothing));
+    const nothing = await ev(`({ start: ${asr('start')}.disabled, download: ${asr('download')}.disabled, del: ${asr('delete')}.disabled, size: ${asr('size')}.textContent, })`);
+    check(nothing.start && !nothing.download && nothing.del && /MB$/.test(nothing.size), what + ': English is not offered as a download: ' + JSON.stringify(nothing));
     const junk = path.join(profile, 'junk');
     fs.mkdirSync(junk);
     fs.writeFileSync(path.join(junk, 'not-a-model.tzf'), Buffer.from('this is not a speech model, whatever its name says'));
@@ -3094,8 +3101,9 @@ async function run() {
     hf.pack = Buffer.concat([Buffer.from('TZF1'), crypto.randomBytes(300000)]);
     hf.vad = crypto.randomBytes(20000);
     const sum = (b) => crypto.createHash('sha256').update(b).digest('hex');
-    const english = list.packs.find((q) => q.id === 'en-ru-uk');
+    const english = list.packs.find((q) => q.id === 'en-ru-uk'), catalanPack = list.packs.find((q) => q.id === 'ca');
     Object.assign(english, { bytes: hf.pack.length, sha256: sum(hf.pack) });
+    Object.assign(catalanPack, { bytes: hf.pack.length, sha256: sum(hf.pack) });
     Object.assign(list.vad, { bytes: hf.vad.length, sha256: sum(hf.vad) });
     const mock = `'use strict';
       let samples = 0, peak = 0, rate = 0;
@@ -3217,15 +3225,31 @@ async function run() {
     check(JSON.stringify(await ev(kept)) === JSON.stringify(['file:mine.tzf', 'silero-vad']), what + ': the models kept: ' + JSON.stringify(await ev(kept)));
     await pick('fr');
     await badge('fr', 'Not downloaded');
+
+    // 21f2. Catalan is a language like the others: its pack (the one of Softcatalà, from its
+    // own repository and revision) is downloaded on a click and kept, the recognizer is asked
+    // for "ca", and Delete takes it away.
     await pick('ca');
-    await until(`!${asr('unavailable')}.hidden`, 5000, what + ': Catalan to be unavailable still');
+    await badge('ca', 'Not downloaded');
+    check(await ev(`!${asr('download')}.disabled && ${asr('start')}.disabled`), what + ': Catalan is not ready to be downloaded');
+    hf.asked.length = 0;
+    await ev(`${asr('download')}.click()`, true);
+    await badge('ca', 'Ready on this device');
+    check(JSON.stringify(hf.asked.map((a) => a.url)) === JSON.stringify(['https://huggingface.co/softcatala/tinyasr-ca/resolve/703297aa591b9ff05cb60c72e0e20129f648a5c7/models/ca.tzf.gz']), what + ': the page asked for ' + JSON.stringify(hf.asked.map((a) => a.url)));
+    check(JSON.stringify(await ev(kept)) === JSON.stringify(['ca', 'file:mine.tzf', 'silero-vad']), what + ': the models kept with Catalan: ' + JSON.stringify(await ev(kept)));
+    const heard = asrLog.length;
+    await ev(`${asr('start')}.click()`, true);
+    await until(`!${asr('dialog')}.open`, 60000, what + ': the dialog to close once Catalan is captioned');
+    check(asrLog.length === heard + 1 && asrLog.at(-1).lang === 'ca', what + ': the recognizer was not asked for Catalan: ' + JSON.stringify(asrLog.slice(heard)));
+    await asking(false);
+    await pick('ca');
+    await ev(`${asr('delete')}.click()`, true);
+    await until(`${message} === 'Downloaded speech models deleted.' && ${asr('badge')}.textContent === 'Not downloaded'`, 10000, what + ': the models, Catalan among them, to be deleted');
+    check((await ev(kept)).length === 0, what + ': Delete left Catalan behind: ' + JSON.stringify(await ev(kept)));
 
     // 21g. How it looks: the dialog fits the window, dark and light, at the sizes of a
-    // laptop, with its longest text (Catalan's message and a refusal).
+    // laptop, with its longest text (Catalan's name and a refusal).
     const fits = {};
-    await ev(`${asr('delete')}.click()`, true);
-    await until(`${message} === 'Downloaded speech models deleted.'`, 10000, what + ': the models to be deleted again');
-    await ev(`${asr('start')}.click()`, true).catch(() => {});
     await closeDialog();
     const shots = process.env.SMOKE_SHOTS;
     for (const [w, h] of [[1280, 720], [1440, 900]]) {
@@ -3235,7 +3259,7 @@ async function run() {
         await sleep(300);
         await asking(false);
         await pick('ca');
-        await until(`!${asr('unavailable')}.hidden`, 5000, what + ': Catalan');
+        await badge('ca', 'Not downloaded');
         await ev(`${asr('message')}.textContent = 'Download failed: the address did not answer.'; ${asr('message')}.dataset.kind = 'error'; true`);
         const box = await ev(`(() => { const r = ${asr('dialog')}.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, w: innerWidth, h: innerHeight, scroll: ${asr('dialog')}.scrollHeight > ${asr('dialog')}.clientHeight }; })()`);
         fits[w + 'x' + h + ' ' + look] = box;
