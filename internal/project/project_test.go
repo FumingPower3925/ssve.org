@@ -183,9 +183,9 @@ func TestLoadIsStrict(t *testing.T) {
 		"future field":     strings.Replace(g, `"nextId"`, `"transitions": [], "nextId"`, 1),
 		"old fps field":    strings.Replace(g, `"fpsNum": 30`, `"fps": 30, "fpsNum": 30`, 1),
 		"asset field":      strings.Replace(g, `"kind": "image"`, `"kind": "image", "thumbnail": "x"`, 1),
-		"clip field":       strings.Replace(g, `"in": 0`, `"in": 0, "speed": 2`, 1),
+		"clip field":       strings.Replace(g, `"in": 0`, `"in": 0, "opacity": 0.5`, 1),
 		"overlay field":    strings.Replace(g, `"color": "#ffffff"`, `"color": "#ffffff", "font": "x"`, 1),
-		"track field":      strings.Replace(g, `"muted": false`, `"muted": false, "solo": true`, 1),
+		"track field":      strings.Replace(g, `"muted": false`, `"muted": false, "pan": 0.5`, 1),
 		"wrong case":       strings.Replace(g, `"nextId"`, `"NextID"`, 1),
 		"duplicate member": strings.Replace(g, `"name": "demo"`, `"name": "demo", "name": "x"`, 1),
 		"wrong type":       strings.Replace(g, `"width": 1280`, `"width": "1280"`, 1),
@@ -426,9 +426,11 @@ func FuzzLoad(f *testing.F) {
 	if two, err := Save(layered(f)); err == nil {
 		f.Add(two)
 	}
-	if tr, err := layered(f).SetTransform("c4", timeline.Transform{Scale: timeline.ScaleFill, Rotation: 90, FlipH: true}); err == nil {
-		if b, err := Save(tr); err == nil {
-			f.Add(b)
+	if tr, err := layered(f).SetTransform("c4", timeline.Transform{Scale: timeline.ScaleFill, Rotation: 90, FlipH: true, Size: 0.3, PosX: 1, PosY: 1}); err == nil {
+		if tr, err = tr.SetClipColor("c4", timeline.Color{Brightness: 20, Contrast: -10, Saturation: -100}); err == nil {
+			if b, err := Save(tr); err == nil {
+				f.Add(b)
+			}
 		}
 	}
 	f.Add([]byte(`[]`))
@@ -542,6 +544,57 @@ func TestOlderFormatStillOpens(t *testing.T) {
 	// The same file, said to be of a format not yet made, is not read.
 	if _, err := Load([]byte(strings.Replace(formatOne, `"version": 1`, `"version": 3`, 1))); !errors.Is(err, ErrNewer) {
 		t.Fatalf("version 3: %v", err)
+	}
+}
+
+// Solo and gain are written only when they are used, so a project that has
+// none is the file it was before them, and a file that says "solo" or "gain"
+// is read back as such.
+func TestSoloAndGainAreOptional(t *testing.T) {
+	p := sample(t)
+	plain, _ := Save(p)
+	if strings.Contains(string(plain), `"solo"`) || strings.Contains(string(plain), `"gain"`) {
+		t.Fatalf("a project that uses neither names them:\n%s", plain)
+	}
+	p, err := p.SetSolo("audio-1", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	voice, _ := p.Track("audio-1")
+	p, err = p.SetClipGain(voice.Clips[0].ID, 1.5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := Save(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"solo": true`) || !strings.Contains(string(data), `"gain": 1.5`) {
+		t.Fatalf("solo and gain are not written:\n%s", data)
+	}
+	q, err := Load(data)
+	if err != nil || !reflect.DeepEqual(p, q) {
+		t.Fatalf("round trip: %v", err)
+	}
+	// A file of the first format, which knows neither, loads with none.
+	old, err := Load([]byte(formatOne))
+	if err != nil || old.Soloing() {
+		t.Fatalf("version 1: %v", err)
+	}
+	// What they may not be is refused: a solo on the text track, a gain out
+	// of range.
+	g := string(data)
+	for name, in := range map[string]string{
+		"solo on text": strings.Replace(string(plain), `"muted": false,`, `"muted": false, "solo": true,`, 1),
+		"gain over 2":  strings.Replace(g, `"gain": 1.5`, `"gain": 5`, 1),
+		"gain under 0": strings.Replace(g, `"gain": 1.5`, `"gain": -1`, 1),
+	} {
+		if in == g || in == string(plain) {
+			t.Fatalf("%s: setup did not change the file", name)
+		}
+		if _, err := Load([]byte(in)); err == nil {
+			t.Errorf("%s was loaded", name)
+		}
 	}
 }
 
@@ -672,6 +725,10 @@ func TestTransformPersistenceAndBackwardsCompatibility(t *testing.T) {
 		"bad scale":      strings.Replace(string(plain), `"id": "c4",`, `"id": "c4", "transform": {"scale": "stretch"},`, 1),
 		"bad rotation":   strings.Replace(string(plain), `"id": "c4",`, `"id": "c4", "transform": {"rotation": 45},`, 1),
 		"rot 360":        strings.Replace(string(plain), `"id": "c4",`, `"id": "c4", "transform": {"rotation": 360},`, 1),
+		"pip too small":  strings.Replace(string(plain), `"id": "c4",`, `"id": "c4", "transform": {"size": 0.05},`, 1),
+		"pip too big":    strings.Replace(string(plain), `"id": "c4",`, `"id": "c4", "transform": {"size": 1.2},`, 1),
+		"pip bad posX":   strings.Replace(string(plain), `"id": "c4",`, `"id": "c4", "transform": {"size": 0.3, "posX": 2},`, 1),
+		"pip bad posY":   strings.Replace(string(plain), `"id": "c4",`, `"id": "c4", "transform": {"size": 0.3, "posY": -1.5},`, 1),
 		"audio clip":     strings.Replace(string(plain), `"id": "c6",`, `"id": "c6", "transform": {"flipH": true},`, 1),
 		"text clip":      strings.Replace(string(plain), `"id": "t8",`, `"id": "t8", "transform": {"rotation": 90},`, 1),
 		"unknown member": strings.Replace(string(plain), `"id": "c4",`, `"id": "c4", "transform": {"zoom": 2},`, 1),
@@ -681,6 +738,83 @@ func TestTransformPersistenceAndBackwardsCompatibility(t *testing.T) {
 		}
 		if _, err := Load([]byte(bad)); err == nil {
 			t.Errorf("%s: accepted invalid transform", name)
+		}
+	}
+}
+
+func TestColorAndPiPPersistenceAndBackwardsCompatibility(t *testing.T) {
+	p := sample(t)
+	plain, err := Save(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(plain), `"brightness"`) || strings.Contains(string(plain), `"saturation"`) || strings.Contains(string(plain), `"posX"`) {
+		t.Fatalf("default clips wrote color or PiP:\n%s", plain)
+	}
+	// Format 1 opens with zero Color and full-frame Transform on every clip.
+	v1, err := Load([]byte(formatOne))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tr := range v1.Tracks {
+		for _, cl := range tr.Clips {
+			if !cl.Color.IsZero() || cl.Transform.IsPiP() {
+				t.Fatalf("v1 clip %s has unexpected color/pip: %+v %+v", cl.ID, cl.Color, cl.Transform)
+			}
+		}
+	}
+
+	// Non-default Color and PiP round-trip cleanly and omit default subfields.
+	q, err := p.SetClipColor("c4", timeline.Color{Brightness: 25, Saturation: -100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, err = q.SetTransform("c5", (timeline.Transform{}).WithPiPPreset(timeline.PiPBR))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := Save(q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(data)
+	for _, want := range []string{`"brightness": 25`, `"saturation": -100`, `"size": 0.3`, `"posX": 1`, `"posY": 1`} {
+		if !strings.Contains(s, want) {
+			t.Errorf("saved file lacks %s:\n%s", want, s)
+		}
+	}
+	if strings.Contains(s, `"contrast": 0`) {
+		t.Errorf("saved file wrote zero contrast:\n%s", s)
+	}
+	loaded, err := Load(data)
+	if err != nil || !reflect.DeepEqual(q, loaded) {
+		t.Fatalf("round trip: %v\n%+v\n%+v", err, q, loaded)
+	}
+
+	// Explicit default Color and full-frame PiP normalize cleanly and drop on save.
+	explicit := strings.Replace(string(plain), `"id": "c4",`, `"id": "c4", "color": {"brightness": 0, "contrast": 0, "saturation": 0}, "transform": {"size": 1, "posX": 0.5, "posY": -0.5},`, 1)
+	norm, err := Load([]byte(explicit))
+	if err != nil || !reflect.DeepEqual(p, norm) {
+		t.Fatalf("explicit default color/pip: %v", err)
+	}
+	if again, _ := Save(norm); string(again) != string(plain) {
+		t.Fatalf("explicit defaults did not normalize on save:\n%s", again)
+	}
+
+	// Invalid Color entries are refused strictly.
+	for name, bad := range map[string]string{
+		"brightness high": strings.Replace(string(plain), `"id": "c4",`, `"id": "c4", "color": {"brightness": 101},`, 1),
+		"contrast low":    strings.Replace(string(plain), `"id": "c4",`, `"id": "c4", "color": {"contrast": -101},`, 1),
+		"saturation high": strings.Replace(string(plain), `"id": "c4",`, `"id": "c4", "color": {"saturation": 200},`, 1),
+		"audio clip":      strings.Replace(string(plain), `"id": "c6",`, `"id": "c6", "color": {"saturation": -100},`, 1),
+		"text clip":       strings.Replace(string(plain), `"id": "t8",`, `"id": "t8", "color": {"brightness": 10},`, 1),
+		"unknown field":   strings.Replace(string(plain), `"id": "c4",`, `"id": "c4", "color": {"hue": 90},`, 1),
+	} {
+		if bad == string(plain) {
+			t.Fatalf("%s: setup did not edit json", name)
+		}
+		if _, err := Load([]byte(bad)); err == nil {
+			t.Errorf("%s: accepted invalid color", name)
 		}
 	}
 }

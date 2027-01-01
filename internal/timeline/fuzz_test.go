@@ -33,6 +33,14 @@ const (
 	opAddTrack
 	opRemoveTrack
 	opSetTransform
+	opSetClipSpeed
+	opFreezeFrame
+	opSetClipTransition
+	opSetSolo
+	opSetClipGain
+	opNormalizeClip
+	opAddSubtitles
+	opSetClipColor
 	opCount
 )
 
@@ -130,7 +138,42 @@ func run(p timeline.Project, op, a, b, c byte) (timeline.Project, error) {
 	case opSetTransform:
 		scale := []timeline.ScaleMode{timeline.ScaleFit, timeline.ScaleFill, "fit", "bogus"}[b&3]
 		rot := []int{0, 90, 180, 270, 45}[int(b>>2)%5]
-		return p.SetTransform(pick(clips, a), timeline.Transform{Scale: scale, Rotation: rot, FlipH: c&1 != 0, FlipV: c&2 != 0})
+		size := []float64{0, 0.3, 0.5, 1.0, 0.05}[int(c>>2)%5]
+		pos := []float64{-1, 0, 1, 1.5}[int(c>>5)%4]
+		return p.SetTransform(pick(clips, a), timeline.Transform{Scale: scale, Rotation: rot, FlipH: c&1 != 0, FlipV: c&2 != 0, Size: size, PosX: pos, PosY: -pos})
+	case opSetClipColor:
+		return p.SetClipColor(pick(clips, a), timeline.Color{Brightness: int(int8(b)), Contrast: int(int8(c)), Saturation: int(int8(b ^ c))})
+	case opSetClipSpeed:
+		sp := []float64{0.25, 0.5, 1, 1.5, 2, 4, 0, 8}[b%8]
+		return p.SetClipSpeed(pick(clips, a), sp)
+	case opFreezeFrame:
+		q, _, err := p.FreezeFrameAt(pick(clips, a), timeline.Us(b)*quarter, timeline.Us(c%25)*tenth)
+		return q, err
+	case opSetClipTransition:
+		kind := []timeline.TransitionKind{timeline.TransitionNone, timeline.TransitionDissolve, timeline.TransitionDip, "bogus"}[b%4]
+		return p.SetClipTransition(pick(clips, a), timeline.Transition{Kind: kind, Duration: timeline.Us(c) * tenth})
+	case opSetSolo:
+		return p.SetSolo(pick(tracks, a), b&1 == 1)
+	case opSetClipGain:
+		return p.SetClipGain(pick(clips, a), float64(b)/100) // 0 to 2.55: some are refused
+	case opNormalizeClip:
+		q, _, err := p.NormalizeClip(pick(clips, a), float64(b)/200)
+		return q, err
+	case opAddSubtitles:
+		track := a
+		if a < 250 {
+			for i, t := range p.Tracks {
+				if t.Kind == timeline.TrackText {
+					track = byte(i)
+					break
+				}
+			}
+		}
+		cues := []timeline.SubtitleCue{
+			{Start: timeline.Us(a) * quarter, Duration: timeline.Us(b%41) * tenth, Text: "sub"},
+		}
+		q, _, err := p.AddSubtitles(pick(tracks, track), cues)
+		return q, err
 	}
 	return p, nil
 }
@@ -194,6 +237,33 @@ func FuzzCommandsKeepInvariants(f *testing.F) {
 		opUndo, 0, 0, 0, opRemoveTrack, 2, 0, 0, opRemoveTrack, 2, 0, 0, opDetachAudio, 0, 0, 0, opUndo, 0, 0, 0, opRedo, 0, 0, 0,
 	})
 
+	// Speed changes, trims, splits, detach audio, and freeze frames with ripple + undo/redo.
+	f.Add([]byte{
+		opAddAsset, 0, 100, 1, opAddAsset, 2, 60, 2,
+		opAddClip, 1, 0, 0, opAddClip, 2, 1, 0,
+		opSetClipSpeed, 0, 4, 0, opTrimClip, 0, 0, 5, opSplitClip, 0, 6, 0,
+		opFreezeFrame, 0, 3, 20, opTrimClip, 1, 1, 0xf6, opSetClipSpeed, 2, 1, 0,
+		opDetachAudio, 2, 0, 0, opUndo, 0, 0, 0, opUndo, 0, 0, 0, opRedo, 0, 0, 0,
+	})
+
+	// Transitions between adjacent clips of a video track, then the clips
+	// moved, trimmed, split, copied, frozen, sped up and deleted, and undone.
+	f.Add([]byte{
+		opAddAsset, 1, 0, 0, opAddAsset, 0, 100, 1, opAddClip, 1, 0, 0, opAddClip, 1, 1, 20, opAddClip, 1, 0, 40,
+		opSetClipTransition, 1, 1, 5, opSetClipTransition, 2, 2, 40, opSplitClip, 1, 24, 0, opSetFades, 1, 3, 3,
+		opFreezeFrame, 1, 25, 10, opSetClipSpeed, 1, 4, 0, opDuplicateClip, 2, 0, 0, opTrimClip, 0, 1, 0xf6,
+		opMoveClip, 2, 30, 0, opUndo, 0, 0, 0, opSetClipTransition, 1, 0, 0, opUndo, 0, 0, 0, opRedo, 0, 0, 0, opDeleteClip, 1, 0, 0,
+	})
+
+	// Solo and gain on tracks and clips of sound, then split, detached,
+	// copied, removed and undone.
+	f.Add([]byte{
+		opAddAsset, 0, 100, 1, opAddAsset, 2, 60, 2, opAddClip, 1, 0, 0, opAddClip, 2, 1, 0,
+		opSetSolo, 2, 1, 0, opSetSolo, 3, 1, 0, opSetClipGain, 0, 150, 0, opSetClipGain, 1, 200, 0,
+		opNormalizeClip, 1, 90, 0, opNormalizeClip, 0, 0, 0, opSplitClip, 1, 6, 0, opDetachAudio, 0, 0, 0,
+		opDuplicateClip, 1, 0, 0, opSetClipGain, 1, 100, 0, opSetSolo, 2, 0, 0, opRemoveTrack, 2, 0, 0, opUndo, 0, 0, 0, opRedo, 0, 0, 0,
+	})
+
 	f.Fuzz(func(t *testing.T, program []byte) {
 		ed := timeline.NewEditor(timeline.New("fuzz"))
 		for i := 0; i+4 <= len(program) && i < 4*maxSteps; i += 4 {
@@ -252,7 +322,18 @@ func FuzzCommandsKeepInvariants(f *testing.F) {
 			if p.FrameMidpointUs(i) < p.FrameTimeUs(i) || p.FrameTimeUs(i+1) <= p.FrameTimeUs(i) {
 				t.Fatalf("frame %d: start %d, midpoint %d, next %d", i, p.FrameTimeUs(i), p.FrameMidpointUs(i), p.FrameTimeUs(i+1))
 			}
-			c.Frame(p.FrameMidpointUs(i))
+			checkFrame(t, p, c.Frame(p.FrameMidpointUs(i)))
+		}
+		for _, tr := range p.Tracks {
+			for i, cl := range tr.Clips {
+				// The instants around every transition compose, and what they
+				// show is in range.
+				if j, ok := tr.JoinInto(i); ok {
+					for _, at := range []timeline.Us{j.Start() - 1, j.Start(), j.Cut - 1, j.Cut, j.Cut + 1, j.End() - 1, j.End(), cl.Start} {
+						checkFrame(t, p, c.Frame(max(0, at)))
+					}
+				}
+			}
 		}
 		// What TrimRange says can be trimmed can be, and not a microsecond more.
 		_, _, every := ids(p)
@@ -281,4 +362,28 @@ func FuzzCommandsKeepInvariants(f *testing.F) {
 			}
 		}
 	})
+}
+
+// checkFrame holds a composed frame to what every consumer of it relies on:
+// alphas and gains in range, no source time before the start of a file, and
+// at most the two pictures of a transition from one video track.
+func checkFrame(t *testing.T, p timeline.Project, f timeline.Frame) {
+	t.Helper()
+	perTrack := map[string]int{}
+	for _, v := range f.Videos {
+		perTrack[v.TrackID]++
+		if !(v.Alpha >= 0 && v.Alpha <= 1) || v.SourceTime < 0 {
+			t.Fatalf("t=%d: video layer out of range: %+v", f.T, v)
+		}
+	}
+	for id, n := range perTrack {
+		if n > 2 {
+			t.Fatalf("t=%d: %d pictures from track %s", f.T, n, id)
+		}
+	}
+	for _, a := range f.Audio {
+		if !(a.Gain >= 0 && a.Gain <= 2*timeline.MaxGain) || a.SourceTime < 0 {
+			t.Fatalf("t=%d: audio layer out of range: %+v", f.T, a)
+		}
+	}
 }

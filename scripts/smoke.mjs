@@ -55,7 +55,55 @@
 //      look says (at the bottom left of a wide film, inside the margins of a
 //      vertical one) and as much as the fades let through, in the preview and
 //      in the film that is exported alike; a text is added from the right
-//      click on the text track; a text has no transform in the inspector.
+//      click on the text track; a text has no transform in the inspector;
+//  13. clip speed control (2x) and Freeze frame at the playhead: 2x halves
+//      duration, advances video frames and resamples audio twice as fast in
+//      both live preview and WebCodecs MP4 export, and splits cleanly with
+//      the Blade; Freeze frame inserts a 2.0s frozen segment holding the
+//      exact frozen pixel color across its full duration in preview and
+//      exported MP4, and reverses atomically with Undo;
+//  14. transitions between adjacent clips of a video track: a cross-dissolve
+//      between a red and a blue picture blends them half and half at the cut,
+//      and a dip to black is black at the cut, with a half-red picture before
+//      it and a half-blue one after; a video that ends on blue dissolves into
+//      a red picture the same way; the inspector's TRANSITION section and the
+//      menu of the clip set and take them off, and undo and redo bring them
+//      back; the preview and the film that is exported show the same blends;
+//  15. local autosave and session recovery (IndexedDB): editing a project
+//      triggers debounced autosave and updates the footer indicator; reloading
+//      surfaces the recovery banner; Restore session restores clips, text,
+//      aspect ratio, transforms, speed, transitions and cached media (and
+//      exports cleanly), and prompts relink when media is uncached; Clear
+//      local autosave and Discard wipe IndexedDB cleanly; corrupted JSON in
+//      IndexedDB is handled without crashing and cleared automatically;
+//  16. audio: a track soloed, from the mark in its header or the S of the
+//      mixer, leaves only its sound in the preview and in the film that is
+//      exported; a clip's gain (its slider, and Normalize, which measures the
+//      peak of its decoded sound) raises the sound of the film measurably,
+//      and undo and redo bring it back; a voice-over recorded from a
+//      (synthetic) microphone becomes a voiceover-N.wav asset with a waveform
+//      and a clip on A1 at the playhead, is heard in the film that is
+//      exported, and lets go of the microphone; a microphone that is refused
+//      is told in words, and the editor lives on;
+//  17. subtitles and captions: importing valid .srt and .vtt files creates
+//      timed caption clips at exact timestamps in one atomic undo step;
+//      editing a caption updates the preview and exported MP4 when Burn in
+//      captions is ON, and hides captions from the exported MP4 when OFF;
+//      exporting .srt and .vtt produces valid subtitle files matching the
+//      edited cues; importing malformed .srt and .vtt files surfaces clear
+//      localized errors without corrupting the timeline;
+//  18. export formats: the quality presets (Compact, Web, High) show their
+//      bitrate for the size of film chosen and hand it to the encoder; a
+//      snapshot saves the frame under the playhead as a PNG of the film's size
+//      that matches the preview (and says so when the film is empty); the
+//      sound alone is saved as a 16-bit WAV file of the mix (and refused, in
+//      words, where every track with sound is muted); an animated GIF of the
+//      film is 480 wide, 10 frames a second, loops and shows the film's
+//      pictures in time, and a film over 30 seconds is refused as one;
+//  19. per-clip color adjustments (Saturation 0% grayscale) and Picture-in-
+//      Picture overlays (Bottom-Right V2 green over V1 blue): render identically
+//      in live preview and exported MP4, and Undo/Reset cleanly restore full
+//      frame and neutral color.
 //
 // Any error on a page fails the check: an exception, console.error, a failed
 // or refused request, a crash of the Go program.
@@ -489,7 +537,7 @@ async function dragTo(from, to, steps = 12) {
 // the gap under it, the mark at the end of a header that mutes its track,
 // and where the handle of a fade of no length is: so far inside the end of
 // its clip, so far below the top of its lane.
-const HEADER = 124, RULER = 28, LANE = 44, LANE_GAP = 4, MUTE = 26, FADE_INSET = 15, FADE_TOP = 10;
+const HEADER = 140, RULER = 28, LANE = 44, LANE_GAP = 4, MUTE = 26, SOLO = 22, FADE_INSET = 15, FADE_TOP = 10;
 const SECOND = 1000000; // the editor counts time in microseconds
 
 // drawn is the editor's account of itself, with where the timeline is on
@@ -533,6 +581,18 @@ async function spot(track, us, dy = LANE / 2) {
 async function onRuler(us) {
   const { s, left, top } = await drawn();
   return { x: Math.round(left + HEADER + ((us - s.scroll) / SECOND) * s.zoom), y: top + RULER / 2 };
+}
+// onSolo is the mark in the header of a track that solos it, before the mark
+// that mutes it.
+async function onSolo(track) {
+  const { s, left, top } = await drawn();
+  return { x: left + HEADER - MUTE - SOLO / 2, y: top + RULER + laneOf(s, track) * (LANE + LANE_GAP) + LANE / 2 };
+}
+// rectOf is where a part of the editor that has a name is, as a rectangle of the page.
+async function rectOf(name) {
+  await named(name);
+  const { s, at } = await drawn(), r = s.places[name];
+  return { x: at.x + r.x, y: at.y + r.y, w: r.w, h: r.h };
 }
 async function onHeader(track, mark = false) {
   const { s, left, top } = await drawn();
@@ -628,12 +688,16 @@ const exportClosed = `!document.getElementById('export-dialog').open && !SSVEGo.
 // exportFilm asks for the film: in the dialog it chooses the format and
 // the quality given, if any, and starts. It checks that the editor is
 // locked while the film is made, and returns the file the page saved.
-async function exportFilm(seen, what, { format, quality } = {}) {
+async function exportFilm(seen, what, { format, quality, burnCaptions } = {}) {
   await askExport(what);
   if (format) await click(`input[name="export-format"][value="${format}"]`);
   if (quality) await click(`input[name="export-quality"][value="${quality}"]`);
+  if (typeof burnCaptions === 'boolean') {
+    const cur = await ev(`document.getElementById('export-burn-captions').checked`);
+    if (cur !== burnCaptions) await click('#export-burn-captions');
+  }
   const chosen = await ev(choices);
-  check(!chosen.exporting && chosen.ready && chosen.format === chosen.size && (!format || chosen.format === format) && chosen.quality === (quality || 'standard') &&
+  check(!chosen.exporting && chosen.ready && chosen.format === chosen.size && (!format || chosen.format === format) && chosen.quality === (quality || 'web') &&
     chosen.summary.startsWith(chosen.size.replace('x', ' × ') + ' · 30 fps · ') && /about [0-9.]+ (kB|MB|GB)$/.test(chosen.summary),
   what + ': the dialog offers ' + JSON.stringify(chosen));
   await click('#export-start');
@@ -1173,7 +1237,7 @@ async function run() {
     check(labels(s) === 'Text V1 A1 A2 Music Music 2', what + ': the tracks, with a second one for music: ' + labels(s));
     await menu(await onHeader(s.tracks[5].id), 0, 1);
     await did(`s.tracks.length === 5 && s.status === 'Removed track Music 2. Undo brings it back.'`, what + ': Delete track, in the menu of a track, to delete it');
-    await menu(await onHeader(spare), 5);
+    await menu(await onHeader(spare), 6);
     await did(`s.tracks.length === 4 && s.status === 'Removed track A2. Undo brings it back.'`, what + ': Delete track, in the menu of a track, to delete it');
 
     // The menu of a clip. Closed with Escape, or with a click beside it,
@@ -1480,7 +1544,7 @@ async function run() {
     const spanish = await ev(speaks), after = await state();
     results.language = { chosen: spanish, tracks: after.tracks.map((t) => t.label).join(' '), status: await ev(inPage.status) };
     check(spanish.html === 'es' && spanish.kept === 'es' && spanish.picked === 'es' && spanish.play === 'Reproducir' && results.language.status === 'Idioma: Español.' && results.language.tracks === 'Texto V2 V1 A1 A2 Música' &&
-      (await ev(`document.querySelector('#bar button[data-cmd="export"]').textContent.trim()`)) === 'Exportar MP4', 'Spanish, chosen in the editor: ' + JSON.stringify(results.language));
+      (await ev(`document.querySelector('#bar button[data-cmd="export"]').textContent.trim()`)) === 'Exportar…', 'Spanish, chosen in the editor: ' + JSON.stringify(results.language));
     check(project(after) === project(before), 'choosing a language changed the project: ' + project(before) + ' became ' + project(after));
     // The editor goes on in that language: what it says, and what Undo takes back.
     await toEditor();
@@ -1548,7 +1612,7 @@ async function run() {
       check(landed.kept === lang && landed.picked === lang && landed.heading === heading[lang] && await ev(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`), 'the landing page, in ' + lang + ': ' + JSON.stringify(landed));
       await editor(base, ready[lang]);
       const there = { ...(await ev(speaks)), language: (await state()).language, label: await ev(`document.querySelector('#bar button[data-cmd="export"]').textContent.trim()`) };
-      check(there.html === lang && there.language === lang && there.play === play[lang] && there.kept === lang && there.label !== 'Export MP4', 'the editor, opened after ' + lang + ' was chosen: ' + JSON.stringify(there));
+      check(there.html === lang && there.language === lang && there.play === play[lang] && there.kept === lang && there.label !== 'Export…', 'the editor, opened after ' + lang + ' was chosen: ' + JSON.stringify(there));
       // Chosen in the editor, the language is spoken at once, and the picker of the page names it.
       await choose('en');
       await did(`s.language === 'en'`, 'the editor to speak English again');
@@ -1785,7 +1849,944 @@ async function run() {
     await did(`s.selected === ${JSON.stringify(titleId)} && 'text-preset-0' in s.places && !('transform-fit' in s.places)`, what + ': the title to have its inspector again');
   }
 
+  /* 13. Clip speed control (2x), Blade split on sped clip, and Freeze frame at playhead. */
+  {
+    const what = 'speed';
+    const RED = [224, 0, 0], GREEN = [0, 192, 0], BLUE = [0, 0, 224];
+    const clipFile = path.join(profile, 'speed-clip.mp4');
+    fs.copyFileSync(withSound, clipFile);
+    await editor(base);
+    await setFiles('#file-input', [clipFile]);
+    await did('s.clips === 1 && s.duration >= 14900000 && s.duration <= 15200000', what + ': 15s multi-color video to be added', 60000);
+    const origClip = clipsOn(await state(), 'video-1')[0];
+    const origId = origClip.id, origDur = origClip.duration, halfDur = Math.round(origDur / 2);
+
+    // Select the clip and switch speed to 2x: duration halves.
+    await clickAt(await spot('video-1', 2 * SECOND));
+    await did(`s.selected === ${JSON.stringify(origId)} && 'speed-2' in s.places && 'speed-freeze' in s.places`, what + ': SPEED inspector controls to appear');
+    await clickAt(await named('speed-2'));
+    await did(`s.duration === ${halfDur} && s.tracks.find((t) => t.id === 'video-1').clips[0].speed === 2 && s.tracks.find((t) => t.id === 'video-1').clips[0].duration === ${halfDur}`, what + ': 2x speed to halve timeline duration');
+
+    // Live preview at 2x advances source frames twice as fast: 1.25s -> RED, 3.75s -> GREEN, 6.25s -> BLUE.
+    const preview2x = [];
+    for (const [secAt, wantCol, name] of [[1.25, RED, 'red'], [3.75, GREEN, 'green'], [6.25, BLUE, 'blue']]) {
+      await seekTo(Math.round(secAt * SECOND), what + ': seek 2x preview to ' + secAt + 's');
+      await until(`(() => { const p = ${inPage.pixel}; return !!p && ${JSON.stringify(wantCol)}.every((v, i) => Math.abs(p[i] - v) <= 60); })()`, 20000, what + ': 2x preview to show ' + name + ' at ' + secAt + 's');
+      preview2x.push(await ev(inPage.pixel));
+    }
+
+    // Export MP4 at 2x speed and verify duration, frame timing, and 2x-resampled audio (440 Hz -> 880 Hz).
+    const fastMp4 = await exportFilm(seen, '2x speed');
+    const fastDesc = describe(fastMp4);
+    await setFiles('#smoke-film', [fastMp4]);
+    const fastWatch = await ev(`${inPage.watch}([1.25, 3.75, 6.25], null, null, [[880, 0.2, 1.3], [440, 0.2, 1.3], [880, 2.0, 3.5]])`);
+    check(!!fastDesc.tracks.vide && Math.abs(fastDesc.tracks.vide.seconds - halfDur / SECOND) < 0.08, what + ': 2x exported video track: ' + JSON.stringify(fastDesc.tracks.vide));
+    check(Math.abs(fastWatch.seconds - halfDur / SECOND) < 0.2 && near(fastWatch.colors[0], RED) && near(fastWatch.colors[1], GREEN) && near(fastWatch.colors[2], BLUE),
+      what + ': 2x exported frames: ' + JSON.stringify(fastWatch.colors) + ' duration ' + fastWatch.seconds);
+    {
+      const [dblTone, origTone, afterTone] = (fastWatch.sound && fastWatch.sound.tones) || [];
+      check(dblTone > 0.12 && origTone < 0.05 && afterTone < 0.05,
+        what + ': 2x exported audio tones (880Hz early, 440Hz early, 880Hz late): ' + JSON.stringify(fastWatch.sound));
+    }
+
+    // Split the 2x clip with Blade at ~2.5s and verify both halves keep speed=2 and exact source In.
+    await toEditor();
+    await key('c', 0, `s.tool === 'blade'`, what + ': C to select Blade tool');
+    await seekTo(Math.round(2.5 * SECOND), what + ': seek to 2.5s for Blade cut');
+    const cutAt = (await state()).playhead;
+    await clickAt(await spot('video-1', cutAt));
+    await did(`s.tracks.find((t) => t.id === 'video-1').clips.length === 2`, what + ': Blade to split 2x clip');
+    {
+      const [left, right] = clipsOn(await state(), 'video-1');
+      check(left.speed === 2 && right.speed === 2 && left.duration === cutAt && right.start === cutAt && right.in === left.duration * 2,
+        what + ': split 2x clips: ' + JSON.stringify([left, right]));
+    }
+    await toEditor();
+    await key('v', 0, `s.tool === 'select'`, what + ': V to return to Select tool');
+    await key('z', CTRL, `s.tracks.find((t) => t.id === 'video-1').clips.length === 1 && s.duration === ${halfDur}`, what + ': Ctrl+Z to undo Blade split');
+
+    // Freeze frame at playhead (~3.75s, inside GREEN) inserts a 2.0s frozen segment holding GREEN.
+    await clickAt(await spot('video-1', 2 * SECOND));
+    await did(`s.selected === ${JSON.stringify(origId)}`, what + ': re-select 2x clip before freeze');
+    const freezePos = await seekTo(Math.round(3.75 * SECOND), what + ': seek to 3.75s (GREEN) for Freeze frame');
+    await clickAt(await named('speed-freeze'));
+    const frzTotal = halfDur + 2 * SECOND;
+    await did(`s.tracks.find((t) => t.id === 'video-1').clips.length === 3 && s.duration === ${frzTotal}`, what + ': Freeze frame to split and insert 2.0s freeze clip');
+    const frzClips = clipsOn(await state(), 'video-1');
+    const frz = frzClips[1];
+    check(frz.freeze === true && frz.start === freezePos && frz.duration === 2 * SECOND && frz.in === freezePos * 2 &&
+      frzClips[2].start === freezePos + 2 * SECOND && frzClips[2].speed === 2 && (await state()).selected === frz.id,
+      what + ': freeze frame layout: ' + JSON.stringify(frzClips));
+    await did(`!('speed-2' in s.places) && 'transform-fit' in s.places`, what + ': Freeze clip Inspector hides SPEED and keeps TRANSFORM');
+
+    // Live preview holds exact GREEN across the full 2.0s freeze segment and BLUE in the rippled right half.
+    const previewFreeze = [];
+    for (const [secAt, wantCol, name] of [
+      [(freezePos + 250000) / SECOND, GREEN, 'green start of freeze'],
+      [(freezePos + 1750000) / SECOND, GREEN, 'green end of freeze'],
+      [8.5, BLUE, 'blue after freeze'],
+    ]) {
+      await seekTo(Math.round(secAt * SECOND), what + ': seek freeze preview to ' + secAt + 's');
+      await until(`(() => { const p = ${inPage.pixel}; return !!p && ${JSON.stringify(wantCol)}.every((v, i) => Math.abs(p[i] - v) <= 60); })()`, 20000, what + ': freeze preview to show ' + name);
+      previewFreeze.push(await ev(inPage.pixel));
+    }
+
+    // Export MP4 with freeze frame and verify duration + exact frozen GREEN pixels across full 2.0s.
+    const frzMp4 = await exportFilm(seen, 'freeze frame');
+    const frzDesc = describe(frzMp4);
+    await setFiles('#smoke-film', [frzMp4]);
+    const tEarly = (freezePos + 250000) / SECOND, tLate = (freezePos + 1750000) / SECOND;
+    const frzWatch = await ev(`${inPage.watch}([1.25, ${tEarly}, ${tLate}, 8.5])`);
+    check(!!frzDesc.tracks.vide && Math.abs(frzDesc.tracks.vide.seconds - frzTotal / SECOND) < 0.08, what + ': freeze exported video track: ' + JSON.stringify(frzDesc.tracks.vide));
+    check(Math.abs(frzWatch.seconds - frzTotal / SECOND) < 0.2 && near(frzWatch.colors[0], RED) && near(frzWatch.colors[1], GREEN) && near(frzWatch.colors[2], GREEN) && near(frzWatch.colors[3], BLUE),
+      what + ': freeze exported frames: ' + JSON.stringify(frzWatch.colors) + ' duration ' + frzWatch.seconds);
+
+    // Undo reverses the freeze frame atomically back to the single 2x clip.
+    await toEditor();
+    await key('z', CTRL, `s.tracks.find((t) => t.id === 'video-1').clips.length === 1 && s.duration === ${halfDur} && s.tracks.find((t) => t.id === 'video-1').clips[0].speed === 2`, what + ': Ctrl+Z to undo Freeze frame');
+    results.speed = {
+      preview2x,
+      fastExported: { seconds: fastWatch.seconds, samples: fastDesc.tracks.vide?.samples, colors: fastWatch.colors, tones: fastWatch.sound?.tones },
+      previewFreeze,
+      freezeExported: { seconds: frzWatch.seconds, samples: frzDesc.tracks.vide?.samples, colors: frzWatch.colors },
+    };
+  }
+
+  /* 14. Transitions between adjacent clips: cross-dissolve and dip to black, in the preview and in the film. */
+  {
+    const what = 'transition';
+    const RED = [224, 0, 0], BLUE = [0, 0, 224], BLEND = [112, 0, 112], BLACK = [0, 0, 0];
+    const track = (s) => s.tracks.find((t) => t.id === 'video-1');
+    const second = async () => track(await state()).clips[1];
+    // A red and a blue picture, side by side for five seconds each.
+    await editor(base);
+    await ev(`(async () => {
+      const file = (name, color) => { const c = document.createElement('canvas'); c.width = 640; c.height = 360; const x = c.getContext('2d'); x.fillStyle = color; x.fillRect(0, 0, 640, 360);
+        return new Promise((r) => c.toBlob((b) => r(new File([b], name, { type: 'image/png' })), 'image/png')); };
+      ${inPage.choose}('file-input', [await file('red.png', '#e00000'), await file('blue.png', '#0000e0')]);
+    })()`);
+    await did(`s.clips === 2 && s.duration === ${10 * SECOND}`, what + ': the red and blue pictures to be added', 30000);
+    const blueId = (await second()).id;
+    const shows = async (us, want, name, reach = 30) => {
+      await seekTo(us, what + ': seek to ' + name);
+      await until(`(() => { const p = ${inPage.pixel}; return !!p && ${JSON.stringify(want)}.every((v, i) => Math.abs(p[i] - v) <= ${reach}); })()`, 20000, what + ': the preview to show ' + name);
+      return ev(inPage.pixel);
+    };
+
+    // A clip that touches the one before it has a TRANSITION section; the first has none.
+    await clickAt(await spot('video-1', SECOND));
+    await did(`!!s.selected && !('transition-dissolve' in s.places) && 'transform-fit' in s.places`, what + ': the first clip to have no TRANSITION section');
+    await clickAt(await spot('video-1', 7 * SECOND));
+    await did(`s.selected === ${JSON.stringify(blueId)} && 'transition-none' in s.places && 'transition-dissolve' in s.places && 'transition-dip' in s.places && 'transition-1' in s.places`, what + ': the second clip to have a TRANSITION section');
+
+    // A cross-dissolve of a second: half red and half blue at the cut; plain pictures away from it.
+    await clickAt(await named('transition-dissolve'));
+    await did(`s.tracks.find((t) => t.id === 'video-1').clips[1].transition?.kind === 'dissolve' && s.tracks.find((t) => t.id === 'video-1').clips[1].transition.duration === 500000`, what + ': a cross-dissolve of half a second');
+    await clickAt(await named('transition-1'));
+    await did(`s.tracks.find((t) => t.id === 'video-1').clips[1].transition?.duration === ${SECOND} && s.duration === ${10 * SECOND}`, what + ': a cross-dissolve of a second, and a film as long as before');
+    const dissolve = [];
+    dissolve.push(await shows(4 * SECOND, RED, 'red before the dissolve'));
+    dissolve.push(await shows(5 * SECOND, BLEND, 'the blend of red and blue at the cut'));
+    dissolve.push(await shows(6 * SECOND, BLUE, 'blue after the dissolve'));
+    const quarter = await shows(4750000, [168, 0, 56], 'three quarters red, a quarter blue before the cut', 40);
+    const dissolveMp4 = await exportFilm(seen, 'cross-dissolve');
+    const dissolveDesc = describe(dissolveMp4);
+    await setFiles('#smoke-film', [dissolveMp4]);
+    const dw = await ev(`${inPage.watch}([4.0, 5.0, 6.0])`);
+    check(!!dissolveDesc.tracks.vide && Math.abs(dissolveDesc.tracks.vide.seconds - 10) < 0.1, what + ': the exported dissolve is 10 s: ' + JSON.stringify(dissolveDesc.tracks.vide));
+    check(near(dw.colors[0], RED) && about(dw.colors[1], BLEND, 30) && near(dw.colors[2], BLUE), what + ': exported dissolve frames: ' + JSON.stringify(dw.colors));
+    check(dw.colors[1][0] > 60 && dw.colors[1][2] > 60 && dw.colors[1][1] < 20, what + ': the exported blend is not a mix of both: ' + JSON.stringify(dw.colors[1]));
+
+    // A dip to black: black at the cut, and a half-dimmed picture either side of it.
+    await toEditor();
+    await clickAt(await spot('video-1', 7 * SECOND));
+    await did(`s.selected === ${JSON.stringify(blueId)} && 'transition-dip' in s.places`, what + ': the second clip to be selected again');
+    await clickAt(await named('transition-dip'));
+    await did(`s.tracks.find((t) => t.id === 'video-1').clips[1].transition?.kind === 'dip' && s.tracks.find((t) => t.id === 'video-1').clips[1].transition.duration === ${SECOND}`, what + ': a dip to black of a second');
+    const dip = [];
+    dip.push(await shows(4 * SECOND, RED, 'red before the dip'));
+    dip.push(await shows(5 * SECOND, BLACK, 'black at the cut', 16));
+    dip.push(await shows(6 * SECOND, BLUE, 'blue after the dip'));
+    const dimRed = await shows(4750000, [112, 0, 0], 'half-dimmed red before the cut', 40);
+    const dimBlue = await shows(5250000, [0, 0, 112], 'half-dimmed blue after the cut', 40);
+    const dipMp4 = await exportFilm(seen, 'dip to black');
+    await setFiles('#smoke-film', [dipMp4]);
+    const pw = await ev(`${inPage.watch}([4.0, 5.0, 6.0, 4.75, 5.25])`);
+    check(near(pw.colors[0], RED) && about(pw.colors[1], BLACK, 16) && near(pw.colors[2], BLUE), what + ': exported dip frames: ' + JSON.stringify(pw.colors));
+    check(about(pw.colors[3], [112, 0, 0], 40) && about(pw.colors[4], [0, 0, 112], 40), what + ': exported half-dimmed frames: ' + JSON.stringify(pw.colors.slice(3)));
+
+    // None takes it off, the menu of the clip puts a dissolve back and takes it off again, and undo and redo follow.
+    await toEditor();
+    await clickAt(await named('transition-none'));
+    await did(`!s.tracks.find((t) => t.id === 'video-1').clips[1].transition`, what + ': None to take the transition off');
+    await key('z', CTRL, `s.tracks.find((t) => t.id === 'video-1').clips[1].transition?.kind === 'dip'`, what + ': Ctrl+Z to bring the dip back');
+    await key('y', CTRL, `!s.tracks.find((t) => t.id === 'video-1').clips[1].transition`, what + ': Ctrl+Y to take it off again');
+    await menu(await spot('video-1', 7 * SECOND), 0, 2);
+    await did(`s.tracks.find((t) => t.id === 'video-1').clips[1].transition?.kind === 'dissolve' && s.tracks.find((t) => t.id === 'video-1').clips[1].transition.duration === 500000`, what + ': the menu to add a cross-dissolve');
+    await menu(await spot('video-1', 7 * SECOND), 0, 2);
+    await did(`!s.tracks.find((t) => t.id === 'video-1').clips[1].transition`, what + ': the menu to take the transition off');
+
+    // A video that ends on blue dissolves into a red picture: the last frame is held through the window.
+    const clipFile = path.join(profile, 'transition-clip.mp4');
+    fs.copyFileSync(withSound, clipFile);
+    await editor(base);
+    await setFiles('#file-input', [clipFile]);
+    await did('s.clips === 1 && s.duration >= 14900000 && s.duration <= 15200000', what + ': the 15 s video to be added', 60000);
+    const videoEnd = clipsOn(await state(), 'video-1')[0].duration;
+    await ev(`(async () => {
+      const c = document.createElement('canvas'); c.width = 640; c.height = 360; const x = c.getContext('2d'); x.fillStyle = '#e00000'; x.fillRect(0, 0, 640, 360);
+      ${inPage.choose}('file-input', [new File([await new Promise((r) => c.toBlob(r, 'image/png'))], 'red.png', { type: 'image/png' })]);
+    })()`);
+    await did(`s.clips === 2 && s.duration === ${videoEnd + 5 * SECOND}`, what + ': the red picture to follow the video', 30000);
+    await clickAt(await spot('video-1', videoEnd + 2 * SECOND));
+    await did(`'transition-dissolve' in s.places`, what + ': the picture after the video to offer a transition');
+    await clickAt(await named('transition-dissolve'));
+    await clickAt(await named('transition-1'));
+    await did(`s.tracks.find((t) => t.id === 'video-1').clips[1].transition?.duration === ${SECOND}`, what + ': a cross-dissolve of a second after the video');
+    const atEnd = await shows(videoEnd, BLEND, 'the last blue frame of the video blended with the red picture', 40);
+    const videoMp4 = await exportFilm(seen, 'video into picture');
+    await setFiles('#smoke-film', [videoMp4]);
+    const vw = await ev(`${inPage.watch}([${(videoEnd - 1.5 * SECOND) / SECOND}, ${videoEnd / SECOND}, ${(videoEnd + 1.5 * SECOND) / SECOND}])`);
+    check(near(vw.colors[0], BLUE) && about(vw.colors[1], BLEND, 40) && near(vw.colors[2], RED), what + ': exported video into picture: ' + JSON.stringify(vw.colors));
+    results.transition = { dissolve, quarter, dip, dimRed, dimBlue, atEnd, exported: { dissolve: dw.colors, dip: pw.colors, videoIntoPicture: vw.colors } };
+  }
+
+  /* 15. Local autosave and session recovery (IndexedDB). */
+  {
+    const what = 'autosave';
+    // Start clean with no prior autosave from earlier sections.
+    await ev(`SSVE.autosave.clear()`);
+    await editor(base);
+    await until(`SSVE.autosave.status().state === 'ready' && document.getElementById('recovery').hidden && document.getElementById('autosave-clear').hidden && document.getElementById('autosave-text').textContent === 'Autosave ready'`, 10000, what + ': clean autosave ready state');
+
+    // Build a project with video, image, 4:5 format, transform, 2x speed, cross-dissolve, and text.
+    await clickAt(await named('format-4:5'));
+    await did(`s.width === 1080 && s.height === 1350`, what + ': 4:5 aspect ratio');
+    const vidFile = path.join(profile, 'autosave-vid.mp4');
+    fs.copyFileSync(pictures, vidFile);
+    await setFiles('#file-input', [vidFile]);
+    await did(`s.clips === 1 && s.assets === 1`, what + ': video added', 60000);
+    await clickAt(await spot('video-1', 2 * SECOND));
+    await did(`'transform-fill' in s.places && 'speed-2' in s.places`, what + ': video selected');
+    await clickAt(await named('transform-fill'));
+    await clickAt(await named('transform-rot-cw'));
+    await clickAt(await named('transform-flip-h'));
+    await clickAt(await named('speed-2'));
+    await did(`s.tracks.find((t) => t.id === 'video-1').clips[0].speed === 2 && s.duration >= 7400000 && s.duration <= 7600000`, what + ': 2x speed applied');
+    const vidEnd = clipsOn(await state(), 'video-1')[0].duration;
+    await ev(`(async () => { ${inPage.choose}('file-input', [await ${inPage.png}('green.png', '#00c000')]); })()`);
+    await did(`s.clips === 2 && s.assets === 2`, what + ': image added', 30000);
+    await clickAt(await spot('video-1', vidEnd + 2 * SECOND));
+    await did(`'transition-dissolve' in s.places`, what + ': image selected for transition');
+    await clickAt(await named('transition-dissolve'));
+    await clickAt(await named('transition-1'));
+    await did(`s.tracks.find((t) => t.id === 'video-1').clips[1].transition?.kind === 'dissolve' && s.tracks.find((t) => t.id === 'video-1').clips[1].transition.duration === ${SECOND}`, what + ': 1s cross-dissolve applied');
+    await click('button[data-cmd="text"]');
+    await did(`s.clips === 3`, what + ': text overlay added');
+
+    // Wait for debounced autosave (~1.5s) to persist project JSON + cached media.
+    await until(`SSVE.autosave.status().state === 'saved' && document.getElementById('autosave-text').textContent === 'Saved locally' && !document.getElementById('autosave-clear').hidden && SSVE.autosave.status().cachedMedia === 2`, 15000, what + ': debounced autosave to complete');
+    const savedStatus = await ev(`SSVE.autosave.status()`);
+
+    // Reload /editor/ and verify the recovery banner appears and restores everything intact.
+    await editor(base);
+    await until(`!document.getElementById('recovery').hidden && /3 clip\\(s\\)/.test(document.getElementById('recovery-text').textContent)`, 10000, what + ': recovery banner to appear after reload');
+    const banner = await ev(`({ text: document.getElementById('recovery-text').textContent, restore: document.getElementById('recovery-restore').textContent, discard: document.getElementById('recovery-discard').textContent })`);
+    check(banner.restore === 'Restore session' && banner.discard === 'Discard', what + ': recovery banner actions: ' + JSON.stringify(banner));
+
+    await click('#recovery-restore');
+    await until(`document.getElementById('recovery').hidden && ${inPage.state}.clips === 3 && ${inPage.state}.missing.length === 0 && ${inPage.status} === 'Session restored.'`, 30000, what + ': Restore session to restore project and cached media');
+    const restored = await state();
+    const rv = clipsOn(restored, 'video-1');
+    const rt = clipsOn(restored, 'text-1');
+    check(restored.width === 1080 && restored.height === 1350 && restored.assets === 2 && restored.clips === 3 && restored.dirty, what + ': restored dimensions/counts: ' + JSON.stringify({ w: restored.width, h: restored.height, assets: restored.assets, clips: restored.clips, dirty: restored.dirty }));
+    check(rv.length === 2 && rv[0].speed === 2 && rv[0].transform?.scale === 'fill' && rv[0].transform?.rotation === 90 && rv[0].transform?.flipH === true, what + ': restored clip 0 transform/speed: ' + JSON.stringify(rv[0]));
+    check(rv[1].transition?.kind === 'dissolve' && rv[1].transition?.duration === SECOND && rt.length === 1, what + ': restored transition/text: ' + JSON.stringify({ t: rv[1].transition, text: rt.length }));
+    // Export the restored session cleanly to verify cached media renders & encodes end-to-end.
+    const restoredMp4 = await exportFilm(seen, 'restored autosave');
+    const restoredDesc = describe(restoredMp4);
+    check(!!restoredDesc.tracks.vide && Math.abs(restoredDesc.tracks.vide.seconds - (vidEnd + 5 * SECOND) / SECOND) < 0.2, what + ': exported restored session: ' + JSON.stringify(restoredDesc.tracks.vide));
+
+    // Uncached media fallback: drop only cached media blobs, reload, restore -> clean relink prompt.
+    await ev(`new Promise((res, rej) => { const rq = indexedDB.open('ssve-autosave', 1); rq.onerror = rej; rq.onsuccess = () => { const db = rq.result, tx = db.transaction('media', 'readwrite'); tx.objectStore('media').clear(); tx.oncomplete = () => { db.close(); res(true); }; tx.onerror = rej; }; })`);
+    await editor(base);
+    await until(`!document.getElementById('recovery').hidden`, 10000, what + ': recovery banner for uncached media test');
+    await click('#recovery-restore');
+    await until(`document.getElementById('recovery').hidden && ${inPage.state}.clips === 3 && ${inPage.state}.missing.length === 2 && ${inPage.status} === 'Session restored. 2 media file(s) need to be relinked (Open media).'`, 15000, what + ': uncached restore to prompt relink');
+
+    // Clear local autosave wipes IndexedDB and reloads clean with no recovery banner.
+    await click('#autosave-clear');
+    await until(`document.getElementById('autosave-clear').hidden && document.getElementById('autosave-text').textContent === 'Autosave ready' && ${inPage.status} === 'Local autosave cleared.'`, 10000, what + ': Clear local autosave');
+    await editor(base);
+    await sleep(400);
+    check(await ev(`document.getElementById('recovery').hidden && document.getElementById('autosave-clear').hidden && SSVE.autosave.status().savedAt === 0`), what + ': recovery banner appeared after Clear local autosave');
+
+    // Discard wipes IndexedDB and reloads clean with no recovery banner.
+    await click('button[data-cmd="text"]');
+    await did(`s.clips === 1`, what + ': add text before discard test');
+    await until(`SSVE.autosave.status().state === 'saved'`, 15000, what + ': autosave before discard test');
+    await editor(base);
+    await until(`!document.getElementById('recovery').hidden`, 10000, what + ': recovery banner before discard');
+    await click('#recovery-discard');
+    await until(`document.getElementById('recovery').hidden && document.getElementById('autosave-clear').hidden && ${inPage.status} === 'Local autosave discarded.'`, 10000, what + ': Discard action');
+    await editor(base);
+    await sleep(400);
+    check(await ev(`document.getElementById('recovery').hidden && document.getElementById('autosave-clear').hidden && SSVE.autosave.status().savedAt === 0`), what + ': recovery banner appeared after Discard');
+
+    // Error path: corrupted JSON in IndexedDB is cleared gracefully without crashing.
+    await ev(`new Promise((res, rej) => { const rq = indexedDB.open('ssve-autosave', 1); rq.onerror = rej; rq.onsuccess = () => { const db = rq.result, tx = db.transaction('session', 'readwrite'); tx.objectStore('session').put({ version: 1, savedAt: Date.now(), projectJson: '{corrupted json!!!', clips: 2, assets: 1 }, 'current'); tx.oncomplete = () => { db.close(); res(true); }; tx.onerror = rej; }; })`);
+    await navigate(base + '/editor/');
+    await until(`!!window.SSVEGo && getComputedStyle(document.getElementById('loading')).display === 'none'`, 120000, what + ': editor to start with corrupted autosave');
+    await until(`${inPage.status} === 'The local autosave was damaged and has been cleared.'`, 10000, what + ': corrupted autosave status message');
+    const afterCorrupt = await ev(`({ fatal: document.getElementById('fatal').hidden, recovery: document.getElementById('recovery').hidden, clearHidden: document.getElementById('autosave-clear').hidden, auto: SSVE.autosave.status() })`);
+    check(afterCorrupt.fatal && afterCorrupt.recovery && afterCorrupt.clearHidden && afterCorrupt.auto.state === 'ready' && afterCorrupt.auto.savedAt === 0, what + ': state after corrupted autosave: ' + JSON.stringify(afterCorrupt));
+    // Verify corrupt entry was removed from IndexedDB and the editor stays completely functional.
+    const dbEntry = await ev(`new Promise((res, rej) => { const rq = indexedDB.open('ssve-autosave', 1); rq.onerror = rej; rq.onsuccess = () => { const db = rq.result, tx = db.transaction('session', 'readonly'), g = tx.objectStore('session').get('current'); g.onsuccess = () => { const v = g.result; db.close(); res(v === undefined ? null : v); }; tx.onerror = rej; }; })`);
+    check(dbEntry === null, what + ': corrupted entry was not cleared from IndexedDB: ' + JSON.stringify(dbEntry));
+    await click('button[data-cmd="text"]');
+    await did(`s.clips === 1`, what + ': editor still works after corrupted autosave');
+    await ev(`SSVE.autosave.clear()`);
+    results.autosave = { savedAt: savedStatus.savedAt, cachedMedia: savedStatus.cachedMedia, banner, restoredClips: restored.clips, exportedSeconds: restoredDesc.tracks.vide?.seconds, afterCorrupt };
+  }
+
   check(await ev(`document.getElementById('fatal').hidden`), 'the editor says it stopped');
+
+  /* 16. Track solo, clip gain and normalize, and a voice-over recorded from the microphone. */
+  {
+    const what = 'audio';
+    const A1 = 'audio-1', MUSIC = 'music-1';
+    const solos = (s) => s.tracks.filter((t) => t.solo).map((t) => t.id).join(' ');
+    const gainOf = (s, track) => clipsOn(s, track)[0].gain || 0;
+    // Each sound is a tone of a pitch of its own, and the mix is told apart by them:
+    // the voice is 660 Hz at -12 dB, the music 990 Hz at about -6 dB.
+    const voiceFile = wave(path.join(profile, 'voice-over.wav'), { seconds: 3, hertz: 660, level: 8192 });
+    const musicFile = wave(path.join(profile, 'soundtrack.wav'), { seconds: 3, hertz: 990, channels: 2, level: 16000 });
+    await editor(base);
+    await ev(`(async () => { ${inPage.choose}('file-input', [await ${inPage.png}('blue.png', '#0000e0')]); })()`);
+    await did('s.clips === 1', what + ': the picture to be added', 30000);
+    await setFiles('#file-input', [voiceFile, musicFile]);
+    await did(`s.clips === 3 && s.tracks.find((t) => t.id === ${JSON.stringify(MUSIC)}).clips.length === 1 && s.tracks.find((t) => t.id === ${JSON.stringify(A1)}).clips.length === 1`, what + ': the voice and the music to be added', 60000);
+    const voiceId = clipsOn(await state(), A1)[0].id, musicId = clipsOn(await state(), MUSIC)[0].id;
+
+    // What sounds while the film plays: the number of sounds, and how loud each is.
+    const sounding = async () => {
+      await seekTo(0.6 * SECOND, what);
+      await key(' ', 0, 's.playing', 'Space to play');
+      let most = 0, loud = [];
+      for (let i = 0; i < 12; i++) {
+        const p = await ev(`SSVE.probe()`);
+        if (p.sounding >= most) { most = p.sounding; loud = p.levels; }
+        await sleep(100);
+      }
+      await key(' ', 0, '!s.playing', 'Space to pause');
+      return { most, loud };
+    };
+    const hear = async (label, want) => {
+      const film = await exportFilm(seen, label);
+      await setFiles('#smoke-film', [film]);
+      const w = await ev(`${inPage.watch}([1], null, null, [[660, 0.5, 2.5], [990, 0.5, 2.5]])`);
+      check(!!w.sound && !w.sound.error && Math.abs(w.seconds - 5) < 0.2, what + ': the film of ' + label + ' plays as ' + JSON.stringify(w));
+      const [voice, music] = (w.sound && w.sound.tones) || [];
+      results.audio[label] = { voice, music };
+      return { voice, music, film: describe(film) };
+    };
+    results.audio = {};
+
+    // The whole mix: everything sounds, the voice (-12 dB) and the music.
+    results.audio.before = await sounding();
+    check(results.audio.before.most === 2, what + ': before any solo ' + results.audio.before.most + ' sounds are heard, not 2');
+    const mixed = await hear('the whole mix');
+    check(mixed.voice > 0.12 && mixed.music > 0.25, what + ': the whole mix has the voice at ' + mixed.voice + ' and the music at ' + mixed.music);
+
+    // The mark in the header of the audio track solos it: only the voice is heard, live and in the film.
+    await toEditor();
+    await clickAt(await onSolo(A1));
+    await did(`${inPage.state}.status === 'A1 is soloed.' && s.tracks.find((t) => t.id === ${JSON.stringify(A1)}).solo`, what + ': the mark in the header to solo A1');
+    check(solos(await state()) === A1, what + ': the soloed tracks are ' + solos(await state()));
+    results.audio.solo = await sounding();
+    check(results.audio.solo.most === 1, what + ': with A1 soloed ' + results.audio.solo.most + ' sounds are heard, not 1');
+    const alone = await hear('the voice soloed');
+    check(alone.voice > 0.7 * mixed.voice && alone.music < 0.08 * mixed.music, what + ': the voice soloed is ' + alone.voice + ' beside ' + mixed.voice + ' and the music ' + alone.music + ' beside ' + mixed.music);
+    check(!!alone.film.tracks.soun && !!alone.film.tracks.vide, what + ': the film of the solo is ' + JSON.stringify(alone.film.tracks));
+
+    // More than one track may be soloed, from the S of the mixer; a soloed track that is muted is silent, and
+    // so are the tracks that are not soloed; and undo and redo follow each of them.
+    await clickAt(await named('solo:' + MUSIC));
+    await did(`s.tracks.find((t) => t.id === ${JSON.stringify(MUSIC)}).solo && s.tracks.filter((t) => t.solo).length === 2`, what + ': the S of the mixer to solo the music too');
+    results.audio.both = await sounding();
+    check(results.audio.both.most === 2, what + ': with two soloed ' + results.audio.both.most + ' sounds are heard, not 2');
+    await clickAt(await onHeader(A1, true));
+    await did(`s.tracks.find((t) => t.id === ${JSON.stringify(A1)}).muted`, what + ': the mark in the header to mute the soloed A1');
+    results.audio.muted = await sounding();
+    check(results.audio.muted.most === 1, what + ': with A1 soloed and muted ' + results.audio.muted.most + ' sounds are heard, not 1 (the music)');
+    await toEditor();
+    await key('z', CTRL, `!s.tracks.find((t) => t.id === ${JSON.stringify(A1)}).muted`, what + ': Ctrl+Z to unmute A1');
+    await key('z', CTRL, `s.tracks.filter((t) => t.solo).map((t) => t.id).join(' ') === ${JSON.stringify(A1)}`, what + ': Ctrl+Z to unsolo the music');
+    await key('y', CTRL, `s.tracks.filter((t) => t.solo).length === 2`, what + ': Ctrl+Y to solo the music again');
+    await key('z', CTRL, `s.tracks.filter((t) => t.solo).length === 1`, what + ': Ctrl+Z once more');
+
+    // The menu of a track has it too.
+    await menu(await onHeader(MUSIC), 5);
+    await did(`s.tracks.find((t) => t.id === ${JSON.stringify(MUSIC)}).solo`, what + ': the menu of the music track to solo it');
+    await clickAt(await named('solo:' + MUSIC));
+    await did(`!s.tracks.find((t) => t.id === ${JSON.stringify(MUSIC)}).solo`, what + ': the S of the mixer to unsolo the music');
+
+    // Gain of the voice: 200% from the end of its slider, and the film is louder by as much.
+    await clickAt(await spot(A1, 1.5 * SECOND));
+    await did(`s.selected === ${JSON.stringify(voiceId)} && 'gain-slider' in s.places && 'gain-normalize' in s.places`, what + ': the GAIN of the voice in the inspector');
+    {
+      const r = await rectOf('gain-slider');
+      await clickAt({ x: r.x + r.w - 2, y: r.y + r.h / 2 });
+    }
+    await did(`s.tracks.find((t) => t.id === ${JSON.stringify(A1)}).clips[0].gain >= 1.9`, what + ': the end of the gain slider to give 200%');
+    check(gainOf(await state(), A1) <= 2, what + ': the gain is ' + gainOf(await state(), A1));
+    results.audio.gained = await sounding();
+    check(results.audio.gained.loud.length > 0 && Math.max(...results.audio.gained.loud) <= 2.0001, what + ': the preview plays the voice at ' + JSON.stringify(results.audio.gained.loud));
+    const doubled = await hear('the voice at 200%');
+    check(alone.voice > 0.1 && doubled.voice > 1.7 * alone.voice && doubled.voice < 2.3 * alone.voice && doubled.music < 0.08 * mixed.music,
+      what + ': the voice at 200% is ' + doubled.voice + ' beside ' + alone.voice + ' at 100%, and the music is ' + doubled.music);
+    await toEditor();
+    await key('z', CTRL, `!s.tracks.find((t) => t.id === ${JSON.stringify(A1)}).clips[0].gain`, what + ': Ctrl+Z to take the gain back');
+    await key('y', CTRL, `s.tracks.find((t) => t.id === ${JSON.stringify(A1)}).clips[0].gain >= 1.9`, what + ': Ctrl+Y to give it again');
+
+    // Normalize the music (-6 dB: its peak is 0.49 of the most there is): its gain is 0.891 / 0.488, and the film has it at -1 dBFS.
+    await clickAt(await spot(MUSIC, 1.5 * SECOND));
+    await did(`s.selected === ${JSON.stringify(musicId)} && 'gain-normalize' in s.places`, what + ': the GAIN of the music in the inspector');
+    await clickAt(await named('gain-normalize'));
+    await did(`(() => { const g = s.tracks.find((t) => t.id === ${JSON.stringify(MUSIC)}).clips[0].gain; return g > 1.78 && g < 1.87; })()`, what + ': Normalize to set the gain of the music to about 182%', 30000);
+    check(/^Normalized: the gain of the clip is 18\d%\.$/.test(await ev(inPage.status)), what + ': the status says: ' + (await ev(inPage.status)));
+    const musicGain = gainOf(await state(), MUSIC);
+    // Only the music is heard: the voice's track is unsoloed and the music's soloed.
+    await clickAt(await named('solo:' + A1));
+    await did(`s.tracks.filter((t) => t.solo).length === 0`, what + ': the S of the mixer to unsolo A1');
+    await clickAt(await named('solo:' + MUSIC));
+    await did(`s.tracks.find((t) => t.id === ${JSON.stringify(MUSIC)}).solo`, what + ': the S of the mixer to solo the music');
+    const normal = await hear('the music normalized');
+    check(normal.music > 0.78 && normal.music < 0.95 && normal.voice < 0.02, what + ': the music normalized is ' + normal.music + ' (its gain is ' + musicGain + '), not about 0.89 at -1 dBFS; the voice is ' + normal.voice);
+    await toEditor();
+    await key('z', CTRL, `s.tracks.filter((t) => t.solo).length === 0`, what + ': Ctrl+Z to unsolo the music');
+    await key('z', CTRL, `s.tracks.filter((t) => t.solo).map((t) => t.id).join(' ') === ${JSON.stringify(A1)}`, what + ': Ctrl+Z to solo A1 again');
+    await key('z', CTRL, `!s.tracks.find((t) => t.id === ${JSON.stringify(MUSIC)}).clips[0].gain`, what + ': Ctrl+Z to take the normalize back');
+    await clickAt(await named('solo:' + A1));
+    await did(`s.tracks.filter((t) => t.solo).length === 0`, what + ': the S of the mixer to unsolo A1 for good');
+
+    // What is saved keeps both, and only what is used.
+    await press('s', CTRL);
+    {
+      const saved = JSON.parse(fs.readFileSync(await download(seen, 'project.ssve.json', 20000), 'utf8'));
+      const voiced = saved.tracks.find((t) => t.id === A1), musical = saved.tracks.find((t) => t.id === MUSIC);
+      check(voiced.clips[0].gain >= 1.9 && !('gain' in musical.clips[0]) && !saved.tracks.some((t) => t.solo) && saved.tracks.every((t) => !('solo' in t)) && saved.version === 2,
+        what + ': the saved project has ' + JSON.stringify({ voice: voiced.clips[0], music: musical.clips[0], version: saved.version }));
+    }
+
+    /* The microphone: a voice-over recorded from a synthetic one. */
+    await editor(base);
+    await ev(`(async () => { ${inPage.choose}('file-input', [await ${inPage.png}('blue.png', '#0000e0')]); })()`);
+    await did('s.clips === 1', what + ': a picture to be added to the project of the voice-over', 30000);
+    // The microphone of the test: a tone of 523 Hz, from the browser's own audio nodes, whose tracks are counted.
+    await ev(`(() => {
+      window.__mic = { asked: 0, live: 0, released: 0, mode: 'tone' };
+      navigator.mediaDevices.getUserMedia = async (constraints) => {
+        window.__mic.asked++;
+        if (window.__mic.mode === 'denied') throw new DOMException('Permission denied', 'NotAllowedError');
+        if (window.__mic.mode === 'missing') throw new DOMException('Requested device not found', 'NotFoundError');
+        const ctx = new AudioContext(), osc = ctx.createOscillator(), gain = ctx.createGain(), sink = ctx.createMediaStreamDestination();
+        osc.frequency.value = 523; gain.gain.value = 0.3;
+        osc.connect(gain).connect(sink); osc.start();
+        for (const track of sink.stream.getAudioTracks()) {
+          window.__mic.live++;
+          const stop = track.stop.bind(track);
+          track.stop = () => { window.__mic.live--; window.__mic.released++; stop(); ctx.close().catch(() => {}); };
+        }
+        return sink.stream;
+      };
+      return true;
+    })()`);
+    const start = await seekTo(1 * SECOND, what);
+    await clickAt(await named('record-voice'));
+    await did(`s.recording`, what + ': the button to start recording', 30000);
+    await did(`s.voiceSeconds >= 1.5 && /^Recording 0:0[1-9]… Press Stop to finish\\.$/.test(${inPage.status})`, what + ': the recording to run and tell for how long', 30000);
+    check(await ev(`window.__mic.asked === 1 && window.__mic.live === 1`), what + ': the microphone was asked for ' + (await ev(`JSON.stringify(window.__mic)`)));
+    await clickAt(await named('record-voice'));
+    await did(`!s.recording && s.assets === 2 && s.clips === 2`, what + ': Stop to put the recording in the project', 30000);
+    results.audio.voiceover = await ev(`(() => { const p = JSON.parse(SSVEGo.projectJSON().value), s = SSVEGo.state().value; return { assets: p.assets, audio: p.tracks.find((t) => t.id === 'audio-1').clips, waveforms: s.waveforms, mic: window.__mic, status: document.getElementById('status').textContent }; })()`);
+    {
+      const r = results.audio.voiceover, asset = r.assets.find((a) => a.kind === 'audio'), clip = r.audio[0];
+      check(!!asset && /^voiceover-\d+\.wav$/.test(asset.name) && !asset.music && asset.size > 90000, what + ': the recording is the asset ' + JSON.stringify(asset));
+      check(r.audio.length === 1 && clip.assetId === asset.id && clip.start === start && clip.duration === asset.duration && clip.duration >= 1.5 * SECOND && clip.duration < 6 * SECOND,
+        what + ': the recording is placed on A1 at the playhead (' + start + '): ' + JSON.stringify(r.audio));
+      check(r.mic.live === 0 && r.mic.released === 1, what + ': the microphone is not let go of: ' + JSON.stringify(r.mic));
+      check(/^Voice-over added to A1 at 0:01\.\d\.$/.test(r.status), what + ': the status says: ' + r.status);
+    }
+    await did(`s.waveforms === 1 && s.selected === ${JSON.stringify(clipsOn(await state(), A1)[0].id)}`, what + ': the waveform of the recording to be decoded', 30000);
+    // The film has the voice-over where the clip is, and nothing of it before.
+    {
+      const clip = clipsOn(await state(), A1)[0], at = clip.start / SECOND, to = (clip.start + clip.duration) / SECOND;
+      const film = await exportFilm(seen, 'voice-over');
+      await setFiles('#smoke-film', [film]);
+      const w = await ev(`${inPage.watch}([0.5], null, null, ${JSON.stringify([[523, at + 0.4, to - 0.3], [523, 0.05, at - 0.2]])})`);
+      const [said, before] = (w.sound && w.sound.tones) || [];
+      results.audio.voiceover.tones = { said, before };
+      check(!!w.sound && !w.sound.error && said > 0.05 && before < 0.2 * said, what + ': the film has the voice-over at ' + said + ' where it is, and ' + before + ' before it: ' + JSON.stringify(w.sound));
+      check(!!describe(film).tracks.soun, what + ': the film with the voice-over has no sound track');
+    }
+    // Undo takes the asset and its clip away as one step.
+    await toEditor();
+    await key('z', CTRL, `s.assets === 1 && s.clips === 1`, what + ': Ctrl+Z to take the voice-over away');
+
+    // The second recording goes on a new track where A1 is taken at the playhead.
+    await key('y', CTRL, `s.assets === 2 && s.clips === 2`, what + ': Ctrl+Y to bring it back');
+    await seekTo(1.5 * SECOND, what);
+    await clickAt(await named('record-voice'));
+    await did(`s.recording && s.voiceSeconds >= 1`, what + ': a second recording to run', 30000);
+    await clickAt(await named('record-voice'));
+    await did(`!s.recording && s.assets === 3 && s.clips === 3`, what + ': Stop to put the second recording in the project', 30000);
+    {
+      const s = await state(), audio = s.tracks.filter((t) => t.kind === 'audio');
+      check(audio.length === 2 && audio[0].clips.length === 1 && audio[1].clips.length === 1 && audio[1].label === 'A2', what + ': the second recording is on a new track: ' + laid(s));
+      check(audio[1].clips[0].start >= 1.4 * SECOND && audio[1].clips[0].start <= 1.6 * SECOND, what + ': the second recording is not at the playhead: ' + laid(s));
+    }
+
+    // A microphone that is refused or missing is told in words; nothing throws, the editor lives on.
+    const before = await state();
+    for (const [mode, say] of [['denied', 'The microphone is blocked. Allow it for this page in the browser to record a voice-over.'], ['missing', 'No microphone was found.']]) {
+      await ev(`window.__mic.mode = ${JSON.stringify(mode)}`);
+      await clickAt(await named('record-voice'));
+      await until(`${inPage.status} === ${JSON.stringify(say)} && !${inPage.state}.recording`, 15000, what + ': the status to say why the ' + mode + ' microphone is not recorded');
+      const after = await state();
+      check(after.clips === before.clips && after.assets === before.assets && !after.exporting, what + ': a ' + mode + ' microphone changed the project');
+    }
+    check(await ev(`window.__mic.live === 0 && document.getElementById('fatal').hidden && !!SSVEGo.state().value`), what + ': a refused microphone broke the editor or held the microphone');
+    // A browser with no microphone API at all says so as well.
+    await ev(`(() => { window.__mic.saved = navigator.mediaDevices.getUserMedia; navigator.mediaDevices.getUserMedia = undefined; })()`);
+    await clickAt(await named('record-voice'));
+    await until(`${inPage.status} === 'This browser cannot record from a microphone.' && !${inPage.state}.recording`, 15000, what + ': the status to say that the browser cannot record');
+    await ev(`navigator.mediaDevices.getUserMedia = window.__mic.saved`);
+    // Stop before the microphone is given: the recording is dropped and the microphone let go of.
+    await ev(`window.__mic.mode = 'tone'; window.__mic.asked = 0`);
+    await clickAt(await named('record-voice'));
+    await clickAt(await named('record-voice'));
+    await until(`!${inPage.state}.recording && !/^Recording|Saving/.test(${inPage.status}) || /Nothing was recorded/.test(${inPage.status})`, 15000, what + ': a recording stopped at once to end');
+    check(await ev(`window.__mic.live === 0`), what + ': the microphone is held after a recording stopped at once');
+    // The editor still edits.
+    await press('z', CTRL);
+    check(await ev(`document.getElementById('fatal').hidden && !!SSVEGo.state().value`), what + ': the editor broke after the recordings');
+    results.audio.ok = true;
+  }
+
+  /* 17. Subtitles & captions: .srt/.vtt import, edit, burn-in ON/OFF, export, and malformed error handling. */
+  {
+    const what = 'subtitles';
+    const within = (v, lo, hi) => typeof v === 'number' && v >= lo && v <= hi;
+    await editor(base);
+    await ev(`(async () => {
+      const c = document.createElement('canvas'); c.width = 1280; c.height = 720;
+      const x = c.getContext('2d'); x.fillStyle = '#3c82d2'; x.fillRect(0, 0, 1280, 720);
+      ${inPage.choose}('file-input', [new File([await new Promise((r) => c.toBlob(r, 'image/png'))], 'bg.png', { type: 'image/png' })]);
+    })()`);
+    await did('s.clips === 1', what + ': background picture to be added', 30000);
+
+    // Inspect film: Captions controls appear, and exporting with no captions reports cleanly.
+    await toEditor();
+    await key('Escape', 0, `s.selected === '' && 'captions-import' in s.places && 'captions-export-srt' in s.places && 'captions-export-vtt' in s.places`, what + ': captions controls in Inspector');
+    const dlBefore = downloaded.size;
+    await clickAt(await named('captions-export-srt'));
+    await until(`${inPage.status} === 'There are no captions to export.'`, 10000, what + ': empty caption export message');
+    check(downloaded.size === dlBefore, what + ': empty export saved a file');
+
+    // Import valid .srt with 2 cues (exact timestamps, multi-line CJK/Catalan, BOM/CRLF).
+    const srtFile = path.join(profile, 'sample.srt');
+    fs.writeFileSync(srtFile, '\ufeff1\r\n00:00:00,500 --> 00:00:02,000\r\n<i>First caption</i>\r\n\r\n2\r\n00:00:02,500 --> 00:00:04,500\r\nCatalà col·legi\r\n日本語\r\n');
+    await setFiles('#subtitle-input', [srtFile]);
+    await did(`s.clips === 3 && s.captions === 2 && ${inPage.status} === 'Imported 2 caption(s).'`, what + ': valid .srt import');
+    {
+      const tc = clipsOn(await state(), 'text-1');
+      check(tc.length === 2 && tc[0].start === 500000 && tc[0].duration === 1500000 && tc[0].overlay.text === 'First caption' && tc[0].overlay.style === 'caption' && tc[0].overlay.subtitle === true && tc[0].overlay.backdrop === true,
+        what + ': cue 0 imported as ' + JSON.stringify(tc[0]));
+      check(tc[1].start === 2500000 && tc[1].duration === 2000000 && tc[1].overlay.text === 'Català col·legi\n日本語' && tc[1].overlay.subtitle === true,
+        what + ': cue 1 imported as ' + JSON.stringify(tc[1]));
+    }
+    // Single atomic Undo reverses the entire .srt import; Redo restores it.
+    await toEditor();
+    await key('z', CTRL, 's.clips === 1 && s.captions === 0', what + ': Ctrl+Z to undo .srt import in one step');
+    await key('y', CTRL, 's.clips === 3 && s.captions === 2', what + ': Ctrl+Y to redo .srt import');
+
+    // Import valid .vtt (WEBVTT header, NOTE comment, short MM:SS.mmm timestamps).
+    const vttFile = path.join(profile, 'extra.vtt');
+    fs.writeFileSync(vttFile, 'WEBVTT - Extra\n\nNOTE ignored comment\n\ncue-3\n00:04.600 --> 00:05.000 align:center\nFinal VTT cue\n');
+    await setFiles('#subtitle-input', [vttFile]);
+    await did(`s.clips === 4 && s.captions === 3 && ${inPage.status} === 'Imported 1 caption(s).'`, what + ': valid .vtt import');
+    {
+      const tc = clipsOn(await state(), 'text-1');
+      check(tc.length === 3 && tc[2].start === 4600000 && tc[2].duration === 400000 && tc[2].overlay.text === 'Final VTT cue' && tc[2].overlay.subtitle === true,
+        what + ': vtt cue imported as ' + JSON.stringify(tc[2]));
+    }
+
+    // Edit the first caption in the Inspector and verify preview shows it at 1.2s and not in the 2.25s gap.
+    const cue0Id = clipsOn(await state(), 'text-1')[0].id;
+    await clickAt(await spot('text-1', 1200000));
+    await did(`s.selected === ${JSON.stringify(cue0Id)} && 'text-words' in s.places`, what + ': select first caption clip');
+    await clickAt(await named('text-words'));
+    await press('a', CTRL);
+    await send('Input.insertText', { text: 'Edited subtitle' });
+    await press('Enter');
+    await send('Input.insertText', { text: 'Line two' });
+    await did(`s.tracks[0].clips[0].overlay.text === 'Edited subtitle\\nLine two'`, what + ': edited caption text');
+    await clickAt(await spot('text-1', 1200000));
+    await seekTo(1200000, what + ': seek into edited caption');
+    await until(`(() => { const r = ${inPage.boxes}(225, 45); return !!r && !!r.bright && !!r.shade; })()`, 20000, what + ': edited caption to show in preview');
+    const previewOn = await ev(`${inPage.boxes}(225, 45)`);
+    check(!!previewOn.shade && !!previewOn.bright && within(previewOn.shade.y1, 0.90, 0.95) && Math.abs((previewOn.shade.x0 + previewOn.shade.x1) / 2 - 0.5) < 0.05,
+      what + ': preview caption not bottom-center: ' + JSON.stringify(previewOn));
+    await seekTo(2250000, what + ': seek into gap between cues');
+    await until(`(() => { const r = ${inPage.boxes}(225, 45); return !!r && !r.bright && !r.shade; })()`, 20000, what + ': no caption in gap');
+
+    // Burn in captions defaults to ON: exported MP4 renders captions at 1.2s and 3.5s, and nothing at 2.25s.
+    check(await ev(`document.getElementById('export-burn-captions').checked === true`), what + ': Burn in captions does not default to checked');
+    const burnedMp4 = await exportFilm(seen, 'captions burned in', { burnCaptions: true });
+    await setFiles('#smoke-film', [burnedMp4]);
+    const burnedFrames = await ev(`${inPage.filmBoxes}([1.2, 2.25, 3.5], [], 225, 45)`);
+    check(!!burnedFrames[0].bright && !!burnedFrames[0].shade && within(burnedFrames[0].shade.y1, 0.89, 0.95), what + ': burned MP4 missing edited cue 0: ' + JSON.stringify(burnedFrames[0]));
+    check(!burnedFrames[1].bright && !burnedFrames[1].shade, what + ': burned MP4 has caption in gap: ' + JSON.stringify(burnedFrames[1]));
+    check(!!burnedFrames[2].bright && !!burnedFrames[2].shade && within(burnedFrames[2].shade.y1, 0.89, 0.95), what + ': burned MP4 missing cue 1: ' + JSON.stringify(burnedFrames[2]));
+
+    // Burn in captions OFF: exported MP4 has clean video with NO burned-in captions at any timestamp!
+    const cleanMp4 = await exportFilm(seen, 'captions hidden', { burnCaptions: false });
+    await setFiles('#smoke-film', [cleanMp4]);
+    const cleanFrames = await ev(`${inPage.filmBoxes}([1.2, 2.25, 3.5], [], 225, 45)`);
+    check(cleanFrames.every((f) => !f.bright && !f.shade), what + ': clean MP4 still has burned-in captions: ' + JSON.stringify(cleanFrames));
+
+    // Export .srt (from Export dialog) and .vtt (from Inspector), verifying exact edited content.
+    await askExport('export sidecar srt');
+    await click('#export-srt');
+    const exportedSRTFile = await download(seen, 'captions.srt', 20000);
+    await click('#export-close');
+    await until(exportClosed, 10000, what + ': close export dialog after .srt export');
+    const exportedSRT = fs.readFileSync(exportedSRTFile, 'utf8');
+    check(exportedSRT.includes('1\n00:00:00,500 --> 00:00:02,000\nEdited subtitle\nLine two\n') &&
+      exportedSRT.includes('2\n00:00:02,500 --> 00:00:04,500\nCatalà col·legi\n日本語\n') &&
+      exportedSRT.includes('3\n00:00:04,600 --> 00:00:05,000\nFinal VTT cue\n'),
+      what + ': exported .srt content mismatch:\n' + exportedSRT);
+
+    await toEditor();
+    await key('Escape', 0, `s.selected === '' && 'captions-export-vtt' in s.places`, what + ': deselect to inspect captions export button');
+    await clickAt(await named('captions-export-vtt'));
+    const exportedVTTFile = await download(seen, 'captions.vtt', 20000);
+    const exportedVTT = fs.readFileSync(exportedVTTFile, 'utf8');
+    check(exportedVTT.startsWith('WEBVTT\n') &&
+      exportedVTT.includes('00:00:00.500 --> 00:00:02.000\nEdited subtitle\nLine two\n') &&
+      exportedVTT.includes('00:00:02.500 --> 00:00:04.500\nCatalà col·legi\n日本語\n') &&
+      exportedVTT.includes('00:00:04.600 --> 00:00:05.000\nFinal VTT cue\n'),
+      what + ': exported .vtt content mismatch:\n' + exportedVTT);
+
+    // Failure path: malformed .srt and malformed .vtt (in Spanish) surface localized errors without corrupting timeline.
+    const badSRT = path.join(profile, 'bad.srt');
+    fs.writeFileSync(badSRT, '1\n00:00:05,000 --> 00:00:01,000\nInverted\n');
+    await setFiles('#subtitle-input', [badSRT]);
+    await until(`${inPage.status} === 'This subtitle file has a caption whose end is not after its start.'`, 10000, what + ': malformed .srt error status');
+    check((await state()).clips === 4 && (await state()).captions === 3, what + ': malformed .srt modified the timeline');
+
+    await ev(`(() => { const s = document.getElementById('lang'); s.value = 'es'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await did(`s.language === 'es'`, what + ': switch to Spanish for localized error test');
+    const badVTT = path.join(profile, 'bad.vtt');
+    fs.writeFileSync(badVTT, '00:01.000 --> 00:02.000\nMissing header\n');
+    await setFiles('#subtitle-input', [badVTT]);
+    await until(`${inPage.status} === 'Archivo WebVTT no válido: falta la cabecera WEBVTT.'`, 10000, what + ': localized malformed .vtt error status');
+    check((await state()).clips === 4 && (await state()).captions === 3 && (await ev(`document.getElementById('fatal').hidden`)), what + ': malformed .vtt corrupted the timeline or crashed');
+    await ev(`(() => { const s = document.getElementById('lang'); s.value = 'en'; s.dispatchEvent(new Event('change', { bubbles: true })); localStorage.removeItem('ssve-lang'); })()`);
+    await did(`s.language === 'en'`, what + ': switch back to English');
+
+    results.subtitles = { previewOn, burned: burnedFrames.map((f) => ({ bright: !!f.bright, shade: !!f.shade })), clean: cleanFrames.map((f) => ({ bright: !!f.bright, shade: !!f.shade })), srtLen: exportedSRT.length, vttLen: exportedVTT.length };
+  }
+  /* 18. Export presets, a PNG snapshot of a frame, the sound alone as a WAV file, and a short animated GIF. */
+  {
+    const what = 'formats';
+    await editor(base);
+    // What the page asks of its video encoders: the bitrate of each.
+    await ev(`(() => { window.__enc = []; const c = VideoEncoder.prototype.configure; VideoEncoder.prototype.configure = function (cfg) { window.__enc.push(cfg.bitrate); return c.call(this, cfg); }; return true; })()`);
+    const message = { empty: 'Nothing to snapshot yet: add a clip first.', silent: 'There is no sound to export: the timeline has none, or every track with sound is muted.',
+      long: 'GIF export is limited to 30 seconds — trim your timeline or export MP4.' };
+    const marks = `Array.from(document.querySelectorAll('small[data-bitrate]')).map((n) => n.dataset.bitrate + ' ' + n.textContent).join(', ')`;
+
+    // A film with nothing in it has no frame: the snapshot says so and saves nothing.
+    const none = downloaded.size;
+    await ev(`SSVEGo.command('snapshot')`);
+    await until(`${inPage.status} === ${JSON.stringify(message.empty)}`, 10000, what + ': the snapshot of an empty film to say so');
+    await sleep(500);
+    check(downloaded.size === none, what + ': an empty film saved a picture');
+
+    // A blue picture of five seconds, a tone of three seconds under it (on the music track), and a text.
+    await ev(`(async () => { ${inPage.choose}('file-input', [await ${inPage.png}('blue.png', '#0000e0')]); })()`);
+    await did('s.clips === 1', what + ': the picture to be added', 30000);
+    // Named as a soundtrack, it is taken for music and goes to the music track.
+    const tone = wave(path.join(profile, 'soundtrack.wav'), { seconds: 3, hertz: 990, channels: 2, level: 16000 });
+    await setFiles('#file-input', [tone]);
+    await did(`s.clips === 2 && s.tracks.find((t) => t.id === 'music-1').clips.length === 1`, what + ': the tone to be added', 60000);
+    await click('button[data-cmd="text"]');
+    await did('s.clips === 3', what + ': the text to be added');
+
+    /* The quality presets: the dialog names each one's bitrate for the size of film, and the encoder is given it. */
+    await askExport(what);
+    check(await ev(`document.querySelector('input[name="export-quality"]:checked').value`) === 'web', what + ': the dialog does not start on Web');
+    check(await ev(`Array.from(document.querySelectorAll('input[name="export-kind"]')).map((r) => r.value + (r.checked ? '*' : '')).join(' ')`) === 'mp4* wav gif', what + ': the kinds of file on offer');
+    await click('input[name="export-format"][value="1920x1080"]');
+    await until(`${marks} === 'compact 3.7 Mbps, web 7.5 Mbps, high 13.7 Mbps'`, 10000, what + ': the bitrates of a 1080p film: ' + await ev(marks));
+    await click('input[name="export-format"][value="1280x720"]');
+    await until(`${marks} === 'compact 1.7 Mbps, web 3.3 Mbps, high 6.1 Mbps'`, 10000, what + ': the bitrates of a 720p film: ' + await ev(marks));
+    await click('#export-close');
+    await until(exportClosed, 10000, what + ': Close to close the export');
+    const compact = await exportFilm(seen, what + ' compact', { format: '1280x720', quality: 'compact' });
+    const high = await exportFilm(seen, what + ' high', { format: '1280x720', quality: 'high' });
+    const asked = await ev(`window.__enc`);
+    check(asked.length === 2 && asked[0] === 1658880 && asked[1] === 6082560, what + ': the encoders were given bitrates ' + JSON.stringify(asked));
+    for (const [name, file] of [['compact', compact], ['high', high]]) {
+      const d = describe(file);
+      check(!!d.tracks.vide && d.tracks.vide.codec === 'avc1' && d.tracks.vide.samples === 150 && Math.abs(d.tracks.vide.seconds - 5) < 0.05 && !!d.tracks.soun, what + ': the ' + name + ' film is ' + JSON.stringify(d.tracks));
+    }
+    await setFiles('#smoke-film', [compact]);
+    const played = await ev(`${inPage.watch}([0.2, 4.5])`);
+    check(Math.abs(played.seconds - 5) < 0.2 && played.width === 1280 && played.height === 720 && near(played.colors[1], [0, 0, 224]), what + ': the compact film plays as ' + JSON.stringify(played));
+
+    /* The snapshot: the frame under the playhead as a PNG of the film's size, as the preview shows it. */
+    const png = (file) => {
+      const b = fs.readFileSync(file), chunks = [];
+      for (let at = 8; at + 12 <= b.length; at += 12 + b.readUInt32BE(at)) chunks.push(b.toString('latin1', at + 4, at + 8));
+      return { magic: b.subarray(0, 8).toString('hex'), width: b.readUInt32BE(16), height: b.readUInt32BE(20), chunks };
+    };
+    const grid = [0.08, 0.3, 0.5, 0.7, 0.92].flatMap((y) => [0.08, 0.3, 0.5, 0.7, 0.92].map((x) => [x, y]));
+    const film = await state();
+    await seekTo(2 * SECOND, what);
+    const at = (await state()).playhead, tenths = Math.floor(at / 100000);
+    const pngName = 'ssve-frame-00m' + String(Math.floor(tenths / 10)).padStart(2, '0') + '.' + (tenths % 10) + 's.png';
+    await until(`(() => { const p = ${inPage.seen}(${JSON.stringify(grid)}, [0, 0, 224]); return !!p && p.like > 0.5; })()`, 20000, what + ': the preview to show the picture');
+    const preview = await ev(`${inPage.seen}(${JSON.stringify(grid)}, [0, 0, 224])`);
+    const words = (await ev(`${inPage.boxes}(225, 45)`)).bright; // the title, white at the bottom of the picture
+    await ev(`SSVEGo.command('snapshot')`);
+    const shot = await download(seen, pngName, 30000);
+    const p = png(shot);
+    check(p.magic === '89504e470d0a1a0a' && p.width === film.width && p.height === film.height && p.chunks[0] === 'IHDR' && p.chunks.at(-1) === 'IEND' && !p.chunks.some((c) => /^[tiz]TXt$/.test(c)),
+      what + ': the snapshot is ' + JSON.stringify(p));
+    await setFiles('#smoke-film', [shot]);
+    const pixels = await ev(`(async () => {
+      const b = await createImageBitmap(document.getElementById('smoke-film').files[0]);
+      const c = document.createElement('canvas'); c.width = b.width; c.height = b.height;
+      const x = c.getContext('2d'); x.drawImage(b, 0, 0);
+      const d = x.getImageData(0, 0, b.width, b.height).data, box = { x0: 2, y0: 2, x1: -1, y1: -1 };
+      for (let y = 1; y < b.height - 1; y++) for (let xx = 1; xx < b.width - 1; xx++) {
+        const i = 4 * (y * b.width + xx);
+        if ((d[i] + d[i + 1] + d[i + 2]) / 3 >= 225) { box.x0 = Math.min(box.x0, xx / b.width); box.y0 = Math.min(box.y0, y / b.height); box.x1 = Math.max(box.x1, xx / b.width); box.y1 = Math.max(box.y1, y / b.height); }
+      }
+      return { box, spots: ${JSON.stringify(grid)}.map(([fx, fy]) => Array.from(x.getImageData(Math.min(b.width - 1, Math.floor(fx * b.width)), Math.min(b.height - 1, Math.floor(fy * b.height)), 1, 1).data)) };
+    })()`);
+    const off = grid.filter((_, i) => !near(pixels.spots[i].slice(0, 3), preview.spots[i]) || pixels.spots[i][3] !== 255);
+    check(near(pixels.spots[0].slice(0, 3), [0, 0, 224]) && off.length === 0, what + ': the snapshot differs from the preview at ' + JSON.stringify(off) + ': ' + JSON.stringify({ pixels: pixels.spots.slice(0, 6), preview: preview.spots.slice(0, 6) }));
+    // The title is in the snapshot where the preview has it.
+    check(!!words && pixels.box.x1 > pixels.box.x0 && ['x0', 'y0', 'x1', 'y1'].every((k) => Math.abs(pixels.box[k] - words[k]) < 0.02), what + ': the title is at ' + JSON.stringify(pixels.box) + ' in the snapshot, and at ' + JSON.stringify(words) + ' in the preview');
+    await sleep(300);
+    check(!(await ev(inPage.status)).startsWith('Export failed'), what + ': the snapshot failed: ' + await ev(inPage.status));
+
+    /* The sound alone: a 16-bit WAV file of the mix, and nothing where there is nothing to hear. */
+    const exportAs = async (label, kind, name, wait = 60000) => {
+      await click('button[data-cmd="export"]');
+      await until(`document.getElementById('export-dialog').open && !document.getElementById('export-options').hidden`, 20000, label + ': the export dialog to open');
+      await click(`input[name="export-kind"][value="${kind}"]`);
+      await until(`document.getElementById('export-start').textContent === ${JSON.stringify({ wav: 'Export audio', gif: 'Export GIF', mp4: 'Export MP4' }[kind])}`, 10000, label + ': the button to name the kind');
+      await click('#export-start');
+      return name ? download(seen, name, wait) : null;
+    };
+    const wavFile = await exportAs(what + ' wav', 'wav', 'ssve-audio.wav');
+    await until(exportClosed, 20000, what + ': the WAV export to end');
+    {
+      const b = fs.readFileSync(wavFile), s = await state(), frames = Math.ceil((s.duration * 48000) / SECOND);
+      check(b.toString('latin1', 0, 4) === 'RIFF' && b.toString('latin1', 8, 12) === 'WAVE' && b.toString('latin1', 12, 16) === 'fmt ' && b.toString('latin1', 36, 40) === 'data', what + ': the WAV file has the wrong head');
+      check(b.readUInt16LE(20) === 1 && b.readUInt16LE(22) === 2 && b.readUInt32LE(24) === 48000 && b.readUInt16LE(34) === 16, what + ': the WAV file is not 16-bit PCM stereo at 48 kHz');
+      check(b.readUInt32LE(40) === frames * 4 && b.length === 44 + frames * 4 && b.readUInt32LE(4) === b.length - 8, what + ': the WAV file is ' + b.length + ' bytes for ' + frames + ' frames');
+      const sample = (i) => b.readInt16LE(44 + 4 * i);
+      const rms = (from, to) => { let sum = 0; for (let i = Math.floor(from * 48000); i < Math.floor(to * 48000); i++) sum += sample(i) * sample(i); return Math.sqrt(sum / ((to - from) * 48000)) / 32768; };
+      const goertzel = (hz, from, to) => {
+        const k = 2 * Math.cos((2 * Math.PI * hz) / 48000), a = Math.floor(from * 48000), z = Math.floor(to * 48000);
+        let s1 = 0, s2 = 0;
+        for (let i = a; i < z; i++) { const s0 = sample(i) / 32768 + k * s1 - s2; s2 = s1; s1 = s0; }
+        return (2 * Math.sqrt(Math.max(0, s1 * s1 + s2 * s2 - k * s1 * s2))) / (z - a);
+      };
+      const heard = { early: rms(0.3, 2.7), late: rms(3.5, 4.8), tone: goertzel(990, 0.3, 2.7), other: goertzel(440, 0.3, 2.7) };
+      results[what] = { preview: preview.like, title: pixels.box, bitrates: asked, wav: heard, wavBytes: b.length };
+      check(heard.early > 0.05 && heard.late < 0.001 && heard.tone > 0.1 && heard.other < 0.2 * heard.tone, what + ': the WAV file holds ' + JSON.stringify(heard));
+    }
+    // Mute the only track with sound: there is nothing to export, and the page says so without saving a file.
+    await toEditor();
+    await clickAt(await onHeader('music-1', true));
+    await did(`s.tracks.find((t) => t.id === 'music-1').muted`, what + ': the music track to be muted');
+    const before = downloaded.size;
+    await exportAs(what + ' silent', 'wav', null);
+    await until(`${inPage.status} === ${JSON.stringify(message.silent)}`, 20000, what + ': the status to say that there is no sound to export');
+    await until(exportClosed, 20000, what + ': the silent export to end');
+    await sleep(500);
+    check(downloaded.size === before, what + ': a silent film saved a sound file');
+    await clickAt(await onHeader('music-1', true));
+    await did(`!s.tracks.find((t) => t.id === 'music-1').muted`, what + ': the music track to be unmuted');
+
+    /* The animated GIF: 10 frames a second at 480 wide, drawn as the film is, and looping. */
+    await ev(`(async () => { ${inPage.choose}('file-input', [await ${inPage.png}('green.png', '#00c000')]); })()`);
+    await did('s.clips === 4 && s.duration === 10000000', what + ': the green picture to be added after the blue one', 30000);
+    const gifFile = await exportAs(what + ' gif', 'gif', 'ssve-export.gif', 120000);
+    await until(exportClosed, 20000, what + ': the GIF export to end');
+    {
+      const b = fs.readFileSync(gifFile), g = { head: b.toString('latin1', 0, 6), width: b.readUInt16LE(6), height: b.readUInt16LE(8), frames: 0, delays: [], loop: -1, end: false };
+      let at = 13 + (b[10] & 0x80 ? 3 * (1 << ((b[10] & 7) + 1)) : 0);
+      const skip = () => { while (b[at]) at += b[at] + 1; at++; };
+      while (at < b.length) {
+        const kind = b[at++];
+        if (kind === 0x3b) { g.end = at === b.length; break; }
+        if (kind === 0x21) {
+          const label = b[at++];
+          if (label === 0xf9) g.delays.push(b.readUInt16LE(at + 2));
+          if (label === 0xff && b.toString('latin1', at + 1, at + 12) === 'NETSCAPE2.0') g.loop = b.readUInt16LE(at + 14);
+          skip();
+        } else if (kind === 0x2c) {
+          g.frames++;
+          const flags = b[at + 8];
+          at += 9 + (flags & 0x80 ? 3 * (1 << ((flags & 7) + 1)) : 0) + 1;
+          skip();
+        } else throw new Error('a GIF with a block of kind ' + kind);
+      }
+      check(g.head === 'GIF89a' && g.width === 480 && g.height === 270 && g.frames === 100 && g.delays.length === 100 && g.delays.every((d) => d === 10) && g.loop === 0 && g.end,
+        what + ': the GIF is ' + JSON.stringify({ ...g, delays: g.delays.length }));
+      await setFiles('#smoke-film', [gifFile]);
+      const frames = await ev(`(async () => {
+        const d = new ImageDecoder({ data: await document.getElementById('smoke-film').files[0].arrayBuffer(), type: 'image/gif' });
+        await d.tracks.ready;
+        const out = { count: d.tracks.selectedTrack.frameCount, colors: [] };
+        const c = document.createElement('canvas'); c.width = 480; c.height = 270; const x = c.getContext('2d', { willReadFrequently: true });
+        for (const i of [0, 24, 49, 50, 75, 99]) {
+          const { image } = await d.decode({ frameIndex: i });
+          x.drawImage(image, 0, 0); image.close();
+          out.colors.push([[0.05, 0.05], [0.95, 0.95], [0.5, 0.05]].map(([fx, fy]) => Array.from(x.getImageData(Math.floor(fx * 480), Math.floor(fy * 270), 1, 1).data.slice(0, 3))));
+        }
+        return out;
+      })()`);
+      const blue = [0, 0, 224], green = [0, 192, 0];
+      check(frames.count === 100 && frames.colors.slice(0, 3).every((c) => c.every((v) => near(v, blue))) && frames.colors.slice(3).every((c) => c.every((v) => near(v, green))), what + ': the frames of the GIF are ' + JSON.stringify(frames));
+      results[what].gif = { ...g, delays: g.delays.length, bytes: b.length, colors: frames.colors[0][0] };
+    }
+
+    /* A film of more than thirty seconds is refused as a GIF, in words, before anything is made. */
+    await ev(`(async () => {
+      const files = [];
+      for (const [i, color] of ['#c00000', '#00c0c0', '#c0c000', '#8000c0', '#c08000'].entries()) files.push(await ${inPage.png}('long-' + i + '.png', color));
+      ${inPage.choose}('file-input', files);
+    })()`);
+    await did('s.clips === 9 && s.duration === 35000000', what + ': five more pictures to make the film 35 seconds long', 60000);
+    await click('button[data-cmd="export"]');
+    await until(`document.getElementById('export-dialog').open && !document.getElementById('export-options').hidden`, 20000, what + ': the export dialog to open');
+    await click('input[name="export-kind"][value="gif"]');
+    await until(`document.getElementById('export-plan').textContent === ${JSON.stringify(message.long)} && document.getElementById('export-start').disabled`, 10000, what + ': the dialog to refuse the GIF of a long film: ' + await ev(`document.getElementById('export-plan').textContent`));
+    check(await ev(`document.getElementById('export-grades').hidden === true && document.getElementById('export-sizes').hidden === false`), what + ': a GIF offers a quality');
+    const refused = downloaded.size;
+    await ev(`SSVEGo.setFormat(1920, 1080)`); // the dialog is open: the film does not change its length
+    await click('#export-start'); // a disabled button does nothing
+    await sleep(300);
+    check(downloaded.size === refused && await ev(`document.getElementById('export-dialog').open`), what + ': a disabled Export GIF did something');
+    // In Spanish, the same words; and the sound alone is not held to the limit.
+    await ev(`(() => { const s = document.getElementById('lang'); s.value = 'es'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await did(`s.language === 'es'`, what + ': to switch to Spanish');
+    await click('input[name="export-kind"][value="mp4"]');
+    await click('input[name="export-kind"][value="gif"]');
+    await until(`document.getElementById('export-plan').textContent === 'La exportación a GIF está limitada a 30 segundos: recorta tu línea de tiempo o exporta a MP4.'`, 10000, what + ': the limit of a GIF in Spanish: ' + await ev(`document.getElementById('export-plan').textContent`));
+    await ev(`(() => { const s = document.getElementById('lang'); s.value = 'en'; s.dispatchEvent(new Event('change', { bubbles: true })); localStorage.removeItem('ssve-lang'); })()`);
+    await did(`s.language === 'en'`, what + ': to switch back to English');
+    await click('input[name="export-kind"][value="wav"]');
+    await until(`!document.getElementById('export-start').disabled && document.getElementById('export-grades').hidden && document.getElementById('export-captions').hidden`, 10000, what + ': the sound alone to be offered for a long film');
+    await click('input[name="export-kind"][value="mp4"]');
+    await click('#export-close');
+    await until(exportClosed, 10000, what + ': Close to close the export');
+    results[what].long = { message: message.long };
+  }
+
+  /* 19. Per-clip Color adjustments (grayscale) and Picture-in-Picture overlays (BR V2 over V1), preview and exported MP4. */
+  {
+    const what = 'color-pip';
+    const RED = [224, 0, 0], GREEN = [0, 192, 0], BLUE = [0, 0, 224];
+    const isGray = (c, tol = 8) => Array.isArray(c) && Math.abs(c[0] - c[1]) <= tol && Math.abs(c[1] - c[2]) <= tol && Math.abs(c[0] - c[2]) <= tol && c[0] > 15 && c[0] < 120;
+    // In a window of 1440 by 1000, in which all of the clip inspector (TRANSFORM, PiP, FADES, COLOR) is in view.
+    await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
+
+    // 19a. Saturation 0% (grayscale) turns a pure red clip gray in live preview AND exported MP4.
+    await editor(base);
+    await ev(`(async () => { ${inPage.choose}('file-input', [await ${inPage.png}('red.png', '#e00000')]); })()`);
+    await did('s.clips === 1', what + ': red picture to be added', 30000);
+    await until(`(() => { const p = ${inPage.pixel}; return !!p && p[0] > 170 && p[1] < 60 && p[2] < 60; })()`, 20000, what + ': preview to show red before desaturating');
+
+    const redId = clipsOn(await state(), 'video-1')[0].id;
+    await clickAt(await spot('video-1', 2 * SECOND));
+    await did(`s.selected === ${JSON.stringify(redId)} && 'color-saturation' in s.places && 'color-reset' in s.places`, what + ': COLOR controls in inspector');
+    {
+      const r = await rectOf('color-saturation');
+      await clickAt({ x: r.x + 2, y: r.y + r.h / 2 });
+    }
+    await did(`s.tracks.find((t) => t.id === 'video-1').clips[0].color?.saturation === -100`, what + ': Saturation slider set to 0% (-100)');
+    await until(`(() => { const p = ${inPage.pixel}; return !!p && p[0] === p[1] && p[1] === p[2] && p[0] > 15 && p[0] < 120; })()`, 20000, what + ': preview to render crisp grayscale (R == G == B)');
+    const grayPreview = await ev(inPage.pixel);
+    check(isGray(grayPreview, 0), what + ': grayscale preview pixel is ' + JSON.stringify(grayPreview));
+
+    const grayMp4 = await exportFilm(seen, 'grayscale color');
+    await setFiles('#smoke-film', [grayMp4]);
+    const grayWatch = await ev(`${inPage.watch}([1.0])`);
+    check(isGray(grayWatch.colors[0], 8) && !near(grayWatch.colors[0], RED), what + ': grayscale exported MP4 pixel is ' + JSON.stringify(grayWatch.colors[0]));
+
+    // Reset color restores neutral red; Ctrl+Z brings grayscale back.
+    await clickAt(await named('color-reset'));
+    await did(`!s.tracks.find((t) => t.id === 'video-1').clips[0].color`, what + ': Reset color');
+    await until(`(() => { const p = ${inPage.pixel}; return !!p && p[0] > 170 && p[1] < 60 && p[2] < 60; })()`, 20000, what + ': preview back to pure red after Reset color');
+    await toEditor();
+    await key('z', CTRL, `s.tracks.find((t) => t.id === 'video-1').clips[0].color?.saturation === -100`, what + ': Ctrl+Z to restore grayscale');
+    await until(`(() => { const p = ${inPage.pixel}; return !!p && p[0] === p[1] && p[1] === p[2] && p[0] > 15 && p[0] < 120; })()`, 20000, what + ': preview back to grayscale after Undo');
+    await clickAt(await named('color-reset'));
+    await did(`!s.tracks.find((t) => t.id === 'video-1').clips[0].color`, what + ': Reset color after Undo');
+
+    // 19b. Picture-in-Picture Bottom-Right: V2 green over V1 blue -> blue top-left AND green bottom-right in preview AND exported MP4.
+    await editor(base);
+    await ev(`(async () => { ${inPage.choose}('file-input', [await ${inPage.png}('blue.png', '#0000e0'), await ${inPage.png}('green.png', '#00c000')]); })()`);
+    await did('s.clips === 2 && s.duration === 10000000', what + ': blue and green pictures added on V1', 30000);
+    await clickAt(await named('add-video'));
+    await did('s.tracks.length === 5', what + ': add V2 video track');
+    const v2Id = (await state()).tracks.find((t) => t.kind === 'video' && t.id !== 'video-1').id;
+    // Drag green clip from V1 [5s..10s] onto V2 [0s..5s] directly over blue V1.
+    await dragTo(await spot('video-1', 7.5 * SECOND), await spot(v2Id, 2.5 * SECOND));
+    await did(`s.tracks.find((t) => t.id === ${JSON.stringify(v2Id)}).clips.length === 1 && s.duration === 5000000`, what + ': drag green clip onto V2 over blue V1');
+    const greenId = clipsOn(await state(), v2Id)[0].id;
+
+    // Before PiP, V2 green covers the whole frame.
+    const pipSpots = [[0.2, 0.2], [0.8, 0.8]];
+    const seenPiP = `${inPage.seen}(${JSON.stringify(pipSpots)}, ${JSON.stringify(GREEN)})`;
+    await until(`(() => { const p = ${seenPiP}; return !!p && p.spots[0][1] > 140 && p.spots[1][1] > 140; })()`, 20000, what + ': V2 green full frame before PiP');
+
+    // Select V2 green clip and click Bottom-Right PiP preset.
+    await clickAt(await spot(v2Id, 2 * SECOND));
+    await did(`s.selected === ${JSON.stringify(greenId)} && 'transform-pip-br' in s.places && 'transform-pip-full' in s.places && 'transform-pip-size' in s.places`, what + ': PiP controls in inspector');
+    await clickAt(await named('transform-pip-br'));
+    await did(`(() => { const t = s.tracks.find((x) => x.id === ${JSON.stringify(v2Id)}).clips[0].transform; return !!t && t.size === 0.3 && t.posX === 1 && t.posY === 1; })()`, what + ': Bottom-Right PiP preset');
+    await until(`(() => { const p = ${seenPiP}; return !!p && p.spots[0][2] > 160 && p.spots[0][1] < 60 && p.spots[1][1] > 140 && p.spots[1][2] < 60; })()`, 20000, what + ': preview shows blue top-left and green bottom-right PiP');
+    const pipPreview = await ev(seenPiP);
+    check(near(pipPreview.spots[0], BLUE) && near(pipPreview.spots[1], GREEN), what + ': PiP preview spots: ' + JSON.stringify(pipPreview.spots));
+
+    // Export MP4 and verify blue top-left AND green bottom-right match preview identically.
+    const pipMp4 = await exportFilm(seen, 'pip bottom-right');
+    await setFiles('#smoke-film', [pipMp4]);
+    const pipWatch = await ev(`${inPage.watch}([1.0], ${JSON.stringify(pipSpots)})`);
+    check(near(pipWatch.spots[0][0], BLUE) && near(pipWatch.spots[0][1], GREEN), what + ': PiP exported spots: ' + JSON.stringify(pipWatch.spots[0]));
+
+    // Undo restores full-frame green; Redo restores BR PiP; Reset transform restores full-frame green.
+    await toEditor();
+    await key('z', CTRL, `!s.tracks.find((x) => x.id === ${JSON.stringify(v2Id)}).clips[0].transform`, what + ': Ctrl+Z to undo PiP');
+    await until(`(() => { const p = ${seenPiP}; return !!p && p.spots[0][1] > 140 && p.spots[1][1] > 140; })()`, 20000, what + ': preview restored to full-frame green after Undo');
+    await key('y', CTRL, `s.tracks.find((x) => x.id === ${JSON.stringify(v2Id)}).clips[0].transform?.size === 0.3`, what + ': Ctrl+Y to redo PiP');
+    await clickAt(await named('transform-reset'));
+    await did(`!s.tracks.find((x) => x.id === ${JSON.stringify(v2Id)}).clips[0].transform`, what + ': Reset transform clears PiP');
+    await until(`(() => { const p = ${seenPiP}; return !!p && p.spots[0][1] > 140 && p.spots[1][1] > 140; })()`, 20000, what + ': preview restored to full-frame green after Reset');
+
+    results[what] = { grayPreview, grayExported: grayWatch.colors[0], pipPreview: pipPreview.spots, pipExported: pipWatch.spots[0] };
+  }
 }
 
 // group says whether a process of the browser is still there, and ends
@@ -1836,5 +2837,5 @@ console.log(JSON.stringify(results, null, 2));
 if (process.env.SMOKE_LOGS) console.log(consoleLines.join('\n'));
 if (problems.length) console.log('ERRORS ON THE PAGES:\n  ' + [...new Set(problems)].join('\n  '));
 if (failures.length) console.log('FAILED:\n  ' + failures.join('\n  '));
-if (!problems.length && !failures.length) console.log('ok: headers, start, look, hand-over, bar, keys, malformed calls, five exports that play (four with sound, one square with text on four tracks, one cut by hand on six, a lower third and a title in two more), cancel, save, open and relink, a project of the first format, the media list, the blade, snapping, the menus, tracks, fades, a silent playhead, texts with looks, fades and backdrops, and eleven languages');
+if (!problems.length && !failures.length) console.log('ok: headers, start, look, hand-over, bar, keys, malformed calls, exports that play (with sound, square with text, cut by hand, lower third, title, 2x speed, freeze frame, cross-dissolve, dip to black, video into picture, restored autosave, captions burned in or hidden, grayscale color and PiP bottom-right), track solo, clip gain and normalize, a voice-over recorded from the microphone (and one that is refused), subtitles (.srt/.vtt import, edit, burn-in toggle, export, and malformed error handling), cancel, save, open and relink, a project of the first format, the media list, the blade, snapping, the menus, tracks, fades, a silent playhead, speed control, freeze frames, transitions (cross-dissolve and dip to black), local autosave and session recovery, color adjustments and PiP overlays, texts with looks, fades and backdrops, and eleven languages');
 process.exitCode = problems.length || failures.length ? 1 : 0;

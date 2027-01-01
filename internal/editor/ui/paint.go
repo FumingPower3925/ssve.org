@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"github.com/FumingPower3925/ssve.org/internal/palette"
 	"image"
 	"math"
 	"strconv"
@@ -85,6 +86,10 @@ const (
 	// trackNameSize is the size the name of a track is written at, in the
 	// header of its lane and in the mixer.
 	trackNameSize = 11.5
+	// The mark of a transition over a cut keeps joinPad from the edges of
+	// its clips, and is at least joinMin wide to either side of the cut.
+	joinPad = 3
+	joinMin = 6
 )
 
 // emptyHint is what a timeline with no clip on it says.
@@ -146,15 +151,23 @@ func (v *view) paintTimeline(p *gui.Painter, r gui.Rect) {
 		p.Clip(lanes, 0, func() {
 			for i, tr := range proj.Tracks {
 				y := r.Y + editor.LaneY(i)
-				for _, cl := range tr.Clips {
+				for j, cl := range tr.Clips {
 					cr := gui.Rect{X: r.X + g.X(cl.Start), Y: y + editor.ClipInset, W: max(g.Width(cl.Duration)-1, 2), H: editor.LaneH - 2*editor.ClipInset}
 					if cr.X > right || cr.X+cr.W < lanes.X {
 						continue // out of sight
 					}
+					fadeIn, fadeOut := tr.EffectiveFades(j)
 					v.paintClip(p, cr, lanes, g, proj, tr, cl, clipLook{
 						selected: cl.ID == selected,
 						handles:  !blade && (cl.ID == selected || cl.ID == v.hot.clip),
+						fadeIn:   fadeIn, fadeOut: fadeOut,
 					})
+				}
+				// Where clips are joined by a transition, a mark over the cut.
+				for j := range tr.Clips {
+					if join, ok := tr.JoinInto(j); ok {
+						v.paintJoin(p, r.X+g.X(join.Cut), y, g.Width(join.Half()), join, lanes)
+					}
 				}
 			}
 			v.paintGhost(p, r, lanes, g, proj)
@@ -197,8 +210,8 @@ func (v *view) paintTimeline(p *gui.Painter, r gui.Rect) {
 }
 
 // paintHeader draws the header of a lane at (x, y): a bar of the colour of
-// its clips, the name of its track and, for a track that sounds, the mark
-// that mutes it, lit while it does.
+// its clips, the name of its track and, for a track that sounds, the marks
+// that solo and mute it, lit while they do.
 func (v *view) paintHeader(p *gui.Painter, x, y float32, proj timeline.Project, tr timeline.Track) {
 	p.Fill(gui.Rect{X: x + 8, Y: y + 9, W: 3, H: editor.LaneH - 18}, trackColor(tr.Kind), 1.5)
 	col := s.Palette.Text
@@ -207,12 +220,23 @@ func (v *view) paintHeader(p *gui.Painter, x, y float32, proj timeline.Project, 
 	}
 	room := float32(editor.HeaderW - 20 - 6)
 	if tr.Kind != timeline.TrackText {
-		room -= editor.MuteW
+		room -= editor.MuteW + editor.SoloW
 	}
 	title := v.shaped(v.c.TrackLabel(proj, tr.ID), trackNameSize, s.Semibold, float32(int(room)), false)
 	p.Text(title, x+19, y+(editor.LaneH-title.Height)/2, col)
 	if tr.Kind == timeline.TrackText {
 		return
+	}
+	// The mark that solos the track stands before the one that mutes it.
+	sbox := gui.Rect{X: x + editor.HeaderW - editor.MuteW - editor.SoloW + (editor.SoloW-muteBox)/2 - 2, Y: y + (editor.LaneH-muteBox)/2, W: muteBox, H: muteBox}
+	letter := v.shaped("S", 10.5, s.Semibold, muteBox, false)
+	lx, ly := sbox.X+(sbox.W-letter.Width)/2, sbox.Y+(sbox.H-letter.Height)/2
+	if tr.Solo {
+		p.Fill(sbox, s.Hex(palette.MarkTile), 3)
+		p.Text(letter, lx, ly, s.Hex(palette.MarkInk))
+	} else {
+		p.Border(sbox, s.Palette.Border, 1, 3)
+		p.Text(letter, lx, ly, s.Palette.TextMuted)
 	}
 	box := gui.Rect{X: x + editor.HeaderW - editor.MuteW + (editor.MuteW-muteBox)/2 - 2, Y: y + (editor.LaneH-muteBox)/2, W: muteBox, H: muteBox}
 	mark := gui.Rect{X: box.X + 3, Y: box.Y + 3, W: muteBox - 6, H: muteBox - 6}
@@ -231,6 +255,9 @@ type clipLook struct {
 	// handles says that the clip shows the handles of its fades: it is
 	// selected, or under the pointer.
 	handles bool
+	// fadeIn and fadeOut are the fades that show: those of the clip, less
+	// any an adjoining transition has taken the place of.
+	fadeIn, fadeOut timeline.Us
 }
 
 // paintClip draws one clip in cr: its block, the waveform of its sound,
@@ -246,23 +273,24 @@ func (v *view) paintClip(p *gui.Painter, cr, lanes gui.Rect, g editor.Geometry, 
 	a, _ := proj.Asset(cl.AssetID)
 	// A clip that plays a file shows the sound of the stretch it plays: a
 	// video along its bottom, under its name, a sound in all of it.
-	sounds := cl.Overlay == nil && a.Kind != timeline.AssetImage
-	silent := cl.Muted || tr.Muted
+	sounds := cl.Overlay == nil && a.Kind != timeline.AssetImage && !cl.Freeze
+	silent := cl.Muted || tr.Muted || (tr.Kind != timeline.TrackText && proj.Soloing() && !tr.Solo)
 	p.Clip(cr, round, func() {
 		if x, ok := v.c.Extra(a.ID); ok && sounds && len(x.Peaks) > 0 {
 			ink := colOnClip.Alpha(0.5)
 			if silent {
 				ink = colOnClip.Alpha(0.2)
 			}
+			span := cl.SourceSpan()
 			if tr.Kind == timeline.TrackVideo {
 				band := gui.Rect{X: cr.X, Y: cr.Y + cr.H - stripH - 1, W: cr.W, H: stripH + 1}
 				p.Fill(band, colShade.Alpha(0.22), 0)
-				v.paintWave(p, gui.Rect{X: cr.X, Y: band.Y + 1, W: cr.W, H: stripH - 1}, lanes, x, cl.In, cl.Duration, ink, false)
+				v.paintWave(p, gui.Rect{X: cr.X, Y: band.Y + 1, W: cr.W, H: stripH - 1}, lanes, x, cl.In, span, ink, false)
 			} else {
-				v.paintWave(p, gui.Rect{X: cr.X, Y: cr.Y + nameBand, W: cr.W, H: cr.H - nameBand - 3}, lanes, x, cl.In, cl.Duration, ink, true)
+				v.paintWave(p, gui.Rect{X: cr.X, Y: cr.Y + nameBand, W: cr.W, H: cr.H - nameBand - 3}, lanes, x, cl.In, span, ink, true)
 			}
 		}
-		v.paintFades(p, cr, g, cl)
+		v.paintFades(p, cr, g, look.fadeIn, look.fadeOut)
 	})
 
 	// The name and the length stand clear of the handles: those that trim,
@@ -288,12 +316,52 @@ func (v *view) paintClip(p *gui.Painter, cr, lanes gui.Rect, g editor.Geometry, 
 		l := v.shaped(name, 11, s.Medium, 0, false)
 		length := v.figure(v.c.Length(cl.Duration), 10, s.Regular)
 		mid := cr.Y + nameBand/2 + 1
-		if cl.Overlay != nil || a.Kind == timeline.AssetImage {
+		if cl.Overlay != nil || a.Kind == timeline.AssetImage || cl.Freeze {
 			mid = cr.Y + cr.H/2 // nothing under the name: it stands in the middle
 		}
-		if beside := room - length.Width - 10; beside >= min(l.Width, nameRoom) {
-			p.Text(length, to-length.Width, mid-length.Height/2, colOnClip.Alpha(0.86))
-			room = beside
+		var badge *gui.TextLayout
+		var badgeW float32
+		switch {
+		case cl.Freeze:
+			badge = v.shaped(v.t("Freeze"), 9.5, s.Semibold, 0, false)
+			badgeW = badge.Width + 8
+		case cl.Speed != 0:
+			badge = v.figure(editor.FormatSpeed(cl.Speed), 9.5, s.Semibold)
+			badgeW = badge.Width + 8
+		}
+		rightEdge := to
+		badgeReserve := float32(0)
+		if badgeW > 0 {
+			badgeReserve = badgeW + 6
+		}
+		if beside := room - length.Width - 10 - badgeReserve; beside >= min(l.Width, nameRoom) {
+			p.Text(length, rightEdge-length.Width, mid-length.Height/2, colOnClip.Alpha(0.86))
+			rightEdge -= length.Width + 8
+			room = rightEdge - from
+		}
+		if badge != nil && room >= badgeW {
+			// When too little room stays beside the badge for readable clip
+			// text, center the badge alone instead of showing a lone ellipsis.
+			if room-badgeW-6 < 24 {
+				pill := gui.Rect{X: from + (room-badgeW)/2, Y: mid - 7, W: badgeW, H: 14}
+				p.Fill(pill, colShade.Alpha(0.38), 3)
+				if cl.Freeze {
+					p.Border(pill, colOnClip.Alpha(0.45), 1, 3)
+				}
+				p.Text(badge, pill.X+4, mid-badge.Height/2, colOnClip)
+				return
+			}
+			pill := gui.Rect{X: rightEdge - badgeW, Y: mid - 7, W: badgeW, H: 14}
+			p.Fill(pill, colShade.Alpha(0.38), 3)
+			if cl.Freeze {
+				p.Border(pill, colOnClip.Alpha(0.45), 1, 3)
+			}
+			p.Text(badge, pill.X+4, mid-badge.Height/2, colOnClip)
+			rightEdge = pill.X - 6
+			room = rightEdge - from
+		}
+		if room < 14 {
+			return
 		}
 		if silent && sounds && room > 30 {
 			p.Icon(iconQuiet, gui.Rect{X: from, Y: mid - 6, W: 12, H: 12}, colOnClip.Alpha(0.86))
@@ -323,6 +391,29 @@ func (v *view) paintClip(p *gui.Painter, cr, lanes gui.Rect, g editor.Geometry, 
 		p.FillRadii(gui.Rect{X: x, Y: cr.Y, W: editor.EdgeGrab, H: cr.H}, radii, colRing)
 		p.Fill(gui.Rect{X: x + editor.EdgeGrab/2 - 1, Y: cr.Y + cr.H/2 - 6, W: 2, H: 12}, col, 1)
 	}
+}
+
+// paintJoin marks the transition over the cut at x of the lane at y: a
+// bowtie for a cross-dissolve, two triangles meeting at the cut, and a
+// diamond for a dip to black, each as wide as the window the transition
+// plays over (half is its width on either side of the cut, and at least a
+// little, so that a short one can still be seen).
+func (v *view) paintJoin(p *gui.Painter, x, y, half float32, join timeline.Join, lanes gui.Rect) {
+	half = max(half, joinMin)
+	if x+half < lanes.X || x-half > lanes.X+lanes.W {
+		return
+	}
+	top, bottom := y+editor.ClipInset+joinPad, y+editor.LaneH-editor.ClipInset-joinPad
+	mid := (top + bottom) / 2
+	v.ramp.Reset()
+	if join.Kind == timeline.TransitionDip {
+		v.ramp.MoveTo(x-half, mid).LineTo(x, top).LineTo(x+half, mid).LineTo(x, bottom).Close()
+	} else {
+		v.ramp.MoveTo(x-half, top).LineTo(x, mid).LineTo(x-half, bottom).Close().
+			MoveTo(x+half, top).LineTo(x, mid).LineTo(x+half, bottom).Close()
+	}
+	p.FillPath(&v.ramp, colShade.Alpha(0.42))
+	p.StrokePath(&v.ramp, 1.25, colOnClip.Alpha(0.95))
 }
 
 // paintWave draws, in area, the waveform of the stretch of a file that
@@ -360,8 +451,7 @@ func (v *view) paintWave(p *gui.Painter, area, seen gui.Rect, x editor.Extra, fr
 // paintFades draws the fades of a clip over it: what a fade has not shown
 // yet is darkened, under the curve the clip comes up along, which is that
 // of timeline.Ease.
-func (v *view) paintFades(p *gui.Painter, cr gui.Rect, g editor.Geometry, cl timeline.Clip) {
-	in, out := cl.Fades()
+func (v *view) paintFades(p *gui.Painter, cr gui.Rect, g editor.Geometry, in, out timeline.Us) {
 	top, bottom := cr.Y, cr.Y+cr.H
 	ramp := func(x0, w float32) { // w is negative for the fade at the end, which is drawn leftwards
 		if w > -2 && w < 2 {

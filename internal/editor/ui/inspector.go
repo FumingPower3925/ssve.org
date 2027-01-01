@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/FumingPower3925/ssve.org/internal/editor"
+	"github.com/FumingPower3925/ssve.org/internal/subtitles"
 	"github.com/FumingPower3925/ssve.org/internal/timeline"
 	s "github.com/egoist/mygo/style"
 	gui "github.com/egoist/mygo/ui"
@@ -43,6 +44,11 @@ func (v *view) subject() string {
 	case cl.Overlay != nil:
 		return "text\x00" + cl.ID
 	}
+	// A clip that touches the one before it has a transition to set: the
+	// inspector is made anew when that changes.
+	if v.c.Project().CanTransition(cl.ID) {
+		return "clip\x00" + cl.ID + "\x00joined"
+	}
 	return "clip\x00" + cl.ID
 }
 
@@ -61,7 +67,12 @@ func (v *view) inspector(place s.Attr) {
 		gui.DynamicOn(v.subject, func(subject string) {
 			v.unname("format-")
 			v.unname("transform-")
+			v.unname("color-")
+			v.unname("speed-")
+			v.unname("gain-")
+			v.unname("transition-")
 			v.unname("text-")
+			v.unname("captions-")
 			v.nameW = v.nameColumn()
 			gui.Column().Style(s.Of(s.Width(s.Fill), s.Padding(panelPad), s.Gap(6))).Children(func() {
 				switch {
@@ -70,7 +81,7 @@ func (v *view) inspector(place s.Attr) {
 				case strings.HasPrefix(subject, "text"):
 					v.inspectText()
 				default:
-					v.inspectClip()
+					gui.Column().Style(s.Of(s.Width(s.Fill), s.Gap(4))).Children(v.inspectClip)
 				}
 			})
 		})
@@ -92,9 +103,10 @@ const (
 // is to be cut.
 func (v *view) nameColumn() float32 {
 	w := float32(nameMin)
-	for _, name := range []string{v.t("Track"), v.t("Start"), v.t("Mute"), v.t("In"), v.t("Out"),
-		v.t("Scale"), v.t("Rotate"), v.t("Flip"),
-		v.t("Size"), v.t("Position"), v.t("Align"), v.t("Color"), v.t("Backdrop")} {
+	for _, name := range []string{v.t("Track"), v.t("Start"), v.t("In"), v.t("Out"),
+		v.t("Scale"), v.t("Rotate"), v.t("Flip"), v.t("Type"),
+		v.t("Size"), v.t("Position"), v.t("Align"), v.t("Color"), v.t("Backdrop"),
+		v.t("Brightness"), v.t("Contrast"), v.t("Saturation")} {
 		w = max(w, v.wide(name, 12, s.Regular)+2)
 	}
 	return min(w, nameMax)
@@ -237,8 +249,32 @@ func (v *view) inspectFilm() {
 		rate := fmt.Sprintf("%.4g", float64(p.FPSNum)/float64(max(p.FPSDen, 1)))
 		return fmt.Sprintf("%s · %d×%d · %s fps", name, p.Width, p.Height, rate)
 	}).Style(s.Of(small, mono, s.FontSize(10.5)))
+	v.captionsSection()
 	gui.Box().Style(hairline)
 	gui.Text(v.t("Select a clip on the timeline to change it here. Right-click a clip or a track for everything that can be done with it.")).Style(s.Of(muted, s.LineHeight(1.5)))
+}
+
+// captionsSection shows subtitle/caption import and sidecar export actions.
+func (v *view) captionsSection() {
+	c := v.c
+	legendWith(v.t("Captions"), func() string {
+		v.projectRev.Get()
+		if n := c.CaptionCount(); n > 0 {
+			return strconv.Itoa(n)
+		}
+		return ""
+	})
+	v.name("captions-import", gui.Button(v.t("Import .srt / .vtt")).Label(v.t("Import .srt / .vtt")).
+		Style(s.Of(tiny, s.Width(s.Fill), s.Padding(4, 8))).
+		OnClick(c.OpenSubtitles))
+	gui.Row().Style(s.Of(s.Width(s.Fill), s.Gap(4))).Children(func() {
+		v.name("captions-export-srt", gui.Button(v.t("Export .srt")).Label(v.t("Export .srt")).
+			Style(s.Of(tiny, s.Width(0), s.Grow(1), s.Padding(4, 4), s.SingleLine(true))).
+			OnClick(func() { c.ExportSubtitles(subtitles.SRT) }))
+		v.name("captions-export-vtt", gui.Button(v.t("Export .vtt")).Label(v.t("Export .vtt")).
+			Style(s.Of(tiny, s.Width(0), s.Grow(1), s.Padding(4, 4), s.SingleLine(true))).
+			OnClick(func() { c.ExportSubtitles(subtitles.VTT) }))
+	})
 }
 
 // when says where on the timeline the selected clip is, and how long.
@@ -306,6 +342,46 @@ func (v *view) fades() {
 	fade(v.t("Out"), v.t("Fade out time"), fadeOut)
 }
 
+// maxGain and gainStep are what the gain slider reaches, as a factor, and
+// the step it moves in: 0% to 200%, by whole percents.
+const (
+	maxGain  = timeline.MaxGain
+	gainStep = 0.01
+)
+
+// gain shows the gain of the selected clip's sound, 0% to 200% of the sound
+// as it was recorded, with a button that sets it so that the clip's
+// loudest peak reaches -1 dBFS.
+func (v *view) gain() {
+	c := v.c
+	now := func() float64 {
+		_, cl, _ := c.SelectedClip()
+		return cl.EffectiveGain()
+	}
+	level := gui.NewSignal(now())
+	gui.Watch(func() float64 { v.projectRev.Get(); return now() }, func(g, _ float64) { level.Set(g) })
+	legend(v.t("Gain"))
+	gui.Row().Style(s.Of(rowStyle, s.Width(s.Fill), s.MinHeight(24))).Children(func() {
+		v.name("gain-slider", slider(level, 0, maxGain, gainStep).Label(v.t("Gain of the clip")).Style(s.Of(s.Width(0), s.Grow(1))).
+			OnChange(func() {
+				c.SetClipGain(c.Selected(), math.Round(level.Peek()*100)/100)
+				level.Set(now()) // what the project took
+			}).
+			OnPress(v.hold).
+			OnFocus(func(in bool) {
+				if !in {
+					c.EndEdit()
+				}
+			}))
+		gui.Text(func() string { return fmt.Sprintf("%d%%", editor.GainPercent(level.Get())) }).
+			Style(s.Of(small, mono, s.Width(38), s.TextAlign(s.End), s.NoShrink(true)))
+		v.name("gain-normalize", gui.Button(v.t("Normalize")).Label(v.t("Normalize")).
+			Tooltip(v.t("Set the gain so that the loudest peak of the clip reaches -1 dBFS")).
+			Style(s.Of(tiny, s.Padding(4, 7), s.NoShrink(true))).
+			OnClick(func() { c.NormalizeClip(c.Selected()) }))
+	})
+}
+
 // transform shows the scale (Fit/Fill), 90° rotation, horizontal/vertical
 // flip and Reset controls of a selected video or image clip.
 func (v *view) transform() {
@@ -326,7 +402,7 @@ func (v *view) transform() {
 		gui.Text(caps(v.t("Transform"))).Style(s.Of(heading, s.FontSize(9.5), s.NoShrink(true)))
 		gui.Box().Style(s.Of(hairline, s.Width(0), s.Grow(1), s.NoShrink(false)))
 		v.name("transform-reset", gui.Button(v.t("Reset")).Label(v.t("Reset transform")).
-			Tooltip(v.t("Reset scale, rotation and flip")).
+			Tooltip(v.t("Reset scale, rotation, flip and picture-in-picture")).
 			Style(s.Of(tiny, s.Padding(1, 6), s.NoShrink(true))).
 			Disabled(func() bool { v.projectRev.Get(); return now().IsZero() }).
 			OnClick(func() { c.ResetTransform(c.Selected()) }))
@@ -385,44 +461,322 @@ func (v *view) transform() {
 				gui.Text("V").Style(s.Of(mono, s.FontSize(10.5), s.SingleLine(true)))
 			}))
 	})
+
+	type pipChoice struct {
+		preset timeline.PiPPreset
+		key    string
+		text   string
+		tip    string
+	}
+	pips := []pipChoice{
+		{timeline.PiPFull, "full", v.t("Full"), v.t("Full frame")},
+		{timeline.PiPTL, "tl", v.t("TL"), v.t("Top-left picture-in-picture")},
+		{timeline.PiPTR, "tr", v.t("TR"), v.t("Top-right picture-in-picture")},
+		{timeline.PiPBL, "bl", v.t("BL"), v.t("Bottom-left picture-in-picture")},
+		{timeline.PiPBR, "br", v.t("BR"), v.t("Bottom-right picture-in-picture")},
+	}
+	pipLabels := make([]string, len(pips))
+	for i, pc := range pips {
+		pipLabels[i] = pc.text
+	}
+	eachPiP, allPiP := v.needs(10.5, pipLabels)
+	drawPiP := func(w s.Attr) {
+		gui.Row().Style(s.Of(w, s.Gap(2))).Children(func() {
+			for i, pc := range pips {
+				choice := pc
+				on := gui.NewSignal(first.PiPPreset() == choice.preset)
+				gui.Watch(func() bool { v.projectRev.Get(); return now().PiPPreset() == choice.preset }, func(active, _ bool) { on.Set(active) })
+				v.name("transform-pip-"+choice.key,
+					gui.Toggle(on, "").Label(choice.tip).Tooltip(choice.tip).
+						Style(s.Of(tiny, s.Padding(3, 2), s.Width(0), s.Grow(eachPiP[i]), pressedOn)).
+						OnChange(func() {
+							c.SetClipPiPPreset(c.Selected(), choice.preset)
+							on.Set(now().PiPPreset() == choice.preset)
+						}).
+						Children(func() {
+							gui.Text(choice.text).Style(s.Of(mono, s.FontSize(10.5), s.SingleLine(true)))
+						}))
+			}
+		})
+	}
+	if room := v.sideIn - v.nameW - 8; allPiP <= room {
+		v.field(v.t("PiP"), func() { drawPiP(s.Of(s.Width(0), s.Grow(1))) })
+	} else {
+		gui.Text(v.t("PiP")).Style(muted)
+		drawPiP(s.Width(s.Fill))
+	}
+
+	pipPct := func(tr timeline.Transform) float64 {
+		return math.Round(tr.EffectiveSize() * 100)
+	}
+	pipSize := gui.NewSignal(pipPct(first))
+	gui.Watch(func() float64 { v.projectRev.Get(); return pipPct(now()) }, func(x, _ float64) { pipSize.Set(x) })
+	v.field(v.t("Size"), func() {
+		v.name("transform-pip-size", slider(pipSize, 20, 100, 1).Label(v.t("Picture-in-picture size")).
+			Style(s.Of(s.Width(0), s.Grow(1))).
+			OnChange(func() {
+				c.SetClipPiPSize(c.Selected(), pipSize.Peek()/100)
+				pipSize.Set(pipPct(now()))
+			}).
+			OnPress(v.hold).
+			OnFocus(func(in bool) {
+				if !in {
+					c.EndEdit()
+				}
+			}))
+		gui.Text(func() string { return fmt.Sprintf("%d%%", int(math.Round(pipSize.Get()))) }).
+			Style(s.Of(small, mono, s.Width(38), s.TextAlign(s.End), s.NoShrink(true)))
+	})
+}
+
+// color shows brightness, contrast and saturation sliders plus a Reset
+// button for a selected video or image clip.
+func (v *view) color() {
+	c := v.c
+	now := func() timeline.Color {
+		_, cl, _ := c.SelectedClip()
+		return cl.Color
+	}
+	first := now()
+
+	gui.Row().Style(s.Of(rowStyle, s.Width(s.Fill), s.MinHeight(20))).Children(func() {
+		gui.Text(caps(v.t("Color"))).Style(s.Of(heading, s.FontSize(9.5), s.NoShrink(true)))
+		gui.Box().Style(s.Of(hairline, s.Width(0), s.Grow(1), s.NoShrink(false)))
+		v.name("color-reset", gui.Button(v.t("Reset")).Label(v.t("Reset color")).
+			Tooltip(v.t("Reset brightness, contrast and saturation")).
+			Style(s.Of(tiny, s.Padding(1, 6), s.NoShrink(true))).
+			Disabled(func() bool { v.projectRev.Get(); return now().IsZero() }).
+			OnClick(func() { c.ResetColor(c.Selected()) }))
+	})
+
+	bright := gui.NewSignal(float64(first.Brightness))
+	contrast := gui.NewSignal(float64(first.Contrast))
+	sat := gui.NewSignal(float64(first.Saturation))
+	gui.Watch(func() int { v.projectRev.Get(); return now().Brightness }, func(x, _ int) { bright.Set(float64(x)) })
+	gui.Watch(func() int { v.projectRev.Get(); return now().Contrast }, func(x, _ int) { contrast.Set(float64(x)) })
+	gui.Watch(func() int { v.projectRev.Get(); return now().Saturation }, func(x, _ int) { sat.Set(float64(x)) })
+
+	channel := func(key, name, label string, val *gui.Signal[float64]) {
+		v.field(name, func() {
+			v.name("color-"+key, slider(val, timeline.MinColor, timeline.MaxColor, 1).Label(label).
+				Style(s.Of(s.Width(0), s.Grow(1))).
+				OnChange(func() {
+					c.SetClipColor(c.Selected(), timeline.Color{
+						Brightness: int(math.Round(bright.Peek())),
+						Contrast:   int(math.Round(contrast.Peek())),
+						Saturation: int(math.Round(sat.Peek())),
+					})
+					cur := now()
+					bright.Set(float64(cur.Brightness))
+					contrast.Set(float64(cur.Contrast))
+					sat.Set(float64(cur.Saturation))
+				}).
+				OnPress(v.hold).
+				OnFocus(func(in bool) {
+					if !in {
+						c.EndEdit()
+					}
+				}))
+			gui.Text(func() string { return fmt.Sprintf("%d%%", 100+int(math.Round(val.Get()))) }).
+				Style(s.Of(small, mono, s.Width(38), s.TextAlign(s.End), s.NoShrink(true)))
+		})
+	}
+	channel("brightness", v.t("Brightness"), v.t("Clip brightness"), bright)
+	channel("contrast", v.t("Contrast"), v.t("Clip contrast"), contrast)
+	channel("saturation", v.t("Saturation"), v.t("Clip saturation"), sat)
+}
+
+// transition shows the kind (none, cross-dissolve, dip to black) and the
+// length of the transition into the selected clip from the clip before it.
+// Its lengths are presets, as the speeds are: a length a file brought that
+// is none of them shows none pressed.
+func (v *view) transition() {
+	c := v.c
+	now := func() timeline.Transition {
+		_, cl, _ := c.SelectedClip()
+		return cl.Transition
+	}
+	follow := func() timeline.Transition { v.projectRev.Get(); return now() }
+	kinds := timeline.TransitionKinds()
+	indexOf := func(k timeline.TransitionKind) int {
+		for i, kind := range kinds {
+			if kind == k {
+				return i
+			}
+		}
+		return 0
+	}
+	legendWith(v.t("Transition"), func() string {
+		v.projectRev.Get()
+		if l := c.Project().TransitionLength(c.Selected()); l > 0 {
+			return c.Length(l)
+		}
+		return ""
+	})
+	kind := gui.NewSignal(indexOf(now().Kind))
+	gui.Watch(func() int { return indexOf(follow().Kind) }, func(i, _ int) { kind.Set(i) })
+	labels := []string{v.t("None"), v.t("Dissolve"), v.t("Dip to black")}
+	ch := v.choice(v.t("Type"), v.t("Transition type"), kind, labels, func() {
+		c.SetTransition(c.Selected(), timeline.Transition{Kind: kinds[kind.Peek()], Duration: now().Duration})
+		kind.Set(indexOf(now().Kind))
+	})
+	for i, name := range []string{"none", "dissolve", "dip"} {
+		v.name("transition-"+name, ch.Choice(i))
+	}
+
+	presets := timeline.TransitionPresets()
+	names := make([]string, len(presets))
+	for i, d := range presets {
+		names[i] = c.Length(d)
+	}
+	each, _ := v.needs(10.5, names)
+	gui.Row().Style(s.Of(s.Width(s.Fill), s.Gap(3))).Children(func() {
+		for i, d := range presets {
+			length := d
+			on := gui.NewSignal(now().Duration == length)
+			gui.Watch(func() bool { return follow().Duration == length }, func(active, _ bool) { on.Set(active) })
+			v.name("transition-"+strconv.FormatFloat(float64(length)/float64(timeline.Second), 'f', -1, 64),
+				gui.Toggle(on, "").Label(names[i]).Tooltip(v.t("Transition length")).
+					Style(s.Of(tiny, s.Padding(3, 2), s.Width(0), s.Grow(each[i]), pressedOn)).
+					Disabled(func() bool { return follow().Kind == timeline.TransitionNone }).
+					OnChange(func() {
+						c.SetTransition(c.Selected(), timeline.Transition{Kind: now().Kind, Duration: length})
+						on.Set(now().Duration == length)
+					}).
+					Children(func() {
+						gui.Text(names[i]).Style(s.Of(mono, s.FontSize(10.5), s.SingleLine(true)))
+					}))
+		}
+	})
+}
+
+// speed shows playback rate presets (0.25x..4x), a clip mute toggle (when the
+// clip has sound), and a Freeze frame action button (for video clips).
+func (v *view) speed(cl timeline.Clip) {
+	c := v.c
+	nowSpeed := func() float64 {
+		_, cur, _ := c.SelectedClip()
+		return cur.EffectiveSpeed()
+	}
+	legend(v.t("Speed"))
+	presets := timeline.SpeedPresets()
+	labels := make([]string, len(presets))
+	for i, sp := range presets {
+		labels[i] = editor.FormatSpeed(sp)
+	}
+	each, _ := v.needs(10.5, labels)
+	gui.Row().Style(s.Of(s.Width(s.Fill), s.Gap(3))).Children(func() {
+		for i, sp := range presets {
+			rate := sp
+			lbl := labels[i]
+			on := gui.NewSignal(nowSpeed() == rate)
+			gui.Watch(func() bool { v.projectRev.Get(); return nowSpeed() == rate }, func(active, _ bool) { on.Set(active) })
+			v.name("speed-"+strconv.FormatFloat(rate, 'f', -1, 64),
+				gui.Toggle(on, "").Label(lbl).Tooltip(v.t("Playback speed")).
+					Style(s.Of(tiny, s.Padding(3, 2), s.Width(0), s.Grow(each[i]), pressedOn)).
+					OnChange(func() {
+						c.SetClipSpeed(c.Selected(), rate)
+						on.Set(nowSpeed() == rate)
+					}).
+					Children(func() {
+						gui.Text(lbl).Style(s.Of(mono, s.FontSize(10.5), s.SingleLine(true)))
+					}))
+		}
+	})
+
+	hasSound := c.Sounds(cl)
+	canFreeze := c.Freezable(cl)
+	if !hasSound && !canFreeze {
+		return
+	}
+	drawMute := func() {
+		muted := func() bool { _, cur, _ := c.SelectedClip(); return cur.Muted }
+		mute := gui.NewSignal(muted())
+		gui.Watch(func() bool { v.projectRev.Get(); return muted() }, func(on, _ bool) { mute.Set(on) })
+		v.name("speed-mute", gui.Toggle(mute, "").Label(v.t("Mute clip")).
+			Tooltip(v.t("Silence this clip alone, whatever its track plays")).
+			Style(s.Of(tiny, s.Padding(4, 7), s.Gap(4), s.NoShrink(true), pressedOn)).
+			OnChange(func() {
+				c.SetClipMute(c.Selected(), mute.Peek())
+				mute.Set(muted())
+			}).
+			Children(func() {
+				gui.Icon(func() *gui.SVG {
+					if mute.Get() {
+						return iconQuiet
+					}
+					return iconSound
+				}).Style(s.Of(s.Width(13), s.Height(13)))
+				gui.Text(v.t("Mute audio")).Style(s.Of(s.FontSize(11), s.SingleLine(true)))
+			}))
+	}
+	drawFreeze := func() {
+		v.name("speed-freeze", gui.Button("").Label(v.t("Freeze frame")).
+			Tooltip(v.t("Hold the current frame as a still clip")).
+			Style(s.Of(tiny, s.Padding(4, 7), s.Gap(4), s.NoShrink(true))).
+			OnClick(func() { c.FreezeFrame(c.Selected()) }).
+			Children(func() {
+				gui.Icon(iconFreeze).Style(s.Of(s.Width(13), s.Height(13)))
+				gui.Text(v.t("Freeze frame")).Style(s.Of(s.FontSize(11), s.SingleLine(true)))
+			}))
+	}
+	muteW := v.wide(v.t("Mute audio"), 11, s.Regular) + 34
+	freezeW := v.wide(v.t("Freeze frame"), 11, s.Regular) + 34
+	if hasSound && canFreeze && muteW+freezeW+6 <= v.sideIn {
+		gui.Row().Style(s.Of(rowStyle, s.Width(s.Fill), s.Gap(6))).Children(func() {
+			drawMute()
+			drawFreeze()
+		})
+		return
+	}
+	if hasSound {
+		gui.Row().Style(s.Of(rowStyle, s.Width(s.Fill))).Children(drawMute)
+	}
+	if canFreeze {
+		gui.Row().Style(s.Of(rowStyle, s.Width(s.Fill))).Children(drawFreeze)
+	}
 }
 
 // inspectClip is the inspector of a clip of media: what it is and where,
-// for one that sounds whether it is heard, for one with a picture how it is
-// framed, and its fades.
+// for one with a picture how it is framed, for video or audio its playback
+// speed, mute and freeze frame controls, and its fades.
 func (v *view) inspectClip() {
 	c := v.c
-	gui.Text(caps(v.t("Clip"))).Style(heading)
+	tr, cl, _ := c.SelectedClip()
+	gui.Row().Style(s.Of(rowStyle, s.Width(s.Fill))).Children(func() {
+		gui.Text(caps(v.t("Clip"))).Style(heading)
+		if cl.Freeze {
+			gui.Spacer()
+			gui.Row().Style(s.Of(rowStyle, s.Gap(4), s.Padding(2, 6), s.Radius(3),
+				s.Background(s.Palette.Accent.Alpha(0.14)), s.BorderWidth(1), s.BorderColor(s.Palette.Accent), s.NoShrink(true))).Children(func() {
+				gui.Icon(iconFreeze).Style(s.Of(s.Width(11), s.Height(11), s.TextColor(s.Palette.Accent)))
+				gui.Text(v.t("Frozen frame")).Style(s.Of(s.FontSize(10.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Accent), s.SingleLine(true)))
+				gui.Text(editor.FormatTime(cl.In)).Style(s.Of(mono, s.FontSize(10), s.TextColor(s.Palette.TextMuted), s.SingleLine(true)))
+			})
+		}
+	})
 	gui.Text(func() string {
-		_, cl := v.selectedClip()
-		return v.clipName(c.Project(), cl)
+		_, cur := v.selectedClip()
+		return v.clipName(c.Project(), cur)
 	}).Style(s.Of(s.FontSize(13), s.FontWeight(s.Semibold), s.SingleLine(true), s.Width(s.Fill))).TooltipTruncated()
 	v.fact(v.t("Track"), func() string { tr, _ := v.selectedClip(); return c.TrackLabel(c.Project(), tr.ID) })
 	v.when()
-	if tr, cl, _ := c.SelectedClip(); c.Sounds(cl) {
-		muted := func() bool { _, cl, _ := c.SelectedClip(); return cl.Muted }
-		mute := gui.NewSignal(muted())
-		gui.Watch(func() bool { v.projectRev.Get(); return muted() }, func(on, _ bool) { mute.Set(on) })
-		v.field(v.t("Mute"), func() {
-			gui.Switch(mute, "").Label(v.t("Mute clip")).Tooltip(v.t("Silence this clip alone, whatever its track plays")).
-				OnChange(func() {
-					c.SetClipMute(c.Selected(), mute.Peek())
-					mute.Set(muted())
-				})
-			gui.Text(func() string {
-				if mute.Get() {
-					return v.t("On")
-				}
-				return v.t("Off")
-			}).Style(small)
-		})
-		if tr.Kind == timeline.TrackVideo {
-			v.transform()
-		}
-	} else if tr.Kind == timeline.TrackVideo {
+	if tr.Kind == timeline.TrackVideo {
 		v.transform()
 	}
+	if tr.Kind == timeline.TrackVideo && c.CanTransition(cl) {
+		v.transition()
+	}
+	if c.Speedable(cl) {
+		v.speed(cl)
+	}
 	v.fades()
+	if tr.Kind == timeline.TrackVideo {
+		v.color()
+	}
+	if c.Sounds(cl) {
+		v.gain()
+	}
 	gui.Box().Style(hairline)
 	gui.Text(v.t("Drag the clip to move it, an end to trim it, a top corner to fade it. Right-click it to split, duplicate or delete it.")).Style(s.Of(small, s.LineHeight(1.5)))
 }
@@ -558,6 +912,7 @@ func (v *view) inspectTextParts(now func() timeline.Overlay, overlay func() time
 	}), 4)
 
 	v.fades()
+	v.captionsSection()
 }
 
 // nameAll names the segments of a segmented control by a prefix and their
@@ -591,7 +946,7 @@ func (v *view) mixerKey() string {
 	return b.String()
 }
 
-// mixerPanel has the volume and the mute of every track that sounds: the
+// mixerPanel has the volume, the solo and the mute of every track that sounds: the
 // video tracks, for the sound of their clips, and the audio and music
 // tracks. More tracks than it has room for scroll.
 func (v *view) mixerPanel() {
@@ -624,7 +979,7 @@ func (v *view) mixerPanel() {
 	})
 }
 
-// mixerRow is the volume and the mute of one track, its name in a column
+// mixerRow is the volume, the solo and the mute of one track, its name in a column
 // names wide. The slider and the toggle change the project as the user
 // moves them, and follow the project when undo, redo or another project
 // change it underneath.
@@ -636,7 +991,9 @@ func (v *view) mixerRow(t timeline.Track, height, names float32) {
 	}
 	vol := gui.NewSignal(t.Volume)
 	mute := gui.NewSignal(t.Muted)
+	solo := gui.NewSignal(t.Solo)
 	gui.Watch(func() float64 { v.projectRev.Get(); return now().Volume }, func(x, _ float64) { vol.Set(x) })
+	gui.Watch(func() bool { v.projectRev.Get(); return now().Solo }, func(on, _ bool) { solo.Set(on) })
 	gui.Watch(func() bool { v.projectRev.Get(); return now().Muted }, func(m, _ bool) { mute.Set(m) })
 	name := c.TrackLabel(c.Project(), id)
 	gui.Row().Style(s.Of(rowStyle, s.Width(s.Fill), s.Height(height), s.Gap(6))).Children(func() {
@@ -660,7 +1017,16 @@ func (v *view) mixerRow(t timeline.Track, height, names float32) {
 				}
 			})
 		gui.Text(func() string { return fmt.Sprintf("%d%%", int(math.Round(vol.Get()*100))) }).
-			Style(s.Of(small, mono, s.Width(38), s.TextAlign(s.End), s.NoShrink(true)))
+			Style(s.Of(small, mono, s.Width(34), s.TextAlign(s.End), s.NoShrink(true)))
+		v.name("solo:"+id, gui.Toggle(solo, "").Label(v.t("Solo %s", name)).Tooltip(v.t("Solo %s", name)).
+			Style(s.Of(tiny, s.Padding(4, 0), s.Width(20), s.NoShrink(true), s.FontWeight(s.Semibold), soloOn)).
+			OnChange(func() {
+				c.SetSolo(id, solo.Peek())
+				solo.Set(now().Solo)
+			}).
+			Children(func() {
+				gui.Text("S").Style(s.Of(s.FontSize(11), s.FontWeight(s.Semibold), s.SingleLine(true), s.Width(s.Fill), s.TextAlign(s.Center)))
+			}))
 		gui.Toggle(mute, "").Label(v.t("Mute %s", name)).Tooltip(v.t("Mute %s", name)).Style(s.Of(tiny, s.Padding(4, 5), pressedOn)).
 			OnChange(func() {
 				c.SetMute(id, mute.Peek())

@@ -15,6 +15,7 @@ import (
 
 	"github.com/FumingPower3925/ssve.org/internal/editor"
 	"github.com/FumingPower3925/ssve.org/internal/i18n"
+	"github.com/FumingPower3925/ssve.org/internal/timeline"
 	"github.com/egoist/mygo"
 )
 
@@ -116,6 +117,12 @@ func (h *Host) PickMedia() error {
 	return nil
 }
 
+// PickSubtitles implements editor.Host.
+func (h *Host) PickSubtitles() error {
+	h.call("pickSubtitles")
+	return nil
+}
+
 // PickProject implements editor.Host.
 func (h *Host) PickProject() error {
 	h.call("pickProject")
@@ -137,6 +144,15 @@ func (h *Host) Export() error {
 	return nil
 }
 
+// Snapshot implements editor.Host. The page answers with why it cannot
+// save the frame, or with nothing and saves it.
+func (h *Host) Snapshot() error {
+	if why := h.call("snapshot"); why.Type() == js.TypeString && why.String() != "" {
+		return errors.New(why.String())
+	}
+	return nil
+}
+
 // Status implements editor.Host.
 func (h *Host) Status(msg string) { h.call("status", msg) }
 
@@ -147,3 +163,25 @@ func (h *Host) Toolbar(t editor.Toolbar) { h.call("toolbar", t.CanUndo, t.CanRed
 // Help implements editor.Host: the page has a dialog that lists the
 // shortcuts, and answers true when it opens it.
 func (h *Host) Help() bool { return h.call("help").Truthy() }
+
+// RecordVoice implements editor.Host: the page records from the microphone
+// and answers, in its own time, how it goes. It answers at once only with why
+// it cannot.
+func (h *Host) RecordVoice(on bool) error {
+	if why := h.call("recordVoice", on); why.Type() == js.TypeString && why.String() != "" {
+		return errors.New(why.String())
+	}
+	return nil
+}
+
+// MeasurePeak implements editor.Host: the page decodes the sound and
+// answers, in its own time, with its loudest sample.
+func (h *Host) MeasurePeak(clipID, assetID string, in, span timeline.Us) error {
+	if why := h.call("measurePeak", clipID, assetID, float64(in), float64(span)); why.Type() == js.TypeString && why.String() != "" {
+		return errors.New(why.String())
+	}
+	return nil
+}
+
+// ProjectChanged implements editor.Host: the page schedules a local autosave.
+func (h *Host) ProjectChanged() { h.call("projectChanged") }

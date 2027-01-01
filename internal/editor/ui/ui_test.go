@@ -34,6 +34,7 @@ type host struct {
 	rect               [4]float32
 	saved              []byte
 	picks, exports     int
+	snapshots          int
 	presented, resets  int
 	helps              int
 	status             string
@@ -41,6 +42,8 @@ type host struct {
 	lastPictureVideos  int
 	lastPicturePlaying bool
 	toolbar            editor.Toolbar
+	voice              []bool
+	peaks              []string
 }
 
 func (h *host) Present(p editor.Picture) {
@@ -56,11 +59,22 @@ func (h *host) Bind(id, key string) {
 }
 func (h *host) Reset()                   { h.resets++ }
 func (h *host) PickMedia() error         { h.picks++; return nil }
+func (h *host) PickSubtitles() error     { h.picks++; return nil }
 func (h *host) PickProject() error       { h.picks++; return nil }
 func (h *host) Export() error            { h.exports++; return nil }
+func (h *host) Snapshot() error          { h.snapshots++; return nil }
 func (h *host) Status(msg string)        { h.status = msg }
 func (h *host) Toolbar(t editor.Toolbar) { h.toolbar = t }
 func (h *host) Help() bool               { h.helps++; return true }
+func (h *host) ProjectChanged()          {}
+func (h *host) RecordVoice(on bool) error {
+	h.voice = append(h.voice, on)
+	return nil
+}
+func (h *host) MeasurePeak(clip, _ string, _, _ timeline.Us) error {
+	h.peaks = append(h.peaks, clip)
+	return nil
+}
 func (h *host) SaveFile(_, _ string, data []byte) error {
 	h.saved = data
 	return nil
@@ -251,9 +265,9 @@ func TestPanelsFitTheWindow(t *testing.T) {
 			if size.w == 1440 && sy != saysAll || size.w == 760 && sy < saysFit {
 				t.Errorf("%v × %v, %s: the transport says %d", size.w, size.h, l, sy)
 			}
-			rail := []string{say("Select"), say("Blade"), say("Snap"), say("Delete"), say("Add video track"), say("Add audio track")}
+			rail := []string{say("Select"), say("Blade"), say("Snap"), say("Delete"), say("Add video track"), say("Add audio track"), say("Record voice")}
 			for _, name := range append([]string{
-				say("Preview"), say("Timeline"), say("Time"), say("Go to start"), say("Step back"), say("Play"), say("Step forward"),
+				say("Preview"), say("Timeline"), say("Time"), say("Go to start"), say("Step back"), say("Play"), say("Step forward"), say("Snapshot"),
 				say("Fit the timeline"), say("Zoom out"), say("Zoom in"), say("Open media…"), say("Search media"), say("Kind of media"),
 				say("Overlay text"), say("Volume of %s", "V1"), say("Mute %s", say("Music")),
 			}, rail...) {
@@ -288,7 +302,7 @@ func TestPanelsFitTheWindow(t *testing.T) {
 			// What the transport shows is inside its panel, which is as
 			// wide as the stage above it.
 			stage := named(t, tt, say("Preview")).Bounds
-			for _, name := range []string{say("Go to start"), say("Step back"), say("Play"), say("Step forward"), say("Time"), say("Fit the timeline"), say("Zoom out"), say("Zoom in")} {
+			for _, name := range []string{say("Go to start"), say("Step back"), say("Play"), say("Step forward"), say("Snapshot"), say("Time"), say("Fit the timeline"), say("Zoom out"), say("Zoom in")} {
 				if b := named(t, tt, name).Bounds; b.X < stage.X+panelEdge/2 || b.X+b.W > stage.X+stage.W-panelEdge/2 {
 					t.Errorf("%v × %v, %s: %s is at %v, outside the transport, which is from %v to %v", size.w, size.h, l, name, b, stage.X, stage.X+stage.W)
 				}
@@ -389,6 +403,9 @@ func TestViewShowsThePanels(t *testing.T) {
 	}
 	if err := tt.Click("Export"); err != nil || !tt.HasText("Nothing to export yet: add a clip first.") {
 		t.Fatalf("export: %v %q", err, c.Status())
+	}
+	if err := tt.Click("Snapshot"); err != nil || !tt.HasText("Nothing to snapshot yet: add a clip first.") || h.snapshots != 0 {
+		t.Fatalf("snapshot: %v %q %d", err, c.Status(), h.snapshots)
 	}
 	if got := tt.StaticEffects(); len(got) != 0 {
 		t.Errorf("effects that follow nothing: %v", got)
@@ -814,7 +831,7 @@ func TestRightClickOpensAMenu(t *testing.T) {
 		t.Fatalf("a menu shows before any click: %q", offered(tt))
 	}
 	tt.RightClickAt(timelineAt(t, tt, c, 2*sec, laneVideo))
-	if want := []string{"Split here", "Split at playhead", "-", "Detach audio", "Mute clip", "Duplicate clip", "-", "Delete"}; !slices.Equal(offered(tt), want) {
+	if want := []string{"Split here", "Split at playhead", "-", "Detach audio", "Mute clip", "Duplicate clip", "Freeze frame", "-", "Delete"}; !slices.Equal(offered(tt), want) {
 		t.Fatalf("the menu of a video clip is %q", offered(tt))
 	}
 	if c.Selected() != clips(c, "video-1")[0].ID {
@@ -908,7 +925,7 @@ func TestRightClickOpensAMenu(t *testing.T) {
 	// The header of a track, and a lane beside its clips, open the menu of
 	// the track.
 	tt.RightClickAt(headerAt(t, tt, 30, laneAudio))
-	if want := []string{"Add video track", "Add audio track", "Add music track", "-", "Mute track", "Delete track"}; !slices.Equal(offered(tt), want) {
+	if want := []string{"Add video track", "Add audio track", "Add music track", "-", "Mute track", "Solo track", "Delete track"}; !slices.Equal(offered(tt), want) {
 		t.Fatalf("the menu of a track is %q", offered(tt))
 	}
 	choose("Mute track")
@@ -1257,11 +1274,29 @@ func TestInspectorFollowsTheSelection(t *testing.T) {
 	id := clips(c, "video-1")[0].ID
 	c.Select(id)
 	tt.Frame()
-	for _, want := range []string{"CLIP", "holiday.mp4", "Track", "V1", "Start", "0:00.0 · 6.0s long", "Mute", "Off", "TRANSFORM", "Reset", "Scale", "Rotate", "0°", "Flip", "FADES", "In", "Out", "0.0s"} {
+	for _, want := range []string{"CLIP", "holiday.mp4", "Track", "V1", "Start", "0:00.0 · 6.0s long", "TRANSFORM", "Reset", "Scale", "Rotate", "0°", "Flip", "SPEED", "0.25×", "0.5×", "1×", "1.5×", "2×", "4×", "Mute audio", "Freeze frame", "FADES", "In", "Out", "0.0s"} {
 		if !tt.HasExactText(want) {
 			t.Fatalf("missing %q in the clip's inspector: %v", want, tt.Texts())
 		}
 	}
+	if !tt.Checked("1×") || tt.Checked("2×") {
+		t.Fatalf("initial speed state: 1x=%v 2x=%v", tt.Checked("1×"), tt.Checked("2×"))
+	}
+	if err := tt.Click("2×"); err != nil {
+		t.Fatal(err)
+	}
+	if _, cl, _ := c.Project().FindClip(id); cl.Speed != 2 || cl.Duration != 3*sec || !tt.Checked("2×") || tt.Checked("1×") {
+		t.Fatalf("after 2x click: %+v", cl)
+	}
+	if err := tt.Click("1×"); err != nil {
+		t.Fatal(err)
+	}
+	if _, cl, _ := c.Project().FindClip(id); cl.Speed != 0 || cl.Duration != 6*sec || !tt.Checked("1×") {
+		t.Fatalf("after 1x click: %+v", cl)
+	}
+	c.Undo()
+	c.Undo()
+	tt.Frame()
 	radioChecked := func(name string) bool {
 		for _, a := range tt.AccessAll() {
 			if a.Role == gui.RoleRadio && a.Name == name {
@@ -1297,13 +1332,13 @@ func TestInspectorFollowsTheSelection(t *testing.T) {
 	if _, cl, _ := c.Project().FindClip(id); !cl.Transform.IsZero() || !named(t, tt, "Reset transform").Disabled || !tt.HasExactText("0°") {
 		t.Fatalf("after reset: %+v", cl.Transform)
 	}
-	// Audio clips do not show video transform controls.
+	// Audio clips do not show video transform controls or Freeze frame, but do show SPEED.
 	c.ImportAssets([]editor.Media{voice})
 	audID := clips(c, "audio-1")[0].ID
 	c.Select(audID)
 	tt.Frame()
-	if tt.HasExactText("TRANSFORM") {
-		t.Fatalf("audio clip inspector shows TRANSFORM: %v", tt.Texts())
+	if tt.HasExactText("TRANSFORM") || !tt.HasExactText("SPEED") || tt.HasExactText("Freeze frame") {
+		t.Fatalf("audio clip inspector: %v", tt.Texts())
 	}
 	c.Undo() // remove voice import so the rest of the test sees the original project
 	c.Select(id)
@@ -1387,7 +1422,7 @@ func TestInspectorFollowsTheSelection(t *testing.T) {
 	if tt.Checked("Mute clip") {
 		t.Fatal("a new clip is muted")
 	}
-	if err := tt.Click("Mute clip"); err != nil || !clips(c, "video-1")[0].Muted || !tt.Checked("Mute clip") || !tt.HasExactText("On") {
+	if err := tt.Click("Mute clip"); err != nil || !clips(c, "video-1")[0].Muted || !tt.Checked("Mute clip") {
 		t.Fatalf("Mute clip: %v, %+v", err, clips(c, "video-1")[0])
 	}
 	c.Undo()
@@ -1395,11 +1430,23 @@ func TestInspectorFollowsTheSelection(t *testing.T) {
 	if tt.Checked("Mute clip") || clips(c, "video-1")[0].Muted {
 		t.Fatal("the switch did not follow undo")
 	}
-	// A picture has fades and no sound to mute; neither has a video whose
+	// Clicking Freeze frame inserts a frozen clip, selects it, shows Frozen frame badge and hides SPEED.
+	c.Seek(2 * sec)
+	tt.Frame()
+	if err := tt.Click("Freeze frame"); err != nil {
+		t.Fatal(err)
+	}
+	if v := clips(c, "video-1"); len(v) != 4 || !v[1].Freeze || !tt.HasExactText("Frozen frame") || tt.HasExactText("SPEED") || !tt.HasExactText("TRANSFORM") {
+		t.Fatalf("after Freeze frame click: clips=%d texts=%v", len(v), tt.Texts())
+	}
+	c.Undo()
+	c.Select(id)
+	tt.Frame()
+	// A picture has fades and no sound or speed; neither has a video whose
 	// file holds none.
 	c.Select(clips(c, "video-1")[1].ID)
 	tt.Frame()
-	if _, ok := tt.AccessNamed("Mute clip"); ok || !tt.HasExactText("forest.jpg") {
+	if _, ok := tt.AccessNamed("Mute clip"); ok || !tt.HasExactText("forest.jpg") || tt.HasExactText("SPEED") {
 		t.Fatalf("the inspector of a picture: %v", tt.Texts())
 	}
 	named(t, tt, "Fade in time")
@@ -2278,7 +2325,7 @@ func TestNamesHaveTheirRoom(t *testing.T) {
 		// The names of the inspector's rows have a column as wide as the
 		// longest of them.
 		column := v.nameColumn()
-		for _, key := range []string{"Track", "Start", "Mute", "In", "Out", "Size", "Position", "Align", "Color", "Backdrop"} {
+		for _, key := range []string{"Track", "Start", "In", "Out", "Size", "Position", "Align", "Color", "Backdrop", "Brightness", "Contrast", "Saturation"} {
 			if w := width(say(key), 12, s.Regular); w > column || column < nameMin || column > nameMax {
 				t.Errorf("%s: %q is %v wide in a column of %v", l, say(key), w, column)
 			}
@@ -2326,11 +2373,18 @@ func TestNamesHaveTheirRoom(t *testing.T) {
 					t.Errorf("%s: %q need %v of the %v a panel %v wide has", l, labels, all, sh.side-panelEdge, sh.side)
 				}
 			}
-			// Transform legend and Reset button fit on one row in every language.
-			legendW := v.wide(caps(say("Transform")), 9.5, s.Semibold) + 1.1*float32(len([]rune(caps(say("Transform")))))
+			// Transform and Color legends + Reset button fit on one row in every language.
 			resetW := v.wide(say("Reset"), 11, s.Regular) + 2*(1+6) + 2
-			if legendW+resetW+16 > sh.side-panelEdge {
-				t.Errorf("%s: Transform (%v) + Reset (%v) exceed %v", l, legendW, resetW, sh.side-panelEdge)
+			for _, secName := range []string{"Transform", "Color"} {
+				legendW := v.wide(caps(say(secName)), 9.5, s.Semibold) + 1.1*float32(len([]rune(caps(say(secName)))))
+				if legendW+resetW+16 > sh.side-panelEdge {
+					t.Errorf("%s: %s (%v) + Reset (%v) exceed %v", l, secName, legendW, resetW, sh.side-panelEdge)
+				}
+			}
+			// PiP preset labels fit on one row in every language.
+			pipLabels := []string{say("Full"), say("TL"), say("TR"), say("BL"), say("BR")}
+			if _, all := v.needs(10.5, pipLabels); all > sh.side-panelEdge {
+				t.Errorf("%s: PiP presets %q need %v of %v", l, pipLabels, all, sh.side-panelEdge)
 			}
 		}
 	}
@@ -2584,5 +2638,267 @@ func TestMyGoSpeaksTheEditorsLanguage(t *testing.T) {
 	}
 	if got := tt.Untracked(); len(got) != 0 {
 		t.Errorf("signals read where nothing follows them: %v", got)
+	}
+}
+
+// A track is soloed by the S beside its volume in the mixer, and the mark
+// follows undo and redo.
+func TestMixerSolo(t *testing.T) {
+	tt, c, _ := window(t, Options{}, video, voice, song)
+	if tt.Checked("Solo A1") || tt.Checked("Solo Music") {
+		t.Fatal("a track starts soloed")
+	}
+	if err := tt.Click("Solo A1"); err != nil {
+		t.Fatal(err)
+	}
+	if tr, _ := c.Project().Track("audio-1"); !tr.Solo || !tt.Checked("Solo A1") || c.Status() != "A1 is soloed." {
+		t.Fatalf("solo %v, %q", tr.Solo, c.Status())
+	}
+	if err := tt.Click("Solo Music"); err != nil {
+		t.Fatal(err)
+	}
+	if tr, _ := c.Project().Track("music-1"); !tr.Solo {
+		t.Fatal("two tracks cannot be soloed together")
+	}
+	c.Undo()
+	tt.Frame()
+	if tt.Checked("Solo Music") || !tt.Checked("Solo A1") {
+		t.Fatal("the mixer does not follow undo")
+	}
+	if err := tt.Click("Solo A1"); err != nil {
+		t.Fatal(err)
+	}
+	if c.Project().Soloing() || tt.Checked("Solo A1") || c.Status() != "A1 is no longer soloed." {
+		t.Fatalf("%q", c.Status())
+	}
+	// The name of the button is said in the language spoken.
+	c.SetLanguage(i18n.DE, false)
+	tt.Frame()
+	if _, ok := tt.AccessNamed("Solo A1"); ok {
+		t.Fatal("the button is still named in English")
+	}
+	named(t, tt, "A1 solo schalten")
+}
+
+// A clip with sound has a gain slider of 0% to 200% and a Normalize button,
+// in its inspector; a picture has neither.
+func TestInspectorGainAndNormalize(t *testing.T) {
+	tt, c, h := window(t, Options{}, video, voice, photo)
+	voiceClip := clips(c, "audio-1")[0].ID
+	c.Select(voiceClip)
+	tt.Frame()
+	slider := named(t, tt, "Gain of the clip")
+	if slider.Now != 1 || slider.Min != 0 || slider.Max != maxGain {
+		t.Fatalf("the gain slider reads %v of %v to %v", slider.Now, slider.Min, slider.Max)
+	}
+	steps := func() (n int) {
+		for c.CanUndo() {
+			c.Undo()
+			n++
+		}
+		for range n {
+			c.Redo()
+		}
+		c.Select(voiceClip)
+		tt.Frame()
+		return n
+	}
+	before := steps()
+	slider = named(t, tt, "Gain of the clip")
+	b := slider.Bounds
+	y := b.Y + b.H/2
+	tt.Press(gui.Point{X: b.X + b.W/2, Y: y}, 0)
+	for _, f := range []float32{0.7, 0.8, 0.95} {
+		tt.MoveTo(gui.Point{X: b.X + b.W*f, Y: y})
+	}
+	tt.Release(gui.Point{X: b.X + b.W*0.95, Y: y})
+	_, cl, _ := c.SelectedClip()
+	if cl.Gain < 1.7 || cl.Gain > 2 || !tt.HasExactText(fmt.Sprintf("%d%%", editor.GainPercent(cl.Gain))) {
+		t.Fatalf("gain %v after dragging the slider to its end: %v", cl.Gain, tt.Texts())
+	}
+	if got := steps(); got != before+1 {
+		t.Fatalf("the drag left %d steps, want one", got-before)
+	}
+	c.Undo()
+	tt.Frame()
+	if got := named(t, tt, "Gain of the clip"); got.Now != 1 || !tt.HasExactText("100%") {
+		t.Fatalf("the slider reads %v after undo", got.Now)
+	}
+	if err := tt.Click("Normalize"); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.peaks) != 1 || h.peaks[0] != voiceClip {
+		t.Fatalf("the host was asked for %v", h.peaks)
+	}
+	c.SetPeak(voiceClip, 0.5)
+	tt.Frame()
+	if got := named(t, tt, "Gain of the clip"); got.Now < 1.78 || got.Now > 1.79 || !tt.HasExactText("178%") {
+		t.Fatalf("the slider reads %v after a normalize", got.Now)
+	}
+	// A picture has no sound to gain, a video has.
+	c.Select(clips(c, "video-1")[1].ID)
+	tt.Frame()
+	if _, ok := tt.AccessNamed("Gain of the clip"); ok {
+		t.Fatal("a picture has a gain")
+	}
+	c.Select(clips(c, "video-1")[0].ID)
+	tt.Frame()
+	named(t, tt, "Gain of the clip")
+	named(t, tt, "Normalize")
+}
+
+// The rail has a button that records a voice-over, and turns into a stop
+// button, with the time, while one is recorded.
+func TestRecordVoiceButton(t *testing.T) {
+	tt, c, h := window(t, Options{})
+	named(t, tt, "Record voice")
+	if !tt.HasExactText("Record voice") {
+		t.Fatal(tt.Texts())
+	}
+	if err := tt.Click("Record voice"); err != nil {
+		t.Fatal(err)
+	}
+	if !c.Recording() || len(h.voice) != 1 || !h.voice[0] {
+		t.Fatalf("%v %v", c.Recording(), h.voice)
+	}
+	c.SetVoice(true, 3*sec)
+	tt.Frame()
+	if !tt.HasExactText("Stop 0:03") {
+		t.Fatalf("while recording: %v", tt.Texts())
+	}
+	if err := tt.Click("Record voice"); err != nil {
+		t.Fatal(err)
+	}
+	if c.Recording() || len(h.voice) != 2 || h.voice[1] {
+		t.Fatalf("%v %v", c.Recording(), h.voice)
+	}
+	tt.Frame()
+	if !tt.HasExactText("Record voice") || tt.HasExactText("Stop 0:03") {
+		t.Fatal(tt.Texts())
+	}
+}
+
+func TestInspectorColorAndPiP(t *testing.T) {
+	tt, c, _ := window(t, Options{}, photo, voice)
+	tt.Resize(1440, 900)
+	imgID := clips(c, "video-1")[0].ID
+	audID := clips(c, "audio-1")[0].ID
+	c.Select(imgID)
+	tt.Frame()
+
+	// Video/image clip shows PiP presets, Size slider, and COLOR section.
+	for _, want := range []string{"PiP", "Full", "TL", "TR", "BL", "BR", "COLOR", "Brightness", "Contrast", "Saturation"} {
+		if !tt.HasExactText(want) {
+			t.Fatalf("missing %q in image inspector: %v", want, tt.Texts())
+		}
+	}
+	if !tt.Checked("Full frame") || !named(t, tt, "Reset color").Disabled {
+		t.Fatalf("initial PiP/Color state unexpected")
+	}
+
+	// Clicking Bottom-right PiP preset applies 30% BR inset.
+	if err := tt.Click("Bottom-right picture-in-picture"); err != nil {
+		t.Fatal(err)
+	}
+	if _, cl, _ := c.Project().FindClip(imgID); !cl.Transform.IsPiP() || cl.Transform.PosX != 1 || cl.Transform.PosY != 1 || !tt.Checked("Bottom-right picture-in-picture") {
+		t.Fatalf("after BR PiP click: %+v", cl.Transform)
+	}
+
+	// Dragging PiP size slider coalesces into one undo step.
+	steps := func() (n int) {
+		for c.CanUndo() {
+			c.Undo()
+			n++
+		}
+		for range n {
+			c.Redo()
+		}
+		c.Select(imgID)
+		tt.Frame()
+		return n
+	}
+	before := steps()
+	sizeSlider := named(t, tt, "Picture-in-picture size")
+	sb := sizeSlider.Bounds
+	sy := sb.Y + sb.H/2
+	tt.Press(gui.Point{X: sb.X + sb.W*0.3, Y: sy}, 0)
+	tt.MoveTo(gui.Point{X: sb.X + sb.W*0.5, Y: sy})
+	tt.Release(gui.Point{X: sb.X + sb.W*0.5, Y: sy})
+	if _, cl, _ := c.Project().FindClip(imgID); cl.Transform.Size < 0.45 || cl.Transform.Size > 0.70 {
+		t.Fatalf("PiP size after drag: %+v", cl.Transform)
+	}
+	if got := steps(); got != before+1 {
+		t.Fatalf("PiP size drag created %d undo steps, want 1", got-before)
+	}
+
+	// Dragging Saturation slider to left edge sets grayscale (-100) in one undo step.
+	before = steps()
+	satSlider := named(t, tt, "Clip saturation")
+	cb := satSlider.Bounds
+	cy := cb.Y + cb.H/2
+	tt.Press(gui.Point{X: cb.X + cb.W*0.3, Y: cy}, 0)
+	tt.MoveTo(gui.Point{X: cb.X + 2, Y: cy})
+	tt.Release(gui.Point{X: cb.X + 2, Y: cy})
+	if _, cl, _ := c.Project().FindClip(imgID); cl.Color.Saturation != -100 || named(t, tt, "Reset color").Disabled {
+		t.Fatalf("saturation after drag: %+v", cl.Color)
+	}
+	if got := steps(); got != before+1 {
+		t.Fatalf("saturation drag created %d undo steps, want 1", got-before)
+	}
+	if err := tt.Click("Reset color"); err != nil {
+		t.Fatal(err)
+	}
+	if _, cl, _ := c.Project().FindClip(imgID); !cl.Color.IsZero() || !named(t, tt, "Reset color").Disabled {
+		t.Fatalf("after Reset color: %+v", cl.Color)
+	}
+
+	// Reset transform clears PiP too.
+	if err := tt.Click("Reset transform"); err != nil {
+		t.Fatal(err)
+	}
+	if _, cl, _ := c.Project().FindClip(imgID); !cl.Transform.IsZero() || !tt.Checked("Full frame") {
+		t.Fatalf("after Reset transform: %+v", cl.Transform)
+	}
+
+	// Audio and text clips hide COLOR and PiP controls.
+	c.Select(audID)
+	tt.Frame()
+	if tt.HasExactText("COLOR") || tt.HasExactText("Brightness") || tt.HasExactText("PiP") {
+		t.Fatalf("audio clip inspector showed color/PiP: %v", tt.Texts())
+	}
+	c.AddText("Hi", 0, 0)
+	tt.Frame()
+	if tt.HasExactText("Brightness") || tt.HasExactText("PiP") {
+		t.Fatalf("text clip inspector showed color/PiP: %v", tt.Texts())
+	}
+
+	// Wheel-scrolling the Clip Inspector at 1280x642 (1280x720 browser canvas)
+	// in both English and German brings PiP BR into view and clicks BR accurately.
+	tt.Resize(1280, 642)
+	c.Select(imgID)
+	tt.Frame()
+	for _, tc := range []struct {
+		lang  i18n.Lang
+		label string
+	}{
+		{i18n.EN, "Bottom-right picture-in-picture"},
+		{i18n.DE, "Bild-in-Bild unten rechts"},
+	} {
+		c.ResetTransform(imgID)
+		c.SetLanguage(tc.lang, false)
+		tt.Frame()
+		before := named(t, tt, tc.label).UnclippedBounds.Y
+		tt.Wheel(gui.Point{X: 1140, Y: 120}, 0, 120, false, 0)
+		tt.Frame()
+		after := named(t, tt, tc.label).Bounds.Y
+		if !(after < before-50) {
+			t.Fatalf("%s: inspector did not scroll: before=%v after=%v", tc.lang, before, after)
+		}
+		if err := tt.Click(tc.label); err != nil {
+			t.Fatalf("%s: click %q after scroll: %v", tc.lang, tc.label, err)
+		}
+		if _, cl, _ := c.Project().FindClip(imgID); !cl.Transform.IsPiP() || cl.Transform.PosX != 1 || cl.Transform.PosY != 1 {
+			t.Fatalf("%s: clicked BR but got %+v", tc.lang, cl.Transform)
+		}
 	}
 }

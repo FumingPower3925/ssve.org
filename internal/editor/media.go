@@ -349,6 +349,10 @@ func (c *Controller) Export() {
 		c.say("An export is already running.")
 		return
 	}
+	if c.recording {
+		c.say("Stop the recording before exporting.")
+		return
+	}
 	if msg := c.exportable(); msg != "" {
 		c.tell(msg)
 		return
@@ -358,10 +362,33 @@ func (c *Controller) Export() {
 	}
 }
 
-// ExportBegin freezes the project for an export and locks it against
-// changes until ExportEnd. The film is made from the session returned,
-// whatever the editor shows meanwhile.
+// Snapshot asks the host to save the frame under the playhead as a PNG. A
+// film with nothing in it has no frame to keep.
+func (c *Controller) Snapshot() {
+	defer c.flush()
+	if c.session != nil {
+		c.say("An export is already running.")
+		return
+	}
+	if c.ed.Project().Duration() == 0 {
+		c.say("Nothing to snapshot yet: add a clip first.")
+		return
+	}
+	if err := c.host.Snapshot(); err != nil {
+		c.tell(c.sentence(err))
+	}
+}
+
+// ExportBegin freezes the project for an export with default options (captions
+// burned in) and locks it against changes until ExportEnd.
 func (c *Controller) ExportBegin() (*export.Session, error) {
+	return c.ExportBeginWithOptions(export.Options{})
+}
+
+// ExportBeginWithOptions freezes the project for an export with opts and locks
+// it against changes until ExportEnd. The film is made from the session
+// returned, whatever the editor shows meanwhile.
+func (c *Controller) ExportBeginWithOptions(opts export.Options) (*export.Session, error) {
 	defer c.flush()
 	if c.session != nil {
 		return nil, errors.New("an export is already running")
@@ -375,7 +402,7 @@ func (c *Controller) ExportBegin() (*export.Session, error) {
 	c.pause()
 	c.ed.Seal()
 	c.sessions++
-	s, err := export.Begin(fmt.Sprintf("export-%d", c.sessions), c.ed.Project())
+	s, err := export.BeginWithOptions(fmt.Sprintf("export-%d", c.sessions), c.ed.Project(), opts)
 	if err != nil {
 		c.tell(c.sentence(err))
 		return nil, err

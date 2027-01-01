@@ -165,6 +165,9 @@ func (p Project) Validate() error {
 		if !finite(t.Volume) || t.Volume < 0 || t.Volume > maxVolume {
 			return fmt.Errorf("track %q: %w: volume %v", t.ID, ErrInvalidValue, t.Volume)
 		}
+		if t.Solo && t.Kind == TrackText {
+			return fmt.Errorf("track %q: %w: a text track has no sound to solo", t.ID, ErrInvalidValue)
+		}
 		for i, c := range t.Clips {
 			if err := claim("clip", c.ID); err != nil {
 				return err
@@ -173,9 +176,15 @@ func (p Project) Validate() error {
 				return fmt.Errorf("track %q: clip %q: %w", t.ID, c.ID, err)
 			}
 			if i == 0 {
+				if !c.Transition.IsZero() {
+					return fmt.Errorf("track %q: clip %q: %w: a transition needs a clip right before it", t.ID, c.ID, ErrInvalidValue)
+				}
 				continue
 			}
 			prev := t.Clips[i-1]
+			if !c.Transition.IsZero() && prev.End() != c.Start {
+				return fmt.Errorf("track %q: clip %q: %w: a transition needs a clip right before it", t.ID, c.ID, ErrInvalidValue)
+			}
 			if prev.Start > c.Start {
 				return fmt.Errorf("track %q: clip %q: %w: not in start order", t.ID, c.ID, ErrInvalidValue)
 			}
@@ -206,11 +215,17 @@ func (p Project) checkClip(t Track, c Clip, assets map[string]Asset) error {
 		if c.Overlay == nil || c.AssetID != "" || c.In != 0 {
 			return fmt.Errorf("%w: a text clip has an overlay and no media", ErrInvalidValue)
 		}
-		if c.FadeIn != 0 || c.FadeOut != 0 || c.Muted {
-			return fmt.Errorf("%w: a text clip keeps its fades in its overlay, and has no sound to mute", ErrInvalidValue)
+		if c.FadeIn != 0 || c.FadeOut != 0 || c.Muted || c.Speed != 0 || c.Freeze || c.Gain != 0 {
+			return fmt.Errorf("%w: a text clip keeps its fades in its overlay, and has no sound, speed or freeze", ErrInvalidValue)
 		}
 		if !c.Transform.IsZero() {
 			return fmt.Errorf("%w: only a video or image clip can be transformed", ErrInvalidValue)
+		}
+		if !c.Color.IsZero() {
+			return fmt.Errorf("%w: only a video or image clip can have color adjustments", ErrInvalidValue)
+		}
+		if !c.Transition.IsZero() {
+			return fmt.Errorf("%w: only a clip of a video track has a transition", ErrInvalidValue)
 		}
 		return validOverlay(*c.Overlay, c.Duration)
 	}
@@ -223,8 +238,25 @@ func (p Project) checkClip(t Track, c Clip, assets map[string]Asset) error {
 	if t.Kind == TrackVideo && !c.Transform.Valid() {
 		return fmt.Errorf("%w: clip transform", ErrInvalidValue)
 	}
+	if t.Kind != TrackVideo && !c.Color.IsZero() {
+		return fmt.Errorf("%w: only a video or image clip can have color adjustments", ErrInvalidValue)
+	}
+	if t.Kind == TrackVideo && !c.Color.Valid() {
+		return fmt.Errorf("%w: clip color", ErrInvalidValue)
+	}
+	if !c.Transition.IsZero() {
+		if t.Kind != TrackVideo {
+			return fmt.Errorf("%w: only a clip of a video track has a transition", ErrInvalidValue)
+		}
+		if !c.Transition.Valid() {
+			return fmt.Errorf("%w: transition %q of %s", ErrInvalidValue, c.Transition.Kind, c.Transition.Duration)
+		}
+	}
 	if c.FadeIn < 0 || c.FadeOut < 0 || c.FadeIn > c.Duration || c.FadeOut > c.Duration || c.FadeIn+c.FadeOut > c.Duration {
 		return fmt.Errorf("%w: fades longer than the clip", ErrInvalidValue)
+	}
+	if c.Gain != 0 && !ValidGain(c.Gain) {
+		return fmt.Errorf("%w: clip gain %v", ErrInvalidValue, c.Gain)
 	}
 	a, ok := assets[c.AssetID]
 	if !ok {
@@ -233,8 +265,31 @@ func (p Project) checkClip(t Track, c Clip, assets map[string]Asset) error {
 	if !Fits(t.Kind, a.Kind) {
 		return fmt.Errorf("%s on a %s track: %w", a.Kind, t.Kind, ErrWrongTrack)
 	}
+	if c.Freeze {
+		if t.Kind != TrackVideo || a.Kind != AssetVideo {
+			return fmt.Errorf("%w: only a video clip can be frozen", ErrInvalidValue)
+		}
+		if c.Speed != 0 {
+			return fmt.Errorf("%w: a frozen clip has no playback speed", ErrInvalidValue)
+		}
+		if c.Muted || c.Gain != 0 {
+			return fmt.Errorf("%w: a frozen clip has no sound to mute or to gain", ErrInvalidValue)
+		}
+		if c.In > a.Duration {
+			return fmt.Errorf("%w: freeze frame runs past the end of its source", ErrOutOfRange)
+		}
+		return nil
+	}
+	if c.Gain != 0 && a.Kind == AssetImage {
+		return fmt.Errorf("%w: a picture has no sound to gain", ErrInvalidValue)
+	}
+	if c.Speed != 0 {
+		if !sourceBound(t.Kind, a) || !ValidSpeed(c.Speed) {
+			return fmt.Errorf("%w: clip speed %v", ErrInvalidValue, c.Speed)
+		}
+	}
 	if sourceBound(t.Kind, a) {
-		if c.In+c.Duration > a.Duration {
+		if c.In+c.SourceSpan() > a.Duration {
 			return fmt.Errorf("%w: runs past the end of its source", ErrOutOfRange)
 		}
 	} else if c.In != 0 {

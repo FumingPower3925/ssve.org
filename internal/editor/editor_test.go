@@ -20,20 +20,25 @@ const (
 
 // fakeHost records what the editor asks of its host.
 type fakeHost struct {
-	pictures     []Picture
-	bound        map[string]string
-	statuses     []string
-	resets       int
-	mediaPicks   int
-	projectPicks int
-	exports      int
-	savedName    string
-	saved        []byte
-	rect         [4]float32
-	toolbars     []Toolbar
-	helps        int
-	hasHelp      bool  // whether the host has a list of the shortcuts
-	fail         error // returned by the methods that can fail
+	pictures      []Picture
+	bound         map[string]string
+	statuses      []string
+	resets        int
+	mediaPicks    int
+	subtitlePicks int
+	projectPicks  int
+	exports       int
+	snapshots     int
+	savedName     string
+	saved         []byte
+	rect          [4]float32
+	toolbars      []Toolbar
+	helps         int
+	changed       int
+	voice         []bool // what the editor asked of the microphone: on or off
+	peaks         []string
+	hasHelp       bool  // whether the host has a list of the shortcuts
+	fail          error // returned by the methods that can fail
 }
 
 func newFake() *fakeHost { return &fakeHost{bound: map[string]string{}} }
@@ -43,11 +48,19 @@ func (f *fakeHost) PlacePreview(x, y, w, h float32) { f.rect = [4]float32{x, y, 
 func (f *fakeHost) Bind(id, key string)             { f.bound[id] = key }
 func (f *fakeHost) Reset()                          { f.resets++; clear(f.bound) }
 func (f *fakeHost) PickMedia() error                { f.mediaPicks++; return f.fail }
+func (f *fakeHost) PickSubtitles() error            { f.subtitlePicks++; return f.fail }
 func (f *fakeHost) PickProject() error              { f.projectPicks++; return f.fail }
 func (f *fakeHost) Export() error                   { f.exports++; return f.fail }
+func (f *fakeHost) Snapshot() error                 { f.snapshots++; return f.fail }
 func (f *fakeHost) Status(msg string)               { f.statuses = append(f.statuses, msg) }
 func (f *fakeHost) Toolbar(t Toolbar)               { f.toolbars = append(f.toolbars, t) }
 func (f *fakeHost) Help() bool                      { f.helps++; return f.hasHelp }
+func (f *fakeHost) ProjectChanged()                 { f.changed++ }
+func (f *fakeHost) RecordVoice(on bool) error       { f.voice = append(f.voice, on); return f.fail }
+func (f *fakeHost) MeasurePeak(clip, asset string, _, _ timeline.Us) error {
+	f.peaks = append(f.peaks, clip+"/"+asset)
+	return f.fail
+}
 func (f *fakeHost) SaveFile(name, _ string, data []byte) error {
 	if f.fail != nil {
 		return f.fail
@@ -1260,6 +1273,34 @@ func TestExportLocksTheProject(t *testing.T) {
 	}
 }
 
+func TestSnapshot(t *testing.T) {
+	// A film with nothing in it has no frame to keep: the host is not asked.
+	e, eh, _ := fresh(t)
+	if err := e.Command(CmdSnapshot); err != nil || eh.snapshots != 0 || e.Status() != "Nothing to snapshot yet: add a clip first." {
+		t.Fatalf("empty: %d %q %v", eh.snapshots, e.Status(), err)
+	}
+	c, h, _ := loaded(t)
+	c.Snapshot()
+	if h.snapshots != 1 {
+		t.Fatalf("snapshots %d", h.snapshots)
+	}
+	// A host that cannot says why.
+	h.fail = errors.New("the page cannot draw")
+	c.Snapshot()
+	if h.snapshots != 2 || c.Status() != "The page cannot draw." {
+		t.Fatalf("%d %q", h.snapshots, c.Status())
+	}
+	h.fail = nil
+	// Not while the film is being made: the page is busy with its frames.
+	if _, err := c.ExportBegin(); err != nil {
+		t.Fatal(err)
+	}
+	c.Snapshot()
+	if h.snapshots != 2 || c.Status() != "An export is already running." {
+		t.Fatalf("%d %q", h.snapshots, c.Status())
+	}
+}
+
 func TestManyMissingFilesAreSummed(t *testing.T) {
 	c, h, _ := fresh(t)
 	var list []Media
@@ -1304,6 +1345,7 @@ func TestCommands(t *testing.T) {
 		{CmdLoad, func() bool { return h.projectPicks == 1 }},
 		{CmdSave, func() bool { return h.savedName != "" }},
 		{CmdExport, func() bool { return h.exports == 1 }},
+		{CmdSnapshot, func() bool { return h.snapshots == 1 }},
 		{CmdZoomIn, func() bool { return c.Geometry().PxPerSec == 75 }},
 		{CmdZoomOut, func() bool { return c.Geometry().PxPerSec == 60 }},
 		{CmdEnd, func() bool { return c.Playhead() == 20*sec }},
@@ -1459,6 +1501,8 @@ func TestGeometry(t *testing.T) {
 		{"ruler", g.X(3 * sec), 5, Hit{Kind: HitRuler, T: 3 * sec, Lane: -1}},
 		{"header", 10, laneMid(1), Hit{Kind: HitHeader, Track: "video-1", Lane: 1}},
 		{"mute mark", HeaderW - 4, laneMid(2), Hit{Kind: HitMute, Track: "audio-1", Lane: 2}},
+		{"solo mark", HeaderW - MuteW - 4, laneMid(2), Hit{Kind: HitSolo, Track: "audio-1", Lane: 2}},
+		{"name beside the marks", HeaderW - MuteW - SoloW - 2, laneMid(2), Hit{Kind: HitHeader, Track: "audio-1", Lane: 2}},
 		{"a text track has no sound to mute", HeaderW - 4, laneMid(0), Hit{Kind: HitHeader, Track: "text-1"}},
 		{"the corner above the headers", 10, 5, Hit{Lane: -1}},
 		{"above", g.X(sec), -3, Hit{T: sec, Lane: -1}},
@@ -2130,6 +2174,85 @@ func TestClipTransformUndoRedo(t *testing.T) {
 	c.SetClipScale(v.ID, timeline.ScaleFill)
 	if _, cl, _ := c.Project().FindClip(v.ID); !cl.Transform.IsZero() {
 		t.Fatal("transform changed during export")
+	}
+}
+
+func TestClipColorAndPiPUndoRedo(t *testing.T) {
+	c, h, _ := loaded(t)
+	v := clips(c, "video-1")[0]
+	aud := clips(c, "audio-1")[0]
+
+	// Color slider drag coalesces into one undo step until EndEdit.
+	c.SetClipColor(v.ID, timeline.Color{Brightness: 10})
+	c.SetClipColor(v.ID, timeline.Color{Brightness: 25, Contrast: -15, Saturation: -100})
+	c.EndEdit()
+	wantCol := timeline.Color{Brightness: 25, Contrast: -15, Saturation: -100}
+	if _, cl, _ := c.Project().FindClip(v.ID); cl.Color != wantCol {
+		t.Fatalf("color after drag: %+v", cl.Color)
+	}
+	c.Seek(sec)
+	if fv := h.last().Frame.Videos; len(fv) != 1 || fv[0].Color != wantCol {
+		t.Fatalf("preview frame color: %+v", fv)
+	}
+	// Reset color is one undo step.
+	c.ResetColor(v.ID)
+	if _, cl, _ := c.Project().FindClip(v.ID); !cl.Color.IsZero() || c.Status() != "Color reset." {
+		t.Fatalf("after ResetColor: %+v %q", cl.Color, c.Status())
+	}
+	// Resetting neutral color is a no-op.
+	c.Say("")
+	c.ResetColor(v.ID)
+	if c.Status() != "" {
+		t.Fatalf("no-op ResetColor said %q", c.Status())
+	}
+	c.Undo()
+	if _, cl, _ := c.Project().FindClip(v.ID); cl.Color != wantCol {
+		t.Fatalf("undo ResetColor: %+v", cl.Color)
+	}
+	c.Undo()
+	if _, cl, _ := c.Project().FindClip(v.ID); !cl.Color.IsZero() {
+		t.Fatalf("undo coalesced color drag: %+v", cl.Color)
+	}
+	c.Redo()
+	if _, cl, _ := c.Project().FindClip(v.ID); cl.Color != wantCol {
+		t.Fatalf("redo color drag: %+v", cl.Color)
+	}
+
+	// PiP corner presets and coalesced size slider.
+	c.SetClipPiPPreset(v.ID, timeline.PiPBR)
+	if _, cl, _ := c.Project().FindClip(v.ID); !cl.Transform.IsPiP() || cl.Transform.PosX != 1 || cl.Transform.PosY != 1 || c.Status() != "Picture-in-picture moved to bottom-right." {
+		t.Fatalf("PiPBR: %+v %q", cl.Transform, c.Status())
+	}
+	if fv := h.last().Frame.Videos; len(fv) != 1 || fv[0].Rect == nil {
+		t.Fatalf("preview frame PiP rect missing: %+v", fv)
+	}
+	// Resizing PiP coalesces into one undo step, and switching corners keeps custom size.
+	c.SetClipPiPSize(v.ID, 0.40)
+	c.SetClipPiPSize(v.ID, 0.50)
+	c.EndEdit()
+	c.SetClipPiPPreset(v.ID, timeline.PiPTL)
+	if _, cl, _ := c.Project().FindClip(v.ID); cl.Transform.Size != 0.50 || cl.Transform.PosX != -1 || cl.Transform.PosY != -1 || c.Status() != "Picture-in-picture moved to top-left." {
+		t.Fatalf("PiPTL keeping 0.50: %+v %q", cl.Transform, c.Status())
+	}
+	// ResetTransform clears PiP along with Scale/Rotate/Flip in one step.
+	c.RotateClip(v.ID, false)
+	c.ResetTransform(v.ID)
+	if _, cl, _ := c.Project().FindClip(v.ID); !cl.Transform.IsZero() || c.Status() != "Transform reset." {
+		t.Fatalf("ResetTransform with PiP: %+v %q", cl.Transform, c.Status())
+	}
+	c.Undo()
+	if _, cl, _ := c.Project().FindClip(v.ID); cl.Transform.Rotation != 90 || cl.Transform.Size != 0.50 || cl.Transform.PosX != -1 {
+		t.Fatalf("undo ResetTransform: %+v", cl.Transform)
+	}
+
+	// Audio clip cannot receive color or PiP.
+	c.SetClipColor(aud.ID, timeline.Color{Saturation: -100})
+	if c.Status() != "That media does not fit this track." {
+		t.Fatalf("audio color status: %q", c.Status())
+	}
+	c.SetClipPiPPreset(aud.ID, timeline.PiPBR)
+	if c.Status() != "That media does not fit this track." {
+		t.Fatalf("audio PiP status: %q", c.Status())
 	}
 }
 

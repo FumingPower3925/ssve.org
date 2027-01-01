@@ -21,6 +21,7 @@ import (
 	"github.com/FumingPower3925/ssve.org/internal/export"
 	"github.com/FumingPower3925/ssve.org/internal/i18n"
 	"github.com/FumingPower3925/ssve.org/internal/project"
+	"github.com/FumingPower3925/ssve.org/internal/subtitles"
 	"github.com/FumingPower3925/ssve.org/internal/timeline"
 )
 
@@ -74,6 +75,13 @@ type Controller struct {
 	tool    Tool
 	snapOff bool // edges do not snap
 
+	// recording is set while a voice-over is recorded; voiceAt is the
+	// playhead it began at, where its clip goes, and voiceFor how long it
+	// has lasted.
+	recording bool
+	voiceAt   timeline.Us
+	voiceFor  timeline.Us
+
 	playing bool
 	stop    func() // stops the clock while playing
 
@@ -95,6 +103,8 @@ type Controller struct {
 	bound map[string]bool
 	// saved is the revision of the project that was last saved or opened.
 	saved uint64
+	// notifiedRev is the revision last reported to Host.ProjectChanged.
+	notifiedRev uint64
 
 	session  *export.Session // the export under way, if any
 	sessions int             // how many were begun, to name the next
@@ -114,6 +124,7 @@ func NewController(h Host, clock Clock, p timeline.Project) *Controller {
 	c := &Controller{host: h, clock: clock, ed: timeline.NewEditor(p), lang: i18n.EN, geo: Geometry{PxPerSec: DefaultZoom},
 		bound: map[string]bool{}, extras: map[string]*Extra{}, places: map[string]Rect{}}
 	c.saved = c.ed.Revision()
+	c.notifiedRev = c.saved
 	return c
 }
 
@@ -268,18 +279,22 @@ func (c *Controller) Missing() []timeline.Asset {
 
 // State is a summary of the editor for the page around it.
 type State struct {
-	Dirty     bool        `json:"dirty"`
-	Exporting bool        `json:"exporting"`
-	Playing   bool        `json:"playing"`
-	CanUndo   bool        `json:"canUndo"`
-	CanRedo   bool        `json:"canRedo"`
-	CanSplit  bool        `json:"canSplit"`
-	CanDelete bool        `json:"canDelete"`
-	Playhead  timeline.Us `json:"playhead"`
-	Duration  timeline.Us `json:"duration"`
-	Selected  string      `json:"selected"`
-	Assets    int         `json:"assets"`
-	Clips     int         `json:"clips"`
+	Dirty     bool `json:"dirty"`
+	Exporting bool `json:"exporting"`
+	// Recording says that a voice-over is being recorded, for VoiceSeconds.
+	Recording    bool        `json:"recording"`
+	VoiceSeconds float64     `json:"voiceSeconds"`
+	Playing      bool        `json:"playing"`
+	CanUndo      bool        `json:"canUndo"`
+	CanRedo      bool        `json:"canRedo"`
+	CanSplit     bool        `json:"canSplit"`
+	CanDelete    bool        `json:"canDelete"`
+	Playhead     timeline.Us `json:"playhead"`
+	Duration     timeline.Us `json:"duration"`
+	Selected     string      `json:"selected"`
+	Assets       int         `json:"assets"`
+	Clips        int         `json:"clips"`
+	Captions     int         `json:"captions"`
 	// Width and Height are the size of the film, in pixels, and FPS how
 	// many frames of it show in a second.
 	Width  int     `json:"width"`
@@ -319,6 +334,7 @@ type TrackState struct {
 	Kind   string          `json:"kind"`
 	Label  string          `json:"label"`
 	Muted  bool            `json:"muted"`
+	Solo   bool            `json:"solo"`
 	Volume float64         `json:"volume"`
 	Clips  []timeline.Clip `json:"clips"`
 }
@@ -327,10 +343,10 @@ type TrackState struct {
 func (c *Controller) State() State {
 	p := c.ed.Project()
 	s := State{
-		Dirty: c.Dirty(), Exporting: c.Exporting(), Playing: c.playing, CanUndo: c.CanUndo(), CanRedo: c.CanRedo(),
+		Dirty: c.Dirty(), Exporting: c.Exporting(), Recording: c.recording, VoiceSeconds: float64(c.voiceFor) / float64(timeline.Second), Playing: c.playing, CanUndo: c.CanUndo(), CanRedo: c.CanRedo(),
 		CanSplit: c.CanSplit(), CanDelete: c.CanDelete(),
 		Playhead: c.playhead, Duration: p.Duration(), Selected: c.selected,
-		Assets: len(p.Assets), Clips: p.ClipCount(), Width: p.Width, Height: p.Height, Missing: []string{}, Status: c.status,
+		Assets: len(p.Assets), Clips: p.ClipCount(), Captions: c.CaptionCount(), Width: p.Width, Height: p.Height, Missing: []string{}, Status: c.status,
 		Language: string(c.lang), Tool: "select", Snap: c.Snap(), Zoom: c.geo.PxPerSec, Scroll: c.geo.Scroll,
 		Tracks: []TrackState{}, Listed: len(c.Listed()), Places: map[string]Rect{},
 	}
@@ -344,7 +360,7 @@ func (c *Controller) State() State {
 		s.Missing = append(s.Missing, a.Name)
 	}
 	for _, t := range p.Tracks {
-		s.Tracks = append(s.Tracks, TrackState{ID: t.ID, Kind: string(t.Kind), Label: c.TrackLabel(p, t.ID), Muted: t.Muted, Volume: t.Volume, Clips: t.Clips})
+		s.Tracks = append(s.Tracks, TrackState{ID: t.ID, Kind: string(t.Kind), Label: c.TrackLabel(p, t.ID), Muted: t.Muted, Solo: t.Solo, Volume: t.Volume, Clips: t.Clips})
 	}
 	for _, a := range p.Assets {
 		if x := c.extras[a.ID]; x != nil {
@@ -403,6 +419,12 @@ func (c *Controller) flush() {
 		if now := c.Toolbar(); now != c.toolbar {
 			c.toolbar = now
 			c.host.Toolbar(now)
+		}
+	}
+	if what&ChangedProject != 0 && c.drag == nil {
+		if rev := c.ed.Revision(); rev != c.notifiedRev {
+			c.notifiedRev = rev
+			c.host.ProjectChanged()
 		}
 	}
 	if c.listener != nil {
@@ -487,27 +509,31 @@ func (c *Controller) apply(cmd timeline.Command) bool {
 
 // The names Command takes.
 const (
-	CmdPlay    = "play"    // play, or pause
-	CmdSplit   = "split"   // cut the clip under the playhead
-	CmdDelete  = "delete"  // remove the selected clip
-	CmdUndo    = "undo"    //
-	CmdRedo    = "redo"    //
-	CmdAddText = "text"    // add a text overlay at the playhead
-	CmdOpen    = "open"    // add media files
-	CmdSave    = "save"    // save the project file
-	CmdLoad    = "load"    // open a project file
-	CmdExport  = "export"  // make the film
-	CmdZoomIn  = "zoomin"  //
-	CmdZoomOut = "zoomout" //
-	CmdFit     = "fit"     // zoom so that the whole film shows
-	CmdStart   = "start"   // go to the start of the film
-	CmdEnd     = "end"     // go to its end
-	CmdBack    = "back"    // go back one frame
-	CmdForward = "forward" // go on one frame
-	CmdHelp    = "help"    // show the keyboard shortcuts
-	CmdSelect  = "select"  // take the selection tool
-	CmdBlade   = "blade"   // take the blade
-	CmdSnap    = "snap"    // turn snapping on or off
+	CmdPlay            = "play"             // play, or pause
+	CmdSplit           = "split"            // cut the clip under the playhead
+	CmdDelete          = "delete"           // remove the selected clip
+	CmdUndo            = "undo"             //
+	CmdRedo            = "redo"             //
+	CmdAddText         = "text"             // add a text overlay at the playhead
+	CmdOpen            = "open"             // add media files
+	CmdSave            = "save"             // save the project file
+	CmdLoad            = "load"             // open a project file
+	CmdExport          = "export"           // make the film, a sound file or a GIF
+	CmdSnapshot        = "snapshot"         // save the frame under the playhead as a PNG
+	CmdZoomIn          = "zoomin"           //
+	CmdZoomOut         = "zoomout"          //
+	CmdFit             = "fit"              // zoom so that the whole film shows
+	CmdStart           = "start"            // go to the start of the film
+	CmdEnd             = "end"              // go to its end
+	CmdBack            = "back"             // go back one frame
+	CmdForward         = "forward"          // go on one frame
+	CmdHelp            = "help"             // show the keyboard shortcuts
+	CmdSelect          = "select"           // take the selection tool
+	CmdBlade           = "blade"            // take the blade
+	CmdSnap            = "snap"             // turn snapping on or off
+	CmdImportSubtitles = "import-subtitles" // import an .srt or .vtt file
+	CmdExportSRT       = "export-srt"       // export captions as .srt
+	CmdExportVTT       = "export-vtt"       // export captions as .vtt
 )
 
 // ErrCommand is returned by Command for a name it does not know.
@@ -536,6 +562,8 @@ func (c *Controller) Command(name string) error {
 		c.OpenProject()
 	case CmdExport:
 		c.Export()
+	case CmdSnapshot:
+		c.Snapshot()
 	case CmdZoomIn:
 		c.Zoom(1.25)
 	case CmdZoomOut:
@@ -558,6 +586,12 @@ func (c *Controller) Command(name string) error {
 		c.SetTool(ToolBlade)
 	case CmdSnap:
 		c.ToggleSnap()
+	case CmdImportSubtitles:
+		c.OpenSubtitles()
+	case CmdExportSRT:
+		c.ExportSubtitles(subtitles.SRT)
+	case CmdExportVTT:
+		c.ExportSubtitles(subtitles.VTT)
 	default:
 		return fmt.Errorf("%w: %q", ErrCommand, name)
 	}
@@ -824,6 +858,35 @@ func (c *Controller) Save() {
 	c.say("Project saved as %s. It holds the edit, not the media: keep your media files.", project.FileName)
 }
 
+// ProjectJSON returns the current project encoded in the project file format
+// without marking it saved or ending a coalesced undo run.
+func (c *Controller) ProjectJSON() ([]byte, error) {
+	return project.Save(c.ed.Project())
+}
+
+// ProjectSummary describes a serialized project without opening it.
+type ProjectSummary struct {
+	Name     string      `json:"name"`
+	Assets   int         `json:"assets"`
+	Clips    int         `json:"clips"`
+	Duration timeline.Us `json:"duration"`
+}
+
+// InspectProject validates a serialized project and summarizes it without
+// changing the editor.
+func InspectProject(data []byte) (ProjectSummary, error) {
+	p, err := project.Load(data)
+	if err != nil {
+		return ProjectSummary{}, err
+	}
+	return ProjectSummary{
+		Name:     p.Name,
+		Assets:   len(p.Assets),
+		Clips:    p.ClipCount(),
+		Duration: p.Duration(),
+	}, nil
+}
+
 // sentence shows an error as a sentence in the editor's language: those the
 // editor knows by what they are, any other by what it says.
 func (c *Controller) sentence(err error) string {
@@ -899,6 +962,32 @@ func (c *Controller) LoadProject(data []byte) error {
 	} else {
 		c.say("Opened “%s”.", name)
 	}
+	return nil
+}
+
+// RestoreProject replaces the project with a locally autosaved one. Unlike
+// LoadProject, it leaves the project dirty until saved to a file, does not
+// fire ProjectChanged for the restore itself, and emits no file-open status
+// so the host can relink cached media first.
+func (c *Controller) RestoreProject(data []byte) error {
+	defer c.flush()
+	if !c.editable() {
+		return errors.New(c.status)
+	}
+	p, err := project.Load(data)
+	if err != nil {
+		return err
+	}
+	c.pause()
+	c.endScrub()
+	c.ed.Replace(p)
+	c.notifiedRev = c.ed.Revision()
+	c.selected, c.playhead, c.geo.Scroll = "", 0, 0
+	clear(c.bound)
+	clear(c.extras)
+	c.host.Reset()
+	c.touch(ChangedProject | ChangedPlayhead | ChangedSelection | ChangedView | ChangedMedia)
+	c.fit(true)
 	return nil
 }
 

@@ -238,10 +238,117 @@ func TestSetTransformCommandAndCompose(t *testing.T) {
 	}
 	wantMV := Place(1920, 1080, 1080, 1920, wantV).Matrix
 	wantMI := Place(800, 600, 1080, 1920, wantI).Matrix
-	if f.Videos[0].Transform != wantV || f.Videos[0].SrcWidth != 1920 || f.Videos[0].SrcHeight != 1080 || f.Videos[0].Matrix == nil || *f.Videos[0].Matrix != wantMV {
+	if f.Videos[0].Transform != wantV || f.Videos[0].SrcWidth != 1920 || f.Videos[0].SrcHeight != 1080 || f.Videos[0].Matrix == nil || *f.Videos[0].Matrix != wantMV || f.Videos[0].Rect != nil {
 		t.Fatalf("bottom layer: %+v", f.Videos[0])
 	}
-	if f.Videos[1].Transform != wantI || f.Videos[1].SrcWidth != 800 || f.Videos[1].SrcHeight != 600 || f.Videos[1].Matrix == nil || *f.Videos[1].Matrix != wantMI {
+	if f.Videos[1].Transform != wantI || f.Videos[1].SrcWidth != 800 || f.Videos[1].SrcHeight != 600 || f.Videos[1].Matrix == nil || *f.Videos[1].Matrix != wantMI || f.Videos[1].Rect != nil {
 		t.Fatalf("top layer: %+v", f.Videos[1])
+	}
+}
+
+func TestPiPHelpersAndPlace(t *testing.T) {
+	// Zero transform is full frame.
+	var id Transform
+	if id.IsPiP() || id.EffectiveSize() != 1 || id.PiPPreset() != PiPFull {
+		t.Fatalf("identity PiP state: %+v", id)
+	}
+	// Size == 1 normalizes to full frame and zeroes PosX/PosY.
+	if full := (Transform{Size: 1, PosX: 1, PosY: -1}).Normalized(); !full.IsZero() {
+		t.Fatalf("size=1 did not normalize to zero: %+v", full)
+	}
+	// Invalid PiP sizes and positions fail Valid.
+	for _, bad := range []Transform{
+		{Size: -0.1}, {Size: 0.05}, {Size: 1.01}, {Size: math.NaN()}, {Size: math.Inf(1)},
+		{Size: 0.3, PosX: -1.1}, {Size: 0.3, PosX: 1.1}, {Size: 0.3, PosY: -1.5}, {Size: 0.3, PosY: 2},
+		{Size: 0.3, PosX: math.NaN()}, {Size: 0.3, PosY: math.Inf(-1)},
+	} {
+		if bad.Valid() {
+			t.Errorf("invalid PiP transform passed Valid: %+v", bad)
+		}
+	}
+
+	// Presets cycle corners, keep custom PiP size when switching corners, and Full resets.
+	tr := id.WithPiPPreset(PiPBR)
+	if !tr.IsPiP() || !approx(tr.Size, DefaultPiPSize) || tr.PosX != 1 || tr.PosY != 1 || tr.PiPPreset() != PiPBR {
+		t.Fatalf("PiPBR: %+v", tr)
+	}
+	tr.Size = 0.45
+	tr = tr.WithPiPPreset(PiPTL)
+	if !approx(tr.Size, 0.45) || tr.PosX != -1 || tr.PosY != -1 || tr.PiPPreset() != PiPTL {
+		t.Fatalf("PiPTL keeping custom size: %+v", tr)
+	}
+	tr = tr.WithPiPPreset(PiPTR)
+	if tr.PiPPreset() != PiPTR || tr.PosX != 1 || tr.PosY != -1 {
+		t.Fatalf("PiPTR: %+v", tr)
+	}
+	tr = tr.WithPiPPreset(PiPBL)
+	if tr.PiPPreset() != PiPBL || tr.PosX != -1 || tr.PosY != 1 {
+		t.Fatalf("PiPBL: %+v", tr)
+	}
+	centered := Transform{Size: 0.4}
+	if centered.PiPPreset() != -1 {
+		t.Fatalf("centered custom PiP preset = %v, want -1", centered.PiPPreset())
+	}
+	if back := tr.WithPiPPreset(PiPFull); !back.IsZero() || back.PiPPreset() != PiPFull {
+		t.Fatalf("PiPFull: %+v", back)
+	}
+
+	// Exact geometry for 16:9 source in 1280x720 canvas at 30% PiP in all 4 corners (5% margin).
+	// Expected box size: 384x216; marginX=64, marginY=36.
+	corners := []struct {
+		preset       PiPPreset
+		wantX, wantY float64
+	}{
+		{PiPTL, 64, 36},
+		{PiPTR, 1280 - 64 - 384, 36},
+		{PiPBL, 64, 720 - 36 - 216},
+		{PiPBR, 1280 - 64 - 384, 720 - 36 - 216},
+	}
+	for _, tc := range corners {
+		pl := Place(640, 360, 1280, 720, (Transform{}).WithPiPPreset(tc.preset))
+		if !approx(pl.Rect[0], tc.wantX) || !approx(pl.Rect[1], tc.wantY) || !approx(pl.Rect[2], 384) || !approx(pl.Rect[3], 216) {
+			t.Errorf("preset %d rect = %v, want [%v %v 384 216]", tc.preset, pl.Rect, tc.wantX, tc.wantY)
+		}
+		if !approx(pl.X, tc.wantX) || !approx(pl.Y, tc.wantY) || !approx(pl.W, 384) || !approx(pl.H, 216) {
+			t.Errorf("preset %d bounds = (%v,%v,%v,%v)", tc.preset, pl.X, pl.Y, pl.W, pl.H)
+		}
+		cx, cy := pl.Apply(320, 180)
+		if !approx(cx, tc.wantX+192) || !approx(cy, tc.wantY+108) {
+			t.Errorf("preset %d center = (%v,%v), want (%v,%v)", tc.preset, cx, cy, tc.wantX+192, tc.wantY+108)
+		}
+	}
+
+	// PiP combined with Fill, Rotation 90° and FlipH: clip Rect stays inside frame, image covers Rect.
+	pipRot := Transform{Scale: ScaleFill, Rotation: 90, FlipH: true, Size: 0.30, PosX: 1, PosY: 1}
+	pl := Place(1280, 720, 1280, 720, pipRot)
+	if !approx(pl.Rect[0], 832) || !approx(pl.Rect[1], 468) || !approx(pl.Rect[2], 384) || !approx(pl.Rect[3], 216) {
+		t.Fatalf("PiP Fill+Rot90 rect = %v", pl.Rect)
+	}
+	if pl.W < pl.Rect[2]-1e-6 || pl.H < pl.Rect[3]-1e-6 {
+		t.Fatalf("PiP Fill did not cover its clip rect: W=%v H=%v rect=%v", pl.W, pl.H, pl.Rect)
+	}
+	// Very large PiP (95%) clamps its margin so it never overflows the canvas.
+	big := Place(1280, 720, 1280, 720, Transform{Size: 0.95, PosX: 1, PosY: 1})
+	if big.Rect[0] < -1e-6 || big.Rect[1] < -1e-6 || big.Rect[0]+big.Rect[2] > 1280+1e-6 || big.Rect[1]+big.Rect[3] > 720+1e-6 {
+		t.Fatalf("large PiP overflowed canvas: %v", big.Rect)
+	}
+
+	// Composer emits Rect on PiP layer and nil Rect on full-frame layer underneath.
+	p := New("pip")
+	p, a1, _ := p.AddAsset(Asset{Name: "bg.png", Kind: AssetImage, Width: 1280, Height: 720})
+	p, a2, _ := p.AddAsset(Asset{Name: "fg.png", Kind: AssetImage, Width: 640, Height: 360})
+	p, _, _ = p.AddClip("video-1", a1, 0)
+	p, v2, _ := p.AddTrack(TrackVideo)
+	p, fg, _ := p.AddClip(v2, a2, 0)
+	p, err := p.SetTransform(fg, (Transform{}).WithPiPPreset(PiPBR))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := p.Compose(Second)
+	if len(f.Videos) != 2 || f.Videos[0].Rect != nil || f.Videos[1].Rect == nil {
+		t.Fatalf("composed PiP layers: %+v", f.Videos)
+	}
+	if !approx(f.Videos[1].Rect[0], 832) || !approx(f.Videos[1].Rect[1], 468) || !approx(f.Videos[1].Rect[2], 384) || !approx(f.Videos[1].Rect[3], 216) {
+		t.Fatalf("composed PiP rect = %v", *f.Videos[1].Rect)
 	}
 }

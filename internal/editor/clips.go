@@ -2,6 +2,8 @@ package editor
 
 import (
 	"errors"
+	"math"
+	"strconv"
 
 	"github.com/FumingPower3925/ssve.org/internal/timeline"
 )
@@ -16,6 +18,9 @@ func (c *Controller) SelectedClip() (timeline.Track, timeline.Clip, bool) {
 // apart: it plays a video or a sound file. A video whose file is known to
 // have no sound in it has none either.
 func (c *Controller) Sounds(cl timeline.Clip) bool {
+	if cl.Freeze {
+		return false
+	}
 	a, ok := c.Project().Asset(cl.AssetID)
 	if !ok || cl.Overlay != nil || a.Kind == timeline.AssetImage {
 		return false
@@ -229,7 +234,8 @@ func (c *Controller) FlipClip(id string, vertical bool) {
 	}
 }
 
-// ResetTransform returns a video or image clip to Fit, 0° and unflipped.
+// ResetTransform returns a video or image clip to Fit, 0°, unflipped and
+// full frame.
 func (c *Controller) ResetTransform(id string) {
 	defer c.flush()
 	if !c.editable() {
@@ -245,5 +251,260 @@ func (c *Controller) ResetTransform(id string) {
 	}
 	if c.apply(func(p timeline.Project) (timeline.Project, error) { return p.SetTransform(id, timeline.Transform{}) }) {
 		c.say("Transform reset.")
+	}
+}
+
+// SetClipPiPPreset applies a Picture-in-Picture placement preset (full frame
+// or one of the four corners) to a video or image clip.
+func (c *Controller) SetClipPiPPreset(id string, preset timeline.PiPPreset) {
+	defer c.flush()
+	if !c.editable() {
+		return
+	}
+	_, cl, ok := c.ed.Project().FindClip(id)
+	if !ok {
+		c.tell(c.friendly(timeline.ErrNotFound))
+		return
+	}
+	tr := cl.Transform.WithPiPPreset(preset)
+	if tr == cl.Transform {
+		return
+	}
+	if !c.apply(func(p timeline.Project) (timeline.Project, error) { return p.SetTransform(id, tr) }) {
+		return
+	}
+	switch preset {
+	case timeline.PiPFull:
+		c.say("Picture-in-picture reset to full frame.")
+	case timeline.PiPTL:
+		c.say("Picture-in-picture moved to top-left.")
+	case timeline.PiPTR:
+		c.say("Picture-in-picture moved to top-right.")
+	case timeline.PiPBL:
+		c.say("Picture-in-picture moved to bottom-left.")
+	case timeline.PiPBR:
+		c.say("Picture-in-picture moved to bottom-right.")
+	}
+}
+
+// SetClipPiPSize changes the Picture-in-Picture scale factor of a video or
+// image clip (MinPiPSize..1.0, where 1.0 returns to full frame). Calls from
+// a slider drag coalesce into one undo step until EndEdit.
+func (c *Controller) SetClipPiPSize(id string, size float64) {
+	defer c.flush()
+	if !c.editable() {
+		return
+	}
+	_, cl, ok := c.ed.Project().FindClip(id)
+	if !ok {
+		c.tell(c.friendly(timeline.ErrNotFound))
+		return
+	}
+	s := math.Round(size*100) / 100
+	if s >= timeline.MaxPiPSize {
+		s = 0
+	} else {
+		s = max(timeline.MinPiPSize, s)
+	}
+	tr := cl.Transform
+	tr.Size = s
+	tr = tr.Normalized()
+	if tr == cl.Transform {
+		return
+	}
+	err := c.ed.Coalesce("pip:"+id, func(p timeline.Project) (timeline.Project, error) { return p.SetTransform(id, tr) })
+	if err != nil {
+		c.tell(c.friendly(err))
+		return
+	}
+	c.touch(ChangedProject)
+}
+
+// SetClipColor adjusts brightness, contrast and saturation on a video or
+// image clip. Calls from a slider drag coalesce into one undo step until
+// EndEdit.
+func (c *Controller) SetClipColor(id string, col timeline.Color) {
+	defer c.flush()
+	if !c.editable() {
+		return
+	}
+	_, cl, ok := c.ed.Project().FindClip(id)
+	if !ok {
+		c.tell(c.friendly(timeline.ErrNotFound))
+		return
+	}
+	col = col.Clamped()
+	if col == cl.Color {
+		return
+	}
+	err := c.ed.Coalesce("color:"+id, func(p timeline.Project) (timeline.Project, error) { return p.SetClipColor(id, col) })
+	if err != nil {
+		c.tell(c.friendly(err))
+		return
+	}
+	c.touch(ChangedProject)
+}
+
+// ResetColor resets a video or image clip's brightness, contrast and
+// saturation back to neutral.
+func (c *Controller) ResetColor(id string) {
+	defer c.flush()
+	if !c.editable() {
+		return
+	}
+	_, cl, ok := c.ed.Project().FindClip(id)
+	if !ok {
+		c.tell(c.friendly(timeline.ErrNotFound))
+		return
+	}
+	if cl.Color.IsZero() {
+		return
+	}
+	if c.apply(func(p timeline.Project) (timeline.Project, error) { return p.SetClipColor(id, timeline.Color{}) }) {
+		c.say("Color reset.")
+	}
+}
+
+// FormatSpeed formats a playback speed factor as a compact label such as "0.5×" or "2×".
+func FormatSpeed(speed float64) string {
+	if speed == 0 {
+		speed = 1
+	}
+	return strconv.FormatFloat(speed, 'f', -1, 64) + "×"
+}
+
+// Speedable reports whether a clip supports playback rate changes: a non-freeze
+// video or audio clip.
+func (c *Controller) Speedable(cl timeline.Clip) bool {
+	if cl.Overlay != nil || cl.Freeze {
+		return false
+	}
+	a, ok := c.Project().Asset(cl.AssetID)
+	return ok && a.Kind != timeline.AssetImage
+}
+
+// Freezable reports whether a clip can have a freeze frame inserted: a
+// non-freeze video clip on a video track.
+func (c *Controller) Freezable(cl timeline.Clip) bool {
+	if cl.Overlay != nil || cl.Freeze {
+		return false
+	}
+	tr, _, ok := c.Project().FindClip(cl.ID)
+	if !ok || tr.Kind != timeline.TrackVideo {
+		return false
+	}
+	a, ok := c.Project().Asset(cl.AssetID)
+	return ok && a.Kind == timeline.AssetVideo
+}
+
+// SetClipSpeed changes the playback rate of a video or audio clip.
+func (c *Controller) SetClipSpeed(id string, speed float64) {
+	defer c.flush()
+	if !c.editable() {
+		return
+	}
+	_, cl, ok := c.ed.Project().FindClip(id)
+	if !ok {
+		c.tell(c.friendly(timeline.ErrNotFound))
+		return
+	}
+	if timeline.NormalizeSpeed(speed) == cl.Speed {
+		return
+	}
+	if !c.apply(func(p timeline.Project) (timeline.Project, error) { return p.SetClipSpeed(id, speed) }) {
+		return
+	}
+	c.seek(c.playhead)
+	c.say("Clip speed set to %s.", FormatSpeed(speed))
+}
+
+// FreezeFrame inserts a freeze frame in clip id at the playhead (when the
+// playhead is on the clip) or at the clip's midpoint.
+func (c *Controller) FreezeFrame(id string) {
+	defer c.flush()
+	if !c.editable() {
+		return
+	}
+	_, cl, ok := c.ed.Project().FindClip(id)
+	if !ok {
+		c.tell(c.friendly(timeline.ErrNotFound))
+		return
+	}
+	at := c.playhead
+	if at < cl.Start || at > cl.End() {
+		at = cl.Start + cl.Duration/2
+	}
+	c.freezeFrameAt(id, at)
+}
+
+// FreezeFrameAt inserts a freeze frame in clip id at timeline time at.
+func (c *Controller) FreezeFrameAt(id string, at timeline.Us) {
+	defer c.flush()
+	if !c.editable() {
+		return
+	}
+	c.freezeFrameAt(id, at)
+}
+
+func (c *Controller) freezeFrameAt(id string, at timeline.Us) {
+	var freezeID string
+	err := c.ed.Apply(func(p timeline.Project) (timeline.Project, error) {
+		q, nid, err := p.FreezeFrameAt(id, at, timeline.DefaultFreezeDuration)
+		freezeID = nid
+		return q, err
+	})
+	switch {
+	case errors.Is(err, timeline.ErrWrongTrack), errors.Is(err, timeline.ErrInvalidValue):
+		c.say("Only a video clip can be frozen.")
+	case err != nil:
+		c.tell(c.friendly(err))
+	default:
+		c.touch(ChangedProject)
+		c.selectClip(freezeID)
+		if _, cl, ok := c.ed.Project().FindClip(freezeID); ok {
+			c.seek(cl.Start)
+		}
+		c.say("Freeze frame inserted (%s).", c.Length(timeline.DefaultFreezeDuration))
+	}
+}
+
+// CanTransition reports whether a clip can have a transition: it is on a
+// video track and touches the clip before it.
+func (c *Controller) CanTransition(cl timeline.Clip) bool {
+	return c.Project().CanTransition(cl.ID)
+}
+
+// SetTransition gives the clip the transition tr from the clip before it:
+// a cross-dissolve or a dip to black, or a hard cut for the zero value. A
+// transition without a length has the default one.
+func (c *Controller) SetTransition(id string, tr timeline.Transition) {
+	defer c.flush()
+	if !c.editable() {
+		return
+	}
+	_, cl, ok := c.ed.Project().FindClip(id)
+	if !ok {
+		c.tell(c.friendly(timeline.ErrNotFound))
+		return
+	}
+	if !c.ed.Project().CanTransition(id) {
+		c.say("A transition needs a clip right before this one.")
+		return
+	}
+	tr = tr.Normalized()
+	if tr == cl.Transition {
+		return
+	}
+	if !c.apply(func(p timeline.Project) (timeline.Project, error) { return p.SetClipTransition(id, tr) }) {
+		return
+	}
+	c.seek(c.playhead)
+	switch tr.Kind {
+	case timeline.TransitionDissolve:
+		c.say("Cross-dissolve added (%s).", c.Length(tr.Duration))
+	case timeline.TransitionDip:
+		c.say("Dip to black added (%s).", c.Length(tr.Duration))
+	default:
+		c.say("Transition removed.")
 	}
 }

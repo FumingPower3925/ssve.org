@@ -2,6 +2,7 @@ package timeline
 
 import (
 	"fmt"
+	"math"
 	"slices"
 )
 
@@ -71,6 +72,7 @@ func (p Project) RemoveAsset(id string) (Project, error) {
 	for i := range q.Tracks {
 		q.Tracks[i].Clips = slices.DeleteFunc(q.Tracks[i].Clips, func(c Clip) bool { return c.AssetID == id })
 	}
+	q.tidy()
 	return q, nil
 }
 
@@ -152,6 +154,54 @@ func (p Project) AddText(trackID string, start, duration Us, o Overlay) (Project
 	return q, c.ID, nil
 }
 
+// SubtitleCue is one timed caption entry placed on a text track by AddSubtitles.
+type SubtitleCue struct {
+	Start    Us
+	Duration Us
+	Text     string
+}
+
+// AddSubtitles places timed caption overlays on a text track in one atomic
+// command and returns the created clip IDs. Each cue uses the Caption preset
+// sized for the project's frame and is marked as a subtitle.
+func (p Project) AddSubtitles(trackID string, cues []SubtitleCue) (Project, []string, error) {
+	ti := p.trackIndex(trackID)
+	if ti < 0 {
+		return p, nil, notFound("track", trackID)
+	}
+	if p.Tracks[ti].Kind != TrackText {
+		return p, nil, fmt.Errorf("subtitles on a %s track: %w", p.Tracks[ti].Kind, ErrWrongTrack)
+	}
+	if len(cues) == 0 {
+		return p, nil, fmt.Errorf("%w: no subtitles", ErrInvalidValue)
+	}
+	if p.ClipCount()+len(cues) > MaxClips {
+		return p, nil, fmt.Errorf("%w: clips", ErrTooMany)
+	}
+	base := Overlay{Subtitle: true}.WithPreset(StyleCaption, p.Width, p.Height)
+	for _, cue := range cues {
+		if cue.Start < 0 || cue.Start > MaxTime || cue.Duration < MinClip || cue.Duration > MaxTime {
+			return p, nil, fmt.Errorf("subtitle clip: %w", ErrOutOfRange)
+		}
+		o := base
+		o.Text = cue.Text
+		if err := validOverlay(o, cue.Duration); err != nil {
+			return p, nil, err
+		}
+	}
+	q := p.Clone()
+	ids := make([]string, 0, len(cues))
+	for _, cue := range cues {
+		o := base
+		o.Text = cue.Text
+		id := q.newID("t")
+		q.Tracks[ti].Clips = append(q.Tracks[ti].Clips, Clip{ID: id, Start: cue.Start, Duration: cue.Duration, Overlay: &o})
+		ids = append(ids, id)
+	}
+	sortClips(&q.Tracks[ti])
+	return q, ids, nil
+}
+
 // SetOverlay replaces the overlay of a text clip.
 func (p Project) SetOverlay(id string, o Overlay) (Project, error) {
 	ti, ci := p.locate(id)
@@ -182,6 +232,7 @@ func (p Project) MoveClip(id string, start Us) (Project, error) {
 	q := p.Clone()
 	q.Tracks[ti].Clips[ci].Start = start
 	sortClips(&q.Tracks[ti])
+	q.tidy()
 	return q, nil
 }
 
@@ -217,6 +268,7 @@ func (p Project) MoveClipToTrack(id, trackID string, start Us) (Project, error) 
 	q.Tracks[ti].Clips = slices.Delete(q.Tracks[ti].Clips, ci, ci+1)
 	q.Tracks[di].Clips = append(q.Tracks[di].Clips, moved)
 	sortClips(&q.Tracks[di])
+	q.tidy()
 	return q, nil
 }
 
@@ -246,16 +298,17 @@ func (p Project) TrimClip(id string, e Edge, delta Us) (Project, error) {
 	t := &q.Tracks[ti]
 	c := &t.Clips[ci]
 	limit := Us(-1) // source length, when bounded
-	if t.Kind != TrackText {
+	if t.Kind != TrackText && !c.Freeze {
 		if a, _ := q.Asset(c.AssetID); sourceBound(t.Kind, a) {
 			limit = a.Duration
 		}
 	}
+	sp := c.EffectiveSpeed()
 	switch e {
 	case Head:
 		c.Start += delta
-		if limit >= 0 { // images and text have no source offset to move
-			c.In += delta
+		if limit >= 0 { // images, text and freeze frames have no advancing source offset
+			c.In += scaleFloor(delta, sp)
 		}
 		c.Duration -= delta
 	case Tail:
@@ -263,7 +316,7 @@ func (p Project) TrimClip(id string, e Edge, delta Us) (Project, error) {
 	default:
 		return p, fmt.Errorf("%w: edge %d", ErrInvalidValue, e)
 	}
-	if c.Start < 0 || c.Start > MaxTime || c.In < 0 || c.Duration < MinClip || c.Duration > MaxTime || (limit >= 0 && c.In+c.Duration > limit) {
+	if c.Start < 0 || c.Start > MaxTime || c.In < 0 || c.In > MaxTime || c.Duration < MinClip || c.Duration > MaxTime || (limit >= 0 && c.In+c.SourceSpan() > limit) {
 		return p, fmt.Errorf("trim: %w", ErrOutOfRange)
 	}
 	if o := c.Overlay; o != nil && o.FadeIn+o.FadeOut > c.Duration {
@@ -278,6 +331,7 @@ func (p Project) TrimClip(id string, e Edge, delta Us) (Project, error) {
 	// A head trim moves Start: text clips may pass one another, so the track
 	// is put back in start order (c is not used after this).
 	sortClips(t)
+	q.tidy()
 	return q, nil
 }
 
@@ -292,11 +346,12 @@ func (p Project) TrimRange(id string, e Edge) (lo, hi Us, err error) {
 	t, c := p.Tracks[ti], p.Tracks[ti].Clips[ci]
 	bound := false // by the length of its source
 	var source Us
-	if t.Kind != TrackText {
+	if t.Kind != TrackText && !c.Freeze {
 		if a, _ := p.Asset(c.AssetID); sourceBound(t.Kind, a) {
 			bound, source = true, a.Duration
 		}
 	}
+	sp := c.EffectiveSpeed()
 	// The clips on either side, which only text may run into.
 	before, after := Us(0), MaxTime+MaxTime
 	if t.Kind != TrackText {
@@ -311,12 +366,37 @@ func (p Project) TrimRange(id string, e Edge) (lo, hi Us, err error) {
 	case Head:
 		lo, hi = max(-c.Start, before-c.Start, c.Duration-MaxTime), min(c.Duration-MinClip, MaxTime-c.Start)
 		if bound {
-			lo = max(lo, -c.In)
+			loSrc := Us(math.Ceil(-float64(c.In) / sp))
+			for c.In+scaleFloor(loSrc-1, sp) >= 0 {
+				loSrc--
+			}
+			for c.In+scaleFloor(loSrc, sp) < 0 {
+				loSrc++
+			}
+			lo = max(lo, loSrc)
+			headOK := func(d Us) bool {
+				in := c.In + scaleFloor(d, sp)
+				return in >= 0 && in <= MaxTime && in+scaleUs(c.Duration-d, sp) <= source
+			}
+			for lo < hi && !headOK(lo) {
+				lo++
+			}
+			for hi > lo && !headOK(hi) {
+				hi--
+			}
 		}
 	case Tail:
 		lo, hi = MinClip-c.Duration, min(MaxTime-c.Duration, after-c.End())
 		if bound {
-			hi = min(hi, source-c.In-c.Duration)
+			maxDur := Us(math.Floor(float64(source-c.In) / sp))
+			hiSrc := maxDur - c.Duration
+			for c.In+scaleUs(c.Duration+hiSrc+1, sp) <= source {
+				hiSrc++
+			}
+			for c.In+scaleUs(c.Duration+hiSrc, sp) > source {
+				hiSrc--
+			}
+			hi = min(hi, hiSrc)
 		}
 	default:
 		return 0, 0, fmt.Errorf("%w: edge %d", ErrInvalidValue, e)
@@ -343,6 +423,7 @@ func (p Project) SplitClip(id string, at Us) (Project, string, error) {
 	left, right := c, c
 	left.Duration = at - c.Start
 	right.Start, right.Duration = at, c.End()-at
+	right.Transition = Transition{} // the cut of a split is a hard one
 	prefix := "c"
 	if c.Overlay != nil {
 		prefix = "t"
@@ -353,14 +434,20 @@ func (p Project) SplitClip(id string, at Us) (Project, string, error) {
 	} else {
 		left.FadeIn, left.FadeOut = min(c.FadeIn, left.Duration), 0
 		right.FadeIn, right.FadeOut = 0, min(c.FadeOut, right.Duration)
-		if a, _ := p.Asset(c.AssetID); sourceBound(p.Tracks[ti].Kind, a) {
-			right.In = c.In + left.Duration
+		if !c.Freeze {
+			if a, ok := p.Asset(c.AssetID); ok && sourceBound(p.Tracks[ti].Kind, a) {
+				right.In = c.SourceTime(left.Duration)
+				if over := right.In + right.SourceSpan() - a.Duration; over > 0 {
+					right.In = max(c.In, right.In-over)
+				}
+			}
 		}
 	}
 	right.ID = q.newID(prefix)
 	q.Tracks[ti].Clips[ci] = left
 	q.Tracks[ti].Clips = slices.Insert(q.Tracks[ti].Clips, ci+1, right)
 	sortClips(&q.Tracks[ti])
+	q.tidy()
 	return q, right.ID, nil
 }
 
@@ -372,6 +459,7 @@ func (p Project) DeleteClip(id string) (Project, error) {
 	}
 	q := p.Clone()
 	q.Tracks[ti].Clips = slices.Delete(q.Tracks[ti].Clips, ci, ci+1)
+	q.tidy()
 	return q, nil
 }
 
@@ -460,10 +548,10 @@ func (p Project) SetTransform(id string, tr Transform) (Project, error) {
 }
 
 // sounds reports whether a clip has sound of its own: it plays a video or
-// a sound file.
+// a sound file, and is not frozen.
 func (p Project) sounds(c Clip) bool {
 	a, ok := p.Asset(c.AssetID)
-	return ok && c.Overlay == nil && a.Kind != AssetImage
+	return ok && c.Overlay == nil && a.Kind != AssetImage && !c.Freeze
 }
 
 // DuplicateClip puts a copy of a clip on its track, right after it or, when
@@ -493,8 +581,10 @@ func (p Project) DuplicateClip(id string) (Project, string, error) {
 		twin.Overlay = &o
 	}
 	twin.ID, twin.Start = q.newID(prefix), start
+	twin.Transition = Transition{} // a copy is joined to nothing
 	q.Tracks[ti].Clips = append(q.Tracks[ti].Clips, twin)
 	sortClips(&q.Tracks[ti])
+	q.tidy()
 	return q, twin.ID, nil
 }
 
@@ -512,6 +602,9 @@ func (p Project) DetachAudio(id string) (Project, string, error) {
 	c := p.Tracks[ti].Clips[ci]
 	if a, _ := p.Asset(c.AssetID); p.Tracks[ti].Kind != TrackVideo || a.Kind != AssetVideo {
 		return p, "", fmt.Errorf("%w: only a video clip has sound to detach", ErrWrongTrack)
+	}
+	if c.Freeze {
+		return p, "", fmt.Errorf("%w: a frozen clip has no sound", ErrInvalidValue)
 	}
 	if c.Muted {
 		return p, "", fmt.Errorf("%w: the clip is muted", ErrInvalidValue)
@@ -531,7 +624,7 @@ func (p Project) DetachAudio(id string) (Project, string, error) {
 		ti, ci = q.locate(id)
 		di = slices.IndexFunc(q.Tracks, func(t Track) bool { return room(t) && len(t.Clips) == 0 })
 	}
-	sound := Clip{ID: q.newID("c"), AssetID: c.AssetID, Start: c.Start, In: c.In, Duration: c.Duration, FadeIn: c.FadeIn, FadeOut: c.FadeOut}
+	sound := Clip{ID: q.newID("c"), AssetID: c.AssetID, Start: c.Start, In: c.In, Duration: c.Duration, FadeIn: c.FadeIn, FadeOut: c.FadeOut, Speed: c.Speed, Gain: c.Gain}
 	q.Tracks[di].Clips = append(q.Tracks[di].Clips, sound)
 	sortClips(&q.Tracks[di])
 	q.Tracks[ti].Clips[ci].Muted = true

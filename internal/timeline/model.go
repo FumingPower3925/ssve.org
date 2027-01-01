@@ -29,7 +29,10 @@ const (
 // and OldestVersion the oldest one whose files are still read: a file of
 // version 1 is a project of version 2 that uses none of what version 2 added
 // (fades and mutes of clips, the sound of a video on an audio track, a film
-// without an audio or a music track).
+// without an audio or a music track). The optional members of a clip that
+// later commits added (speed, freeze, transform, color, transition, gain, solo) are omitted when
+// unused, so they do not change the format: a file without them is the same
+// project in either version.
 const (
 	SchemaVersion = 2
 	OldestVersion = 1
@@ -168,6 +171,9 @@ type Overlay struct {
 	VAlign VAlign `json:"valign,omitempty"`
 	// Style is the preset the look began from (see TextStyle).
 	Style TextStyle `json:"style,omitempty"`
+	// Subtitle marks an overlay imported from or authored as a timed
+	// subtitle/caption cue. Omitted when false so older files stay unchanged.
+	Subtitle bool `json:"subtitle,omitzero"`
 }
 
 // Clip places a part of an asset on a track. Start is on the timeline, In is
@@ -186,11 +192,30 @@ type Clip struct {
 	FadeOut Us `json:"fadeOut,omitzero"`
 	// Muted silences the clip's own sound, whatever its track plays.
 	Muted bool `json:"muted,omitzero"`
+	// Gain scales the clip's own sound, on top of its track's volume and its
+	// fades: 0.0..2.0, where 1 is the sound as it was recorded and 2 is
+	// +6 dB. Zero means unity and is omitted in JSON, as is 1 (see
+	// NormalizeGain).
+	Gain float64 `json:"gain,omitzero"`
+	// Speed is the playback rate of a video or audio clip (0.25..4). Zero
+	// means normal 1x speed and is omitted in JSON.
+	Speed float64 `json:"speed,omitzero"`
+	// Freeze holds the single video frame at In across Duration with zero
+	// audio. Only a video clip on a video track may have it.
+	Freeze bool `json:"freeze,omitzero"`
 	// Transform frames a video or image clip inside the film (fit or fill,
-	// quarter-turn rotation, horizontal/vertical flip). It is omitted when
-	// left at the default.
+	// quarter-turn rotation, horizontal/vertical flip, Picture-in-Picture
+	// size and placement). It is omitted when left at the default.
 	Transform Transform `json:"transform,omitzero"`
-	Overlay   *Overlay  `json:"overlay,omitempty"`
+	// Color holds per-clip brightness, contrast and saturation offsets
+	// (-100..+100) for a video or image clip. Omitted when neutral.
+	Color Color `json:"color,omitzero"`
+	// Transition is how a clip of a video track is reached from the clip
+	// before it, when they touch: a cross-dissolve or a dip to black
+	// centred on the cut. It is omitted when there is none, as in every
+	// file written before there were transitions.
+	Transition Transition `json:"transition,omitzero"`
+	Overlay    *Overlay   `json:"overlay,omitempty"`
 }
 
 // End is where the clip stops on the timeline.
@@ -209,6 +234,12 @@ func (c Clip) Fades() (in, out Us) {
 // 0 where a fade starts, 1 between the fades, along the curve of Ease.
 func (c Clip) Level(t Us) float64 {
 	in, out := c.Fades()
+	return c.levelWith(t, in, out)
+}
+
+// levelWith is Level for fades of lengths in and out, which are not always
+// the clip's own: a transition takes the place of the fade at its edge.
+func (c Clip) levelWith(t, in, out Us) float64 {
 	a := 1.0
 	if in > 0 && t-c.Start < in {
 		a = float64(t-c.Start) / float64(in)
@@ -235,7 +266,12 @@ type Track struct {
 	Kind   TrackKind `json:"kind"`
 	Volume float64   `json:"volume"` // 0..2, 1 is unchanged
 	Muted  bool      `json:"muted"`
-	Clips  []Clip    `json:"clips"`
+	// Solo makes the track one of those that are heard alone: while any
+	// track is soloed, the tracks that are not are silent. It is written to
+	// a project file only when it is set, so a file of either format that
+	// has none is the same project.
+	Solo  bool   `json:"solo,omitzero"`
+	Clips []Clip `json:"clips"`
 }
 
 // Project is the whole editable document. It is a plain value: commands
@@ -317,6 +353,9 @@ func (p *Project) Normalize() {
 		}
 		for j := range p.Tracks[i].Clips {
 			p.Tracks[i].Clips[j].Transform = p.Tracks[i].Clips[j].Transform.Normalized()
+			p.Tracks[i].Clips[j].Speed = NormalizeSpeed(p.Tracks[i].Clips[j].Speed)
+			p.Tracks[i].Clips[j].Gain = NormalizeGain(p.Tracks[i].Clips[j].Gain)
+			p.Tracks[i].Clips[j].Transition = p.Tracks[i].Clips[j].Transition.Normalized()
 		}
 		sortClips(&p.Tracks[i])
 	}

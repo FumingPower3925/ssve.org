@@ -68,6 +68,8 @@ var (
 	tiny    = s.Of(s.FontSize(11), s.Padding(3, 8))
 	// pressedOn shows a toggle that is on as a lamp that is lit.
 	pressedOn = s.Checked(s.Background(s.Palette.Accent), s.BorderColor(s.Palette.Accent), s.TextColor(s.Palette.AccentText))
+	// soloOn shows a solo that is on as an amber lamp, the accent of the site.
+	soloOn = s.Checked(s.Background(s.Hex(palette.MarkTile)), s.BorderColor(s.Hex(palette.MarkTile)), s.TextColor(s.Hex(palette.MarkInk)))
 	// hairline is a line between two parts of a panel.
 	hairline = s.Of(s.Width(s.Fill), s.Height(1), s.Background(s.Palette.Border), s.NoShrink(true))
 )

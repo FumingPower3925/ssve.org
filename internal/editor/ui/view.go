@@ -213,7 +213,7 @@ func (v *view) build() {
 			// The panels are laid out anew when the window gets room for
 			// another shape, and only then.
 			gui.DynamicOn(func() shape { return shapeOf(size.Get().Width) }, func(sh shape) { v.panels(sh, size) })
-			v.timelinePanel()
+			v.timelinePanel(size)
 			if v.o.Chrome {
 				gui.Text(func() string { v.statusSig.Get(); return c.Status() }).Style(s.Of(muted, s.SingleLine(true), s.Width(s.Fill)))
 			}
@@ -709,9 +709,10 @@ func (v *view) playWidth() float32 {
 // the button that fits the film.
 func (v *view) transportSays(room float32) says {
 	// What is there whatever it says: the edge and the padding of its
-	// panel, three marks, the clock with the room before it, the two
-	// buttons that zoom, and the gaps between ten things.
-	need := float32(panelEdge + 3*markW + 6 + clockW + 2*zoomW + 9*transportGap)
+	// panel, four marks (the snapshot is one), the clock with the room
+	// before it, the two buttons that zoom, and the gaps between eleven
+	// things.
+	need := float32(panelEdge + 4*markW + 6 + clockW + 2*zoomW + 10*transportGap)
 	fit := v.wide(v.t("Fit"), 12, s.Regular) + 2*(1+10)
 	name := caps(v.t("Zoom"))
 	zoom := v.wide(name, 10.5, s.Semibold) + 1.1*float32(len([]rune(name))) + transportGap
@@ -727,14 +728,18 @@ func (v *view) transportSays(room float32) says {
 }
 
 // transport is the bar under the stage: to the start, a frame back, play
-// or pause, a frame on, the time, and the zoom of the timeline. It says as
+// or pause, a frame on, a snapshot of the frame, the time, and the zoom of the timeline. It says as
 // much as the width of the window leaves it room for (transportSays), and
 // is made anew when that changes.
 func (v *view) transport(size gui.Reader[gui.Size]) {
 	c := v.c
-	glyph := func(svg *gui.SVG, label, tip string, do func()) {
-		gui.Button("").Label(label).Tooltip(tip).Style(s.Of(compact, s.Padding(5, 7))).OnClick(do).
-			Children(func() { gui.Icon(svg).Style(s.Of(s.Width(16), s.Height(16))) })
+	// A mark of the transport is a button of an icon; where the room is
+	// least, its padding is narrower.
+	glyphs := func(pad float32) func(*gui.SVG, string, string, func()) {
+		return func(svg *gui.SVG, label, tip string, do func()) {
+			gui.Button("").Label(label).Tooltip(tip).Style(s.Of(compact, s.Padding(5, pad))).OnClick(do).
+				Children(func() { gui.Icon(svg).Style(s.Of(s.Width(16), s.Height(16))) })
+		}
 	}
 	playing := func() bool { v.transportSig.Get(); return c.Playing() }
 	name := func() string {
@@ -744,6 +749,10 @@ func (v *view) transport(size gui.Reader[gui.Size]) {
 		return v.t("Play")
 	}
 	gui.DynamicOn(func() says { return v.transportSays(stageWidth(size.Get().Width)) }, func(sy says) {
+		glyph := glyphs(7)
+		if sy == saysMarks {
+			glyph = glyphs(5)
+		}
 		gui.Row().Style(s.Of(rowStyle, panel, s.Width(s.Fill), s.Padding(8, panelPad), s.Gap(transportGap))).Children(func() {
 			glyph(iconStart, v.t("Go to start"), v.t("Go to the start (Home)"), c.Home)
 			glyph(iconBack, v.t("Step back"), v.t("Back one frame (Left)"), func() { c.StepFrames(-1) })
@@ -765,6 +774,7 @@ func (v *view) transport(size gui.Reader[gui.Size]) {
 					}
 				})
 			glyph(iconForward, v.t("Step forward"), v.t("Forward one frame (Right)"), func() { c.StepFrames(1) })
+			glyph(iconSnapshot, v.t("Snapshot"), v.t("Save this frame as a PNG image"), c.Snapshot)
 			gui.Box().Style(s.Width(6))
 			v.clock()
 			gui.Spacer()
@@ -838,10 +848,10 @@ func (v *view) clock() {
 const maxLanes = 6
 
 // timelinePanel is the timeline under its row of tools, in one frame.
-func (v *view) timelinePanel() {
+func (v *view) timelinePanel(size gui.Reader[gui.Size]) {
 	gui.Column().Style(s.Of(s.Width(s.Fill), s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border),
 		s.Radius(palette.Panel), s.NoShrink(true))).Children(func() {
-		v.rail()
+		v.rail(size)
 		gui.Box().Style(hairline)
 		v.timelineView()
 	})
@@ -874,7 +884,7 @@ func keycap(key string) {
 // edges snap, the one place a clip is deleted from, and a button to add a
 // track of each kind that takes media. A tool in hand, and snapping while
 // it is on, show lit.
-func (v *view) rail() {
+func (v *view) rail(size gui.Reader[gui.Size]) {
 	c := v.c
 	// lamp is a button that is lit while is holds: a click runs do, and
 	// the lamp then shows what the editor made of it.
@@ -918,7 +928,49 @@ func (v *view) rail() {
 			Style(s.Of(compact, s.NoShrink(true))).OnClick(func() { c.AddTrack(timeline.TrackVideo) }))
 		v.name("add-audio", gui.Button(v.t("+ Audio")).Label(v.t("Add audio track")).Tooltip(v.t("Add an audio track")).
 			Style(s.Of(compact, s.NoShrink(true))).OnClick(func() { c.AddTrack(timeline.TrackAudio) }))
+		// The word of the button that records is left out of a window too
+		// narrow to give the rail room for it: its red mark says as much.
+		gui.DynamicOn(func() bool { return size.Get().Width >= recordWordFrom }, v.recordButton)
 	})
+}
+
+// recordWordFrom is the width of window from which the button that records
+// a voice-over has its word beside its mark.
+const recordWordFrom = 940
+
+// recordButton is the button that records a voice-over from the microphone
+// and, while one is recorded, stops it: its mark is red, and it says Stop
+// with the time of the recording.
+func (v *view) recordButton(word bool) {
+	c := v.c
+	on := func() bool { v.transportSig.Get(); v.statusSig.Get(); return c.Recording() }
+	v.name("record-voice", gui.Button("").Label(v.t("Record voice")).
+		Tooltip(v.t("Record a voice-over from the microphone, at the playhead")).
+		Style(s.Of(compact, s.Padding(4, 8), s.Gap(6), s.NoShrink(true))).
+		OnClick(c.RecordVoice).
+		Children(func() {
+			gui.Box().Style(s.Of(s.Width(9), s.Height(9), s.Radius(4.5), s.NoShrink(true), s.Dynamic(func() s.Attr {
+				if on() {
+					return s.Background(s.Palette.Danger)
+				}
+				return s.Background(s.Palette.Danger.Alpha(0.6))
+			})))
+			if !word {
+				gui.Text(func() string {
+					if on() {
+						return editor.FormatRuler(c.VoiceElapsed(), timeline.Second)
+					}
+					return ""
+				}).Style(s.Of(mono, s.FontSize(11), s.SingleLine(true)))
+				return
+			}
+			gui.Text(func() string {
+				if on() {
+					return v.t("Stop") + " " + editor.FormatRuler(c.VoiceElapsed(), timeline.Second)
+				}
+				return v.t("Record voice")
+			}).Style(s.SingleLine(true))
+		}))
 }
 
 func (v *view) timelineView() {
@@ -1070,7 +1122,7 @@ func cursorOver(k editor.HitKind) s.CursorShape {
 		return s.CursorResizeEW
 	case editor.HitClip:
 		return s.CursorGrab
-	case editor.HitRuler, editor.HitMute:
+	case editor.HitRuler, editor.HitMute, editor.HitSolo:
 		return s.CursorPointer
 	}
 	return s.CursorDefault

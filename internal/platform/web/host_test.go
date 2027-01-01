@@ -24,7 +24,7 @@ type page struct {
 	answer, help any
 }
 
-var pageFuncs = []string{"ready", "present", "placePreview", "bind", "reset", "pickMedia", "pickProject", "saveFile", "startExport", "status", "toolbar", "help"}
+var pageFuncs = []string{"ready", "present", "placePreview", "bind", "reset", "pickMedia", "pickSubtitles", "pickProject", "saveFile", "startExport", "snapshot", "status", "toolbar", "help", "projectChanged", "recordVoice", "measurePeak"}
 
 func newPage(t *testing.T) *page {
 	t.Helper()
@@ -34,7 +34,7 @@ func newPage(t *testing.T) *page {
 			p.calls = append(p.calls, name)
 			p.last[name] = args
 			switch name {
-			case "startExport":
+			case "startExport", "snapshot":
 				return p.answer
 			case "help":
 				return p.help
@@ -124,7 +124,7 @@ func TestHostStartsInOrder(t *testing.T) {
 		t.Fatalf("the page was called before Ready: %v", p.calls)
 	}
 	api := js.Global().Get("SSVEGo")
-	want := []string{"addAssets", "command", "exportBegin", "exportCompose", "loadProject", "muxAbort", "muxAudio", "muxBegin", "muxFinish", "muxVideo", "notify", "refuseProject", "setFormat", "setLanguage", "setThumb", "setWaveform", "state"}
+	want := []string{"addAssets", "command", "exportBegin", "exportCompose", "importSubtitles", "importVoice", "inspectProject", "loadProject", "muxAbort", "muxAudio", "muxBegin", "muxFinish", "muxVideo", "notify", "projectJSON", "refuseProject", "restoreProject", "setFormat", "setLanguage", "setPeak", "setThumb", "setWaveform", "state", "voiceFailed", "voiceState"}
 	keys := js.Global().Get("Object").Call("keys", api)
 	var got []string
 	for i := range keys.Length() {
@@ -180,6 +180,10 @@ func TestCallsToThePageNeverPanic(t *testing.T) {
 		h.Reset()
 		h.Status("hello")
 		h.Toolbar(editor.Toolbar{CanUndo: true})
+		h.ProjectChanged()
+		if h.RecordVoice(true) != nil || h.MeasurePeak("c1", "a1", 0, 1) != nil {
+			t.Errorf("%s: an error from a page that is not there", name)
+		}
 		if h.PickMedia() != nil || h.PickProject() != nil || h.SaveFile("a", "b", []byte{1}) != nil || h.Export() != nil {
 			t.Errorf("%s: an error from a page that is not there", name)
 		}
@@ -198,6 +202,7 @@ func TestCallsToThePageNeverPanic(t *testing.T) {
 	h.Status("x")
 	h.Present(editor.Picture{})
 	h.Toolbar(editor.Toolbar{})
+	h.ProjectChanged()
 	if err := h.Export(); err != nil {
 		t.Fatalf("%v", err)
 	}
@@ -386,6 +391,28 @@ func TestHostTalksToThePage(t *testing.T) {
 		t.Fatal(got)
 	}
 
+	// autosave hooks: projectJSON, inspectProject, restoreProject, and projectChanged
+	snapStr := ok(t, "projectJSON").String()
+	if !strings.Contains(snapStr, `"name": "clip.mp4"`) {
+		t.Fatalf("projectJSON: %s", snapStr)
+	}
+	sum := ok(t, "inspectProject", u8([]byte(snapStr)...))
+	if sum.Get("assets").Int() != 2 || sum.Get("clips").Int() != 2 || sum.Get("duration").Int() != 3000000 {
+		t.Fatalf("inspectProject: %s", js.Global().Get("JSON").Call("stringify", sum).String())
+	}
+	if _, err := ask(t, "inspectProject", u8([]byte("{bad")...)); err == "" {
+		t.Fatal("inspectProject accepted invalid JSON")
+	}
+	changedBefore := p.count("projectChanged")
+	ok(t, "restoreProject", u8([]byte(snapStr)...))
+	if p.count("projectChanged") != changedBefore || !ok(t, "state").Get("dirty").Bool() {
+		t.Fatalf("restoreProject: projectChanged=%d->%d dirty=%v", changedBefore, p.count("projectChanged"), ok(t, "state").Get("dirty").Bool())
+	}
+	ok(t, "addAssets", media)
+	if p.count("projectChanged") == 0 {
+		t.Fatal("projectChanged was never called")
+	}
+
 	// the page says why it cannot export
 	p.answer = "This browser has no H.264 encoder."
 	ok(t, "command", "export")
@@ -397,6 +424,18 @@ func TestHostTalksToThePage(t *testing.T) {
 	if p.count("startExport") != 2 || c.Status() == "" {
 		t.Fatal("startExport")
 	}
+
+	// the page saves the frame under the playhead, or says why it cannot
+	ok(t, "command", "snapshot")
+	if p.count("snapshot") != 1 {
+		t.Fatalf("snapshot was asked %d times", p.count("snapshot"))
+	}
+	p.answer = "the browser could not make the picture"
+	ok(t, "command", "snapshot")
+	if p.count("snapshot") != 2 || c.Status() != "The browser could not make the picture." {
+		t.Fatalf("snapshot: %d %q", p.count("snapshot"), c.Status())
+	}
+	p.answer = nil
 }
 
 func TestExportThroughTheBridge(t *testing.T) {
@@ -532,10 +571,13 @@ func TestMalformedCallsAreRefused(t *testing.T) {
 		"setThumb": {{}, {"a1"}, {"a1", 1, 1}, {7, 1, 1, u8(1, 2, 3, 4)}, {"a1", "1", 1, u8(1, 2, 3, 4)}, {"a1", 1.5, 1, u8(1, 2, 3, 4)}, {"a1", 0, 1, u8()},
 			{"a1", 1, -1, u8(1, 2, 3, 4)}, {"a1", editor.MaxThumb + 1, 1, u8(1, 2, 3, 4)}, {"a1", 1, nan, u8(1, 2, 3, 4)}, {"a1", 2, 2, u8(1, 2, 3, 4)},
 			{"a1", 1, 1, u8(1, 2, 3)}, {"a1", 1, 1, "rgba"}, {"a1", 1, 1, f64}, {"a1", 1, 1, js.Global().Get("Uint8Array").New(4*editor.MaxThumb*editor.MaxThumb + 1)}},
-		"addAssets":     {{}, {5}, {"not json"}, {`{"key":"x"}`}, {`[{"key":"k","surprise":1}]`}, {`[{"key":"k","duration":1.5}]`}, {`[{"key":1}]`}, {long}, {obj(`[]`)}},
-		"loadProject":   {{}, {"a string"}, {js.Global().Get("Uint8Array").New(8<<20 + 1)}, {f64}, {js.Null()}},
-		"refuseProject": {{}, {u8(1)}, {u8(1), "big"}, {u8(1), -1}, {u8(1), nan}, {"head", 5}, {js.Global().Get("Uint8Array").New(1 << 20), 5}},
-		"exportCompose": {{}, {id}, {id, "soon"}, {id, nan}, {id, -1}, {id, 1e300}, {7, 0}, {"export-9", 0}, {strings.Repeat("e", 65), 0}},
+		"addAssets":       {{}, {5}, {"not json"}, {`{"key":"x"}`}, {`[{"key":"k","surprise":1}]`}, {`[{"key":"k","duration":1.5}]`}, {`[{"key":1}]`}, {long}, {obj(`[]`)}},
+		"importSubtitles": {{}, {5, u8(1)}, {"a.srt"}, {"a.srt", "not bytes"}, {"a.srt", js.Global().Get("Uint8Array").New(4<<20 + 1)}},
+		"loadProject":     {{}, {"a string"}, {js.Global().Get("Uint8Array").New(8<<20 + 1)}, {f64}, {js.Null()}},
+		"inspectProject":  {{}, {"a string"}, {js.Global().Get("Uint8Array").New(8<<20 + 1)}, {f64}, {js.Null()}},
+		"restoreProject":  {{}, {"a string"}, {js.Global().Get("Uint8Array").New(8<<20 + 1)}, {f64}, {js.Null()}},
+		"refuseProject":   {{}, {u8(1)}, {u8(1), "big"}, {u8(1), -1}, {u8(1), nan}, {"head", 5}, {js.Global().Get("Uint8Array").New(1 << 20), 5}},
+		"exportCompose":   {{}, {id}, {id, "soon"}, {id, nan}, {id, -1}, {id, 1e300}, {7, 0}, {"export-9", 0}, {strings.Repeat("e", 65), 0}},
 		"muxBegin": {{}, {id}, {id, "avcc"}, {id, u8(1, 2, 3)}, {id, js.Global().Get("Uint8Array").New(maxConfig + 1)},
 			{id, good, js.Null(), obj(`{}`)}, {id, good, js.Null(), obj(`{"codec":7,"sampleRate":48000,"channels":2}`)},
 			{id, good, js.Null(), obj(`{"codec":"opus","sampleRate":"48000","channels":2}`)},
@@ -605,11 +647,89 @@ func TestAPanicIsAnError(t *testing.T) {
 		js.Global().Delete("SSVEGo")
 	})
 	for name, args := range map[string][]any{
-		"command": {"play"}, "state": nil, "notify": {"x"}, "addAssets": {"[]"}, "exportBegin": nil, "muxAbort": {"export-1"}, "exportCompose": {"export-1", 0},
+		"command": {"play"}, "state": nil, "notify": {"x"}, "addAssets": {"[]"}, "projectJSON": nil, "restoreProject": {u8([]byte("{}")...)}, "exportBegin": nil, "muxAbort": {"export-1"}, "exportCompose": {"export-1", 0},
 		"setFormat": {1080, 1080}, "setLanguage": {"es"}, "setWaveform": {"a1", u8(1), 50}, "setThumb": {"a1", 1, 1, u8(1, 2, 3, 4)},
 	} {
 		if _, err := ask(t, name, args...); !strings.HasPrefix(err, "internal error in "+name+": ") {
 			t.Errorf("%s: %q", name, err)
 		}
+	}
+}
+
+// TestVoiceOverThroughTheBridge: the page starts and ends a recording, and
+// hands over the file; a peak answers a measurement.
+func TestVoiceOverThroughTheBridge(t *testing.T) {
+	_, c, p := open(t)
+	c.RecordVoice()
+	if p.count("recordVoice") != 1 {
+		t.Fatalf("the page was not asked to record: %v", p.calls)
+	}
+	ok(t, "voiceState", true, 2_500_000)
+	if !c.Recording() || c.VoiceElapsed() != 2_500_000 {
+		t.Fatalf("recording %v for %v", c.Recording(), c.VoiceElapsed())
+	}
+	res := ok(t, "importVoice", `{"key":"f9","name":"voiceover-1.wav","kind":"audio","duration":2000000,"size":99,"hash":"s1:cc"}`)
+	if res.Get("id").String() == "" {
+		t.Fatalf("no asset for the voice-over: %s", js.Global().Get("JSON").Call("stringify", res))
+	}
+	ok(t, "voiceState", false, 0)
+	if c.Recording() {
+		t.Fatal("still recording")
+	}
+	ok(t, "voiceFailed", "denied", "")
+	if !strings.Contains(c.State().Status, "microphone") {
+		t.Fatalf("status %q", c.State().Status)
+	}
+	if _, err := ask(t, "importVoice", `{"nope":1}`); err == "" {
+		t.Fatal("a malformed voice-over was taken")
+	}
+	ok(t, "setPeak", "c1", 0.5)
+	if _, err := ask(t, "setPeak", "c1", "loud"); err == "" {
+		t.Fatal("a peak that is no number was taken")
+	}
+}
+
+func TestSubtitlesThroughTheBridge(t *testing.T) {
+	_, c, p := open(t)
+	ok(t, "command", "import-subtitles")
+	if p.count("pickSubtitles") != 1 {
+		t.Fatalf("pickSubtitles was not called: %v", p.calls)
+	}
+	srt := []byte("1\n00:00:00,500 --> 00:00:02,500\nBridge caption\n")
+	ok(t, "importSubtitles", "sub.srt", u8(srt...))
+	if st := ok(t, "state"); st.Get("captions").Int() != 1 {
+		t.Fatalf("captions = %d", st.Get("captions").Int())
+	}
+	// Burn-in OFF hides caption in exportCompose.
+	b := ok(t, "exportBegin", false)
+	id := b.Get("sessionId").String()
+	f := ok(t, "exportCompose", id, 1_000_000)
+	if f.Get("texts").Length() != 0 {
+		t.Fatalf("caption was not hidden when burnIn=false")
+	}
+	ok(t, "muxAbort", id)
+	// Burn-in ON shows caption in exportCompose.
+	b2 := ok(t, "exportBegin", true)
+	id2 := b2.Get("sessionId").String()
+	f2 := ok(t, "exportCompose", id2, 1_000_000)
+	if f2.Get("texts").Length() != 1 || f2.Get("texts").Index(0).Get("text").String() != "Bridge caption" {
+		t.Fatalf("caption missing when burnIn=true")
+	}
+	ok(t, "muxAbort", id2)
+	// Export SRT & VTT via command.
+	ok(t, "command", "export-srt")
+	if a := p.last["saveFile"]; a[0].String() != "captions.srt" {
+		t.Fatalf("saveFile name = %q", a[0].String())
+	}
+	ok(t, "command", "export-vtt")
+	if a := p.last["saveFile"]; a[0].String() != "captions.vtt" {
+		t.Fatalf("saveFile name = %q", a[0].String())
+	}
+	// Malformed file returns an error without modifying the project.
+	if _, err := ask(t, "importSubtitles", "bad.vtt", u8([]byte("not webvtt")...)); err == "" {
+		t.Fatal("malformed vtt was accepted")
+	}
+	if c.CaptionCount() != 1 {
+		t.Fatalf("project modified after failed import")
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 
 	"github.com/FumingPower3925/ssve.org/internal/mp4mux"
@@ -32,7 +33,8 @@ var (
 )
 
 // AudioClip is one stretch of sound in the film's mix: Duration of an
-// asset's sound from In, heard at Start, at Gain. It rises to that over
+// asset's sound from In, heard at Start, at Gain (its track's volume times
+// its clip's gain). It rises to that over
 // FadeIn and falls from it over FadeOut, along the curve of timeline.Ease.
 type AudioClip struct {
 	AssetID  string      `json:"assetId"`
@@ -42,6 +44,7 @@ type AudioClip struct {
 	Gain     float64     `json:"gain"`
 	FadeIn   timeline.Us `json:"fadeIn"`
 	FadeOut  timeline.Us `json:"fadeOut"`
+	Speed    float64     `json:"speed,omitzero"`
 }
 
 // Video is the encoded video as its encoder describes it.
@@ -66,16 +69,24 @@ type Audio struct {
 	Description []byte
 }
 
+// Options configures an export session. The zero value burns in all captions.
+type Options struct {
+	// HideCaptions omits caption overlays (Overlay.IsCaption) from composed
+	// video frames so the exported MP4 stays clean for sidecar .srt/.vtt files.
+	HideCaptions bool
+}
+
 // Session is one export, from the moment the project is frozen to the header
 // of the finished file.
 type Session struct {
-	id       string
-	comp     *timeline.Composer
-	json     []byte
-	duration timeline.Us
-	frames   int64
-	width    int
-	height   int
+	id           string
+	comp         *timeline.Composer
+	json         []byte
+	duration     timeline.Us
+	frames       int64
+	width        int
+	height       int
+	hideCaptions bool
 
 	mux        *mp4mux.Muxer
 	frameTicks uint32 // length of a frame in the video track's timescale
@@ -84,9 +95,14 @@ type Session struct {
 	finished   bool
 }
 
-// Begin freezes p for an export named id. The project must be valid and
-// have something to show.
+// Begin freezes p for an export named id with default options (captions burned
+// in). The project must be valid and have something to show.
 func Begin(id string, p timeline.Project) (*Session, error) {
+	return BeginWithOptions(id, p, Options{})
+}
+
+// BeginWithOptions freezes p for an export named id with opts.
+func BeginWithOptions(id string, p timeline.Project, opts Options) (*Session, error) {
 	if err := p.Validate(); err != nil {
 		return nil, fmt.Errorf("export: %w", err)
 	}
@@ -107,7 +123,7 @@ func Begin(id string, p timeline.Project) (*Session, error) {
 	w, h := max(2, q.Width&^1), max(2, q.Height&^1)
 	return &Session{
 		id: id, comp: timeline.NewComposerForSize(q, w, h), json: data, duration: d, frames: q.FrameCount(),
-		width: w, height: h,
+		width: w, height: h, hideCaptions: opts.HideCaptions,
 	}, nil
 }
 
@@ -132,27 +148,66 @@ func (s *Session) Size() (width, height int) { return s.width, s.height }
 
 // Compose says what the film shows at time t, which is kept inside the film.
 func (s *Session) Compose(t timeline.Us) timeline.Frame {
-	return s.comp.Frame(max(0, min(t, s.duration-1)))
+	f := s.comp.Frame(max(0, min(t, s.duration-1)))
+	if s.hideCaptions && len(f.Texts) > 0 {
+		f.Texts = slices.DeleteFunc(f.Texts, func(tl timeline.TextLayer) bool { return tl.IsCaption() })
+		if f.Texts == nil {
+			f.Texts = []timeline.TextLayer{}
+		}
+	}
+	return f
 }
 
 // AudioPlan lists every stretch of sound in the film, in track order: the
 // clips of unmuted video, audio and music tracks that have sound and are
-// not muted themselves.
+// not muted themselves. Where a cross-dissolve joins two clips of a video
+// track each stretch runs on past its end, or in before its start, as far
+// as its source goes, and its fade is the ramp of the transition, as
+// timeline.Track.AudioSpan has it: the preview sounds the same.
 func (s *Session) AudioPlan() []AudioClip {
 	p := s.comp.Project()
 	plan := []AudioClip{}
 	for _, t := range p.Tracks {
-		if t.Kind == timeline.TrackText || t.Muted || t.Volume <= 0 {
+		if !p.Audible(t) {
 			continue
 		}
-		for _, c := range t.Clips {
-			if a, ok := p.Asset(c.AssetID); !ok || a.Kind == timeline.AssetImage || c.Muted {
+		for i, c := range t.Clips {
+			a, ok := p.Asset(c.AssetID)
+			if !ok || a.Kind == timeline.AssetImage || c.Muted || c.Freeze {
 				continue
 			}
-			plan = append(plan, AudioClip{AssetID: c.AssetID, Start: c.Start, In: c.In, Duration: c.Duration, Gain: t.Volume, FadeIn: c.FadeIn, FadeOut: c.FadeOut})
+			span := t.AudioSpan(i, a)
+			plan = append(plan, AudioClip{AssetID: c.AssetID, Start: span.Start, In: span.In, Duration: span.Duration, Gain: t.Volume * c.EffectiveGain(), FadeIn: span.FadeIn, FadeOut: span.FadeOut, Speed: c.Speed})
 		}
 	}
 	return plan
+}
+
+// ResampleAudio resamples mono PCM samples at playback rate speed using linear
+// interpolation, matching the browser export audio mixdown. At 2x, output length
+// is halved and samples advance twice as fast; at 0.5x, output length doubles.
+func ResampleAudio(src []float32, speed float64) []float32 {
+	if len(src) == 0 {
+		return []float32{}
+	}
+	if !timeline.ValidSpeed(speed) || speed == 1 {
+		out := make([]float32, len(src))
+		copy(out, src)
+		return out
+	}
+	n := max(1, int(math.Round(float64(len(src))/speed)))
+	out := make([]float32, n)
+	for i := range n {
+		pos := float64(i) * speed
+		idx := int(math.Floor(pos))
+		if idx >= len(src) {
+			break
+		}
+		next := min(idx+1, len(src)-1)
+		frac := float32(pos - float64(idx))
+		out[i] = src[idx] + (src[next]-src[idx])*frac
+	}
+	return out
 }
 
 // rate picks the video track's timescale and the length of a frame in it,

@@ -43,7 +43,7 @@ func TestHeadersOfEveryFile(t *testing.T) {
 		"Referrer-Policy":              "no-referrer",
 		"X-Content-Type-Options":       "nosniff",
 		"X-Frame-Options":              "DENY",
-		"Permissions-Policy":           "camera=(), microphone=(), geolocation=()",
+		"Permissions-Policy":           "camera=(), microphone=(self), geolocation=()",
 		"Strict-Transport-Security":    "max-age=31536000",
 	}
 	paths := map[string]string{"/": "index.html", "/editor/": "editor/index.html"}
@@ -192,5 +192,19 @@ func TestHandlerNeedsHeaders(t *testing.T) {
 	}
 	if _, err := Handler(fstest.MapFS{"_headers": {Data: []byte("nonsense\n")}}); err == nil {
 		t.Error("a site with a broken _headers was served")
+	}
+}
+
+func TestPermissionsPolicyAllowsSelfMicrophone(t *testing.T) {
+	_, h := served(t)
+	for _, url := range []string{"/", "/editor/"} {
+		res := get(h, http.MethodGet, "https://ssve.org"+url)
+		pp := res.Header.Get("Permissions-Policy")
+		if strings.Contains(pp, "microphone=()") {
+			t.Errorf("%s: Permissions-Policy blocks microphone: %q", url, pp)
+		}
+		if !strings.Contains(pp, "microphone=(self)") {
+			t.Errorf("%s: Permissions-Policy does not allow microphone=(self): %q", url, pp)
+		}
 	}
 }

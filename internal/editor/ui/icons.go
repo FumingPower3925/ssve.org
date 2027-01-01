@@ -25,6 +25,8 @@ var (
 	iconBack    = line("M14.5 6l-6 6 6 6")
 	iconForward = line("M9.5 6l6 6-6 6")
 	iconRemove  = line("M7 7l10 10M17 7L7 17")
+	// Keeping the frame as a picture: a camera.
+	iconSnapshot = icon(stroke("M4 8h3.2l1.5-2.5h6.6L16.8 8H20v11H4z") + stroke("M12 16.6a3.1 3.1 0 1 0 0-6.2 3.1 3.1 0 0 0 0 6.2z"))
 	// The whole film between the two edges of the timeline.
 	iconFit = line("M4 5v14M20 5v14M8 12h8M10.5 9.5L8 12l2.5 2.5M13.5 9.5L16 12l-2.5 2.5")
 
@@ -50,4 +52,6 @@ var (
 	iconRotateCW  = line("M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5")
 	iconFlipH     = icon(stroke("M12 4v16") + stroke("M8 7l-4.5 5L8 17V7z") + `<path d="M16 7l4.5 5L16 17V7z"/>`)
 	iconFlipV     = icon(stroke("M4 12h16") + stroke("M7 8l5-4.5L17 8H7z") + `<path d="M7 16l5 4.5L17 16H7z"/>`)
+	// Freezing a video frame: a simple crystal.
+	iconFreeze = line("M12 3v18M4.2 7.5l15.6 9M19.8 7.5l-15.6 9M9.5 5.5L12 8l2.5-2.5M9.5 18.5L12 16l2.5 2.5")
 )

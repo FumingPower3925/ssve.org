@@ -158,6 +158,46 @@ func TestComposeStaysInsideTheFilm(t *testing.T) {
 	}
 }
 
+// A solo leaves in the mix only the soloed tracks that are not muted, and a
+// clip's gain multiplies its track's volume: the film is mixed as it plays.
+func TestAudioPlanSoloAndGain(t *testing.T) {
+	p := film(t)
+	music := p.Tracks[3].Clips[0].ID
+	video := p.Tracks[1].Clips[0].ID
+
+	solo, err := p.SetSolo("music-1", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := begin(t, solo).AudioPlan(); len(got) != 1 || got[0].AssetID != "a3" || got[0].Gain != 0.5 {
+		t.Fatalf("one solo: %+v", got)
+	}
+	both, _ := solo.SetSolo("video-1", true)
+	if got := begin(t, both).AudioPlan(); len(got) != 2 {
+		t.Fatalf("two solos: %+v", got)
+	}
+	muted, _ := solo.SetMute("music-1", true)
+	if got := begin(t, muted).AudioPlan(); got == nil || len(got) != 0 {
+		t.Fatalf("solo and mute: %#v", got)
+	}
+	gained, _ := p.SetClipGain(music, 1.5)
+	gained, _ = gained.SetClipGain(video, 2)
+	got := begin(t, gained).AudioPlan()
+	if len(got) != 2 || got[0].Gain != 2 || got[1].Gain != 0.75 {
+		t.Fatalf("gain: %+v", got)
+	}
+	// The same as the preview has it at that moment of the film.
+	for _, l := range gained.Compose(sec).Audio {
+		if l.TrackID == "music-1" && l.Gain != 0.75 {
+			t.Fatalf("the preview plays the music at %v", l.Gain)
+		}
+	}
+	// The project is saved with them: the session holds the file it made.
+	if !bytes.Contains(begin(t, both).JSON(), []byte(`"solo": true`)) || !bytes.Contains(begin(t, gained).JSON(), []byte(`"gain": 1.5`)) {
+		t.Fatal("the frozen project does not hold solo or gain")
+	}
+}
+
 func TestAudioPlan(t *testing.T) {
 	p := film(t)
 	want := []AudioClip{

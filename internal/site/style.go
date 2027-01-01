@@ -156,10 +156,21 @@ const editorRules = `html,body{height:100%;overflow:hidden}body{display:flex;fle
 #bar .sep{width:1px;height:18px;margin:0 4px;background:var(--line)}
 @media(max-width:1099px){#bar{padding:7px 10px}.grp{gap:4px}#bar button{padding:0 6px}#bar .sep{margin:0 2px}}
 #narrow{display:none;margin:8px 8px 0;font-size:12px;border:1px solid var(--line);border-radius:var(--rp)}@media(max-width:759px){#narrow{display:block}}
+#recovery{position:fixed;top:58px;left:50%;transform:translateX(-50%);z-index:10;display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;max-width:calc(100vw - 2rem);padding:8px 14px;background:var(--card);border:1px solid var(--acc);border-radius:var(--rp);box-shadow:0 12px 32px -8px rgba(0,0,0,.45);font-size:12px}
+#recovery-text{min-width:0}
+.recovery-actions{display:flex;align-items:center;gap:6px}
+#recovery button{height:26px;padding:0 10px;font-size:12px;white-space:nowrap}
 #mygo{flex:1;min-height:0;position:relative}#loading{position:absolute;inset:0;display:grid;place-items:center;font:12px/1.4 MONO;color:var(--mut);pointer-events:none}
 #preview{position:fixed;display:none;pointer-events:none;z-index:2}
 #foot{display:flex;flex:none;align-items:center;gap:16px;min-height:26px;padding:0 20px 8px;font-size:12px;color:var(--mut)}
 #status{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#autosave{display:inline-flex;align-items:center;gap:6px;white-space:nowrap;font:12px/1.4 MONO;color:var(--mut)}
+#autosave-dot{width:6px;height:6px;border-radius:50%;background:var(--strong);flex:none}
+#autosave[data-state=saved] #autosave-dot{background:var(--ok)}
+#autosave[data-state=saving] #autosave-dot{background:var(--acc)}
+#autosave[data-state=off] #autosave-dot{display:none}
+.link-btn{height:auto;padding:0 2px;font:12px/1.4 FONT;color:var(--mut);background:transparent;border:0;border-radius:2px;text-decoration:underline;text-underline-offset:.15em}
+.link-btn:hover,.link-btn:active{color:var(--fg);background:transparent;border:0}
 #foot nav{white-space:nowrap}#foot a{color:inherit}#foot a:hover{color:var(--fg)}
 dialog{width:min(27rem,calc(100vw - 2rem));max-height:calc(100vh - 2rem);padding:20px;overflow:auto;color:var(--fg);background:var(--card);border:1px solid var(--strong);border-radius:var(--rp);box-shadow:0 24px 64px -12px rgba(0,0,0,.55)}
 dialog::backdrop{background:rgba(8,9,12,.6)}
@@ -168,12 +179,17 @@ dialog h2{margin:0 0 14px;font-size:15px}dialog button{height:30px;padding:0 14p
 .end{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin:16px 0 0}.end .muted{margin-right:auto}
 #shortcuts{width:min(60rem,calc(100vw - 2rem))}#shortcuts .keys{columns:2 24rem;column-gap:32px}#shortcuts section{margin:0 0 14px}
 .opts{display:grid;grid-template-columns:1fr 1fr;gap:8px;min-width:0;margin:0 0 14px;padding:0;border:0}
+.opts[hidden]{display:none}.three{grid-template-columns:repeat(3,1fr)}
 .opts legend{margin:0 0 6px;padding:0;font:500 11px/1.6 MONO;letter-spacing:.1em;text-transform:uppercase;color:var(--mut)}
 .opt{position:relative;display:block;cursor:pointer}.opt input{position:absolute;opacity:0;pointer-events:none}
 .opt span{display:grid;grid-template-columns:auto 1fr;align-items:center;gap:0 10px;height:100%;padding:8px 10px;background:var(--bg);border:1px solid var(--line);border-radius:var(--r);transition:border-color .12s,box-shadow .12s}
 .opt:hover span{border-color:var(--strong)}.opt input:checked+span{border-color:var(--acc);box-shadow:inset 0 0 0 1px var(--acc)}
 .opt input:focus-visible+span{outline:2px solid var(--focus);outline-offset:2px}
 .opt b{font-weight:600}.opt small{grid-column:2;font:11px/1.5 MONO;color:var(--mut)}.plain span{grid-template-columns:1fr}.plain small{grid-column:1;font:11px/1.5 FONT}
+.sub-opts{grid-template-columns:1fr;gap:8px}
+.chk{display:flex;align-items:center;gap:8px;padding:7px 10px;background:var(--bg);border:1px solid var(--line);border-radius:var(--r);cursor:pointer;font-size:12px}
+.chk:hover{border-color:var(--strong)}.chk input{margin:0;accent-color:var(--acc)}
+.sub-actions{display:flex;gap:8px}.sub-actions button{flex:1;height:28px;font-size:12px}
 .ar{display:grid;grid-row:span 2;place-items:center;width:26px;height:22px}.ar::before{content:"";border:1.5px solid var(--mut);border-radius:1px}
 .r169::before{width:24px;height:14px}.r916::before{width:11px;height:20px}.r11::before{width:17px;height:17px}.r45::before{width:15px;height:19px}
 #export-run:focus{outline:0}.line{display:flex;gap:12px;justify-content:space-between;margin:0}.num,.facts dd{font:12px/1.5 MONO}

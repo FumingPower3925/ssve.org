@@ -51,6 +51,10 @@ func (c *Controller) Press(x, y float32) {
 		if tr, ok := p.Track(h.Track); ok {
 			c.setMute(tr.ID, !tr.Muted)
 		}
+	case HitSolo:
+		if tr, ok := p.Track(h.Track); ok {
+			c.setSolo(tr.ID, !tr.Solo)
+		}
 	case HitHeader:
 	default:
 		if x < HeaderW {
