@@ -518,7 +518,8 @@ const (
 	CmdOpen            = "open"             // add media files
 	CmdSave            = "save"             // save the project file
 	CmdLoad            = "load"             // open a project file
-	CmdExport          = "export"           // make the film
+	CmdExport          = "export"           // make the film, a sound file or a GIF
+	CmdSnapshot        = "snapshot"         // save the frame under the playhead as a PNG
 	CmdZoomIn          = "zoomin"           //
 	CmdZoomOut         = "zoomout"          //
 	CmdFit             = "fit"              // zoom so that the whole film shows
@@ -561,6 +562,8 @@ func (c *Controller) Command(name string) error {
 		c.OpenProject()
 	case CmdExport:
 		c.Export()
+	case CmdSnapshot:
+		c.Snapshot()
 	case CmdZoomIn:
 		c.Zoom(1.25)
 	case CmdZoomOut:

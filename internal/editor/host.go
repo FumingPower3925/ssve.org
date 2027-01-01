@@ -37,6 +37,10 @@ type Host interface {
 	// Export starts making the film. The host drives it from there, through
 	// Controller.ExportBegin, the session it returns, and ExportEnd.
 	Export() error
+	// Snapshot saves the frame under the playhead as a PNG image, at the
+	// size of the film, for the user to keep. A host that cannot answers
+	// with why.
+	Snapshot() error
 	// Status shows a message where the host has a place for one.
 	Status(msg string)
 	// Toolbar says which commands would do something now, for a host that

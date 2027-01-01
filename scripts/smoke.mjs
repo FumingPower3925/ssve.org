@@ -91,7 +91,15 @@
 //      captions is ON, and hides captions from the exported MP4 when OFF;
 //      exporting .srt and .vtt produces valid subtitle files matching the
 //      edited cues; importing malformed .srt and .vtt files surfaces clear
-//      localized errors without corrupting the timeline.
+//      localized errors without corrupting the timeline;
+//  18. export formats: the quality presets (Compact, Web, High) show their
+//      bitrate for the size of film chosen and hand it to the encoder; a
+//      snapshot saves the frame under the playhead as a PNG of the film's size
+//      that matches the preview (and says so when the film is empty); the
+//      sound alone is saved as a 16-bit WAV file of the mix (and refused, in
+//      words, where every track with sound is muted); an animated GIF of the
+//      film is 480 wide, 10 frames a second, loops and shows the film's
+//      pictures in time, and a film over 30 seconds is refused as one.
 //
 // Any error on a page fails the check: an exception, console.error, a failed
 // or refused request, a crash of the Go program.
@@ -685,7 +693,7 @@ async function exportFilm(seen, what, { format, quality, burnCaptions } = {}) {
     if (cur !== burnCaptions) await click('#export-burn-captions');
   }
   const chosen = await ev(choices);
-  check(!chosen.exporting && chosen.ready && chosen.format === chosen.size && (!format || chosen.format === format) && chosen.quality === (quality || 'standard') &&
+  check(!chosen.exporting && chosen.ready && chosen.format === chosen.size && (!format || chosen.format === format) && chosen.quality === (quality || 'web') &&
     chosen.summary.startsWith(chosen.size.replace('x', ' × ') + ' · 30 fps · ') && /about [0-9.]+ (kB|MB|GB)$/.test(chosen.summary),
   what + ': the dialog offers ' + JSON.stringify(chosen));
   await click('#export-start');
@@ -1532,7 +1540,7 @@ async function run() {
     const spanish = await ev(speaks), after = await state();
     results.language = { chosen: spanish, tracks: after.tracks.map((t) => t.label).join(' '), status: await ev(inPage.status) };
     check(spanish.html === 'es' && spanish.kept === 'es' && spanish.picked === 'es' && spanish.play === 'Reproducir' && results.language.status === 'Idioma: Español.' && results.language.tracks === 'Texto V2 V1 A1 A2 Música' &&
-      (await ev(`document.querySelector('#bar button[data-cmd="export"]').textContent.trim()`)) === 'Exportar MP4', 'Spanish, chosen in the editor: ' + JSON.stringify(results.language));
+      (await ev(`document.querySelector('#bar button[data-cmd="export"]').textContent.trim()`)) === 'Exportar…', 'Spanish, chosen in the editor: ' + JSON.stringify(results.language));
     check(project(after) === project(before), 'choosing a language changed the project: ' + project(before) + ' became ' + project(after));
     // The editor goes on in that language: what it says, and what Undo takes back.
     await toEditor();
@@ -1600,7 +1608,7 @@ async function run() {
       check(landed.kept === lang && landed.picked === lang && landed.heading === heading[lang] && await ev(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`), 'the landing page, in ' + lang + ': ' + JSON.stringify(landed));
       await editor(base, ready[lang]);
       const there = { ...(await ev(speaks)), language: (await state()).language, label: await ev(`document.querySelector('#bar button[data-cmd="export"]').textContent.trim()`) };
-      check(there.html === lang && there.language === lang && there.play === play[lang] && there.kept === lang && there.label !== 'Export MP4', 'the editor, opened after ' + lang + ' was chosen: ' + JSON.stringify(there));
+      check(there.html === lang && there.language === lang && there.play === play[lang] && there.kept === lang && there.label !== 'Export…', 'the editor, opened after ' + lang + ' was chosen: ' + JSON.stringify(there));
       // Chosen in the editor, the language is spoken at once, and the picker of the page names it.
       await choose('en');
       await did(`s.language === 'en'`, 'the editor to speak English again');
@@ -2485,6 +2493,210 @@ async function run() {
     await did(`s.language === 'en'`, what + ': switch back to English');
 
     results.subtitles = { previewOn, burned: burnedFrames.map((f) => ({ bright: !!f.bright, shade: !!f.shade })), clean: cleanFrames.map((f) => ({ bright: !!f.bright, shade: !!f.shade })), srtLen: exportedSRT.length, vttLen: exportedVTT.length };
+  }
+  /* 18. Export presets, a PNG snapshot of a frame, the sound alone as a WAV file, and a short animated GIF. */
+  {
+    const what = 'formats';
+    await editor(base);
+    // What the page asks of its video encoders: the bitrate of each.
+    await ev(`(() => { window.__enc = []; const c = VideoEncoder.prototype.configure; VideoEncoder.prototype.configure = function (cfg) { window.__enc.push(cfg.bitrate); return c.call(this, cfg); }; return true; })()`);
+    const message = { empty: 'Nothing to snapshot yet: add a clip first.', silent: 'There is no sound to export: the timeline has none, or every track with sound is muted.',
+      long: 'GIF export is limited to 30 seconds — trim your timeline or export MP4.' };
+    const marks = `Array.from(document.querySelectorAll('small[data-bitrate]')).map((n) => n.dataset.bitrate + ' ' + n.textContent).join(', ')`;
+
+    // A film with nothing in it has no frame: the snapshot says so and saves nothing.
+    const none = downloaded.size;
+    await ev(`SSVEGo.command('snapshot')`);
+    await until(`${inPage.status} === ${JSON.stringify(message.empty)}`, 10000, what + ': the snapshot of an empty film to say so');
+    await sleep(500);
+    check(downloaded.size === none, what + ': an empty film saved a picture');
+
+    // A blue picture of five seconds, a tone of three seconds under it (on the music track), and a text.
+    await ev(`(async () => { ${inPage.choose}('file-input', [await ${inPage.png}('blue.png', '#0000e0')]); })()`);
+    await did('s.clips === 1', what + ': the picture to be added', 30000);
+    // Named as a soundtrack, it is taken for music and goes to the music track.
+    const tone = wave(path.join(profile, 'soundtrack.wav'), { seconds: 3, hertz: 990, channels: 2, level: 16000 });
+    await setFiles('#file-input', [tone]);
+    await did(`s.clips === 2 && s.tracks.find((t) => t.id === 'music-1').clips.length === 1`, what + ': the tone to be added', 60000);
+    await click('button[data-cmd="text"]');
+    await did('s.clips === 3', what + ': the text to be added');
+
+    /* The quality presets: the dialog names each one's bitrate for the size of film, and the encoder is given it. */
+    await askExport(what);
+    check(await ev(`document.querySelector('input[name="export-quality"]:checked').value`) === 'web', what + ': the dialog does not start on Web');
+    check(await ev(`Array.from(document.querySelectorAll('input[name="export-kind"]')).map((r) => r.value + (r.checked ? '*' : '')).join(' ')`) === 'mp4* wav gif', what + ': the kinds of file on offer');
+    await click('input[name="export-format"][value="1920x1080"]');
+    await until(`${marks} === 'compact 3.7 Mbps, web 7.5 Mbps, high 13.7 Mbps'`, 10000, what + ': the bitrates of a 1080p film: ' + await ev(marks));
+    await click('input[name="export-format"][value="1280x720"]');
+    await until(`${marks} === 'compact 1.7 Mbps, web 3.3 Mbps, high 6.1 Mbps'`, 10000, what + ': the bitrates of a 720p film: ' + await ev(marks));
+    await click('#export-close');
+    await until(exportClosed, 10000, what + ': Close to close the export');
+    const compact = await exportFilm(seen, what + ' compact', { format: '1280x720', quality: 'compact' });
+    const high = await exportFilm(seen, what + ' high', { format: '1280x720', quality: 'high' });
+    const asked = await ev(`window.__enc`);
+    check(asked.length === 2 && asked[0] === 1658880 && asked[1] === 6082560, what + ': the encoders were given bitrates ' + JSON.stringify(asked));
+    for (const [name, file] of [['compact', compact], ['high', high]]) {
+      const d = describe(file);
+      check(!!d.tracks.vide && d.tracks.vide.codec === 'avc1' && d.tracks.vide.samples === 150 && Math.abs(d.tracks.vide.seconds - 5) < 0.05 && !!d.tracks.soun, what + ': the ' + name + ' film is ' + JSON.stringify(d.tracks));
+    }
+    await setFiles('#smoke-film', [compact]);
+    const played = await ev(`${inPage.watch}([0.2, 4.5])`);
+    check(Math.abs(played.seconds - 5) < 0.2 && played.width === 1280 && played.height === 720 && near(played.colors[1], [0, 0, 224]), what + ': the compact film plays as ' + JSON.stringify(played));
+
+    /* The snapshot: the frame under the playhead as a PNG of the film's size, as the preview shows it. */
+    const png = (file) => {
+      const b = fs.readFileSync(file), chunks = [];
+      for (let at = 8; at + 12 <= b.length; at += 12 + b.readUInt32BE(at)) chunks.push(b.toString('latin1', at + 4, at + 8));
+      return { magic: b.subarray(0, 8).toString('hex'), width: b.readUInt32BE(16), height: b.readUInt32BE(20), chunks };
+    };
+    const grid = [0.08, 0.3, 0.5, 0.7, 0.92].flatMap((y) => [0.08, 0.3, 0.5, 0.7, 0.92].map((x) => [x, y]));
+    const film = await state();
+    await seekTo(2 * SECOND, what);
+    const at = (await state()).playhead, tenths = Math.floor(at / 100000);
+    const pngName = 'ssve-frame-00m' + String(Math.floor(tenths / 10)).padStart(2, '0') + '.' + (tenths % 10) + 's.png';
+    await until(`(() => { const p = ${inPage.seen}(${JSON.stringify(grid)}, [0, 0, 224]); return !!p && p.like > 0.5; })()`, 20000, what + ': the preview to show the picture');
+    const preview = await ev(`${inPage.seen}(${JSON.stringify(grid)}, [0, 0, 224])`);
+    const words = (await ev(`${inPage.boxes}(225, 45)`)).bright; // the title, white at the bottom of the picture
+    await ev(`SSVEGo.command('snapshot')`);
+    const shot = await download(seen, pngName, 30000);
+    const p = png(shot);
+    check(p.magic === '89504e470d0a1a0a' && p.width === film.width && p.height === film.height && p.chunks[0] === 'IHDR' && p.chunks.at(-1) === 'IEND' && !p.chunks.some((c) => /^[tiz]TXt$/.test(c)),
+      what + ': the snapshot is ' + JSON.stringify(p));
+    await setFiles('#smoke-film', [shot]);
+    const pixels = await ev(`(async () => {
+      const b = await createImageBitmap(document.getElementById('smoke-film').files[0]);
+      const c = document.createElement('canvas'); c.width = b.width; c.height = b.height;
+      const x = c.getContext('2d'); x.drawImage(b, 0, 0);
+      const d = x.getImageData(0, 0, b.width, b.height).data, box = { x0: 2, y0: 2, x1: -1, y1: -1 };
+      for (let y = 1; y < b.height - 1; y++) for (let xx = 1; xx < b.width - 1; xx++) {
+        const i = 4 * (y * b.width + xx);
+        if ((d[i] + d[i + 1] + d[i + 2]) / 3 >= 225) { box.x0 = Math.min(box.x0, xx / b.width); box.y0 = Math.min(box.y0, y / b.height); box.x1 = Math.max(box.x1, xx / b.width); box.y1 = Math.max(box.y1, y / b.height); }
+      }
+      return { box, spots: ${JSON.stringify(grid)}.map(([fx, fy]) => Array.from(x.getImageData(Math.min(b.width - 1, Math.floor(fx * b.width)), Math.min(b.height - 1, Math.floor(fy * b.height)), 1, 1).data)) };
+    })()`);
+    const off = grid.filter((_, i) => !near(pixels.spots[i].slice(0, 3), preview.spots[i]) || pixels.spots[i][3] !== 255);
+    check(near(pixels.spots[0].slice(0, 3), [0, 0, 224]) && off.length === 0, what + ': the snapshot differs from the preview at ' + JSON.stringify(off) + ': ' + JSON.stringify({ pixels: pixels.spots.slice(0, 6), preview: preview.spots.slice(0, 6) }));
+    // The title is in the snapshot where the preview has it.
+    check(!!words && pixels.box.x1 > pixels.box.x0 && ['x0', 'y0', 'x1', 'y1'].every((k) => Math.abs(pixels.box[k] - words[k]) < 0.02), what + ': the title is at ' + JSON.stringify(pixels.box) + ' in the snapshot, and at ' + JSON.stringify(words) + ' in the preview');
+    await sleep(300);
+    check(!(await ev(inPage.status)).startsWith('Export failed'), what + ': the snapshot failed: ' + await ev(inPage.status));
+
+    /* The sound alone: a 16-bit WAV file of the mix, and nothing where there is nothing to hear. */
+    const exportAs = async (label, kind, name, wait = 60000) => {
+      await click('button[data-cmd="export"]');
+      await until(`document.getElementById('export-dialog').open && !document.getElementById('export-options').hidden`, 20000, label + ': the export dialog to open');
+      await click(`input[name="export-kind"][value="${kind}"]`);
+      await until(`document.getElementById('export-start').textContent === ${JSON.stringify({ wav: 'Export audio', gif: 'Export GIF', mp4: 'Export MP4' }[kind])}`, 10000, label + ': the button to name the kind');
+      await click('#export-start');
+      return name ? download(seen, name, wait) : null;
+    };
+    const wavFile = await exportAs(what + ' wav', 'wav', 'ssve-audio.wav');
+    await until(exportClosed, 20000, what + ': the WAV export to end');
+    {
+      const b = fs.readFileSync(wavFile), s = await state(), frames = Math.ceil((s.duration * 48000) / SECOND);
+      check(b.toString('latin1', 0, 4) === 'RIFF' && b.toString('latin1', 8, 12) === 'WAVE' && b.toString('latin1', 12, 16) === 'fmt ' && b.toString('latin1', 36, 40) === 'data', what + ': the WAV file has the wrong head');
+      check(b.readUInt16LE(20) === 1 && b.readUInt16LE(22) === 2 && b.readUInt32LE(24) === 48000 && b.readUInt16LE(34) === 16, what + ': the WAV file is not 16-bit PCM stereo at 48 kHz');
+      check(b.readUInt32LE(40) === frames * 4 && b.length === 44 + frames * 4 && b.readUInt32LE(4) === b.length - 8, what + ': the WAV file is ' + b.length + ' bytes for ' + frames + ' frames');
+      const sample = (i) => b.readInt16LE(44 + 4 * i);
+      const rms = (from, to) => { let sum = 0; for (let i = Math.floor(from * 48000); i < Math.floor(to * 48000); i++) sum += sample(i) * sample(i); return Math.sqrt(sum / ((to - from) * 48000)) / 32768; };
+      const goertzel = (hz, from, to) => {
+        const k = 2 * Math.cos((2 * Math.PI * hz) / 48000), a = Math.floor(from * 48000), z = Math.floor(to * 48000);
+        let s1 = 0, s2 = 0;
+        for (let i = a; i < z; i++) { const s0 = sample(i) / 32768 + k * s1 - s2; s2 = s1; s1 = s0; }
+        return (2 * Math.sqrt(Math.max(0, s1 * s1 + s2 * s2 - k * s1 * s2))) / (z - a);
+      };
+      const heard = { early: rms(0.3, 2.7), late: rms(3.5, 4.8), tone: goertzel(990, 0.3, 2.7), other: goertzel(440, 0.3, 2.7) };
+      results[what] = { preview: preview.like, title: pixels.box, bitrates: asked, wav: heard, wavBytes: b.length };
+      check(heard.early > 0.05 && heard.late < 0.001 && heard.tone > 0.1 && heard.other < 0.2 * heard.tone, what + ': the WAV file holds ' + JSON.stringify(heard));
+    }
+    // Mute the only track with sound: there is nothing to export, and the page says so without saving a file.
+    await toEditor();
+    await clickAt(await onHeader('music-1', true));
+    await did(`s.tracks.find((t) => t.id === 'music-1').muted`, what + ': the music track to be muted');
+    const before = downloaded.size;
+    await exportAs(what + ' silent', 'wav', null);
+    await until(`${inPage.status} === ${JSON.stringify(message.silent)}`, 20000, what + ': the status to say that there is no sound to export');
+    await until(exportClosed, 20000, what + ': the silent export to end');
+    await sleep(500);
+    check(downloaded.size === before, what + ': a silent film saved a sound file');
+    await clickAt(await onHeader('music-1', true));
+    await did(`!s.tracks.find((t) => t.id === 'music-1').muted`, what + ': the music track to be unmuted');
+
+    /* The animated GIF: 10 frames a second at 480 wide, drawn as the film is, and looping. */
+    await ev(`(async () => { ${inPage.choose}('file-input', [await ${inPage.png}('green.png', '#00c000')]); })()`);
+    await did('s.clips === 4 && s.duration === 10000000', what + ': the green picture to be added after the blue one', 30000);
+    const gifFile = await exportAs(what + ' gif', 'gif', 'ssve-export.gif', 120000);
+    await until(exportClosed, 20000, what + ': the GIF export to end');
+    {
+      const b = fs.readFileSync(gifFile), g = { head: b.toString('latin1', 0, 6), width: b.readUInt16LE(6), height: b.readUInt16LE(8), frames: 0, delays: [], loop: -1, end: false };
+      let at = 13 + (b[10] & 0x80 ? 3 * (1 << ((b[10] & 7) + 1)) : 0);
+      const skip = () => { while (b[at]) at += b[at] + 1; at++; };
+      while (at < b.length) {
+        const kind = b[at++];
+        if (kind === 0x3b) { g.end = at === b.length; break; }
+        if (kind === 0x21) {
+          const label = b[at++];
+          if (label === 0xf9) g.delays.push(b.readUInt16LE(at + 2));
+          if (label === 0xff && b.toString('latin1', at + 1, at + 12) === 'NETSCAPE2.0') g.loop = b.readUInt16LE(at + 14);
+          skip();
+        } else if (kind === 0x2c) {
+          g.frames++;
+          const flags = b[at + 8];
+          at += 9 + (flags & 0x80 ? 3 * (1 << ((flags & 7) + 1)) : 0) + 1;
+          skip();
+        } else throw new Error('a GIF with a block of kind ' + kind);
+      }
+      check(g.head === 'GIF89a' && g.width === 480 && g.height === 270 && g.frames === 100 && g.delays.length === 100 && g.delays.every((d) => d === 10) && g.loop === 0 && g.end,
+        what + ': the GIF is ' + JSON.stringify({ ...g, delays: g.delays.length }));
+      await setFiles('#smoke-film', [gifFile]);
+      const frames = await ev(`(async () => {
+        const d = new ImageDecoder({ data: await document.getElementById('smoke-film').files[0].arrayBuffer(), type: 'image/gif' });
+        await d.tracks.ready;
+        const out = { count: d.tracks.selectedTrack.frameCount, colors: [] };
+        const c = document.createElement('canvas'); c.width = 480; c.height = 270; const x = c.getContext('2d', { willReadFrequently: true });
+        for (const i of [0, 24, 49, 50, 75, 99]) {
+          const { image } = await d.decode({ frameIndex: i });
+          x.drawImage(image, 0, 0); image.close();
+          out.colors.push([[0.05, 0.05], [0.95, 0.95], [0.5, 0.05]].map(([fx, fy]) => Array.from(x.getImageData(Math.floor(fx * 480), Math.floor(fy * 270), 1, 1).data.slice(0, 3))));
+        }
+        return out;
+      })()`);
+      const blue = [0, 0, 224], green = [0, 192, 0];
+      check(frames.count === 100 && frames.colors.slice(0, 3).every((c) => c.every((v) => near(v, blue))) && frames.colors.slice(3).every((c) => c.every((v) => near(v, green))), what + ': the frames of the GIF are ' + JSON.stringify(frames));
+      results[what].gif = { ...g, delays: g.delays.length, bytes: b.length, colors: frames.colors[0][0] };
+    }
+
+    /* A film of more than thirty seconds is refused as a GIF, in words, before anything is made. */
+    await ev(`(async () => {
+      const files = [];
+      for (const [i, color] of ['#c00000', '#00c0c0', '#c0c000', '#8000c0', '#c08000'].entries()) files.push(await ${inPage.png}('long-' + i + '.png', color));
+      ${inPage.choose}('file-input', files);
+    })()`);
+    await did('s.clips === 9 && s.duration === 35000000', what + ': five more pictures to make the film 35 seconds long', 60000);
+    await click('button[data-cmd="export"]');
+    await until(`document.getElementById('export-dialog').open && !document.getElementById('export-options').hidden`, 20000, what + ': the export dialog to open');
+    await click('input[name="export-kind"][value="gif"]');
+    await until(`document.getElementById('export-plan').textContent === ${JSON.stringify(message.long)} && document.getElementById('export-start').disabled`, 10000, what + ': the dialog to refuse the GIF of a long film: ' + await ev(`document.getElementById('export-plan').textContent`));
+    check(await ev(`document.getElementById('export-grades').hidden === true && document.getElementById('export-sizes').hidden === false`), what + ': a GIF offers a quality');
+    const refused = downloaded.size;
+    await ev(`SSVEGo.setFormat(1920, 1080)`); // the dialog is open: the film does not change its length
+    await click('#export-start'); // a disabled button does nothing
+    await sleep(300);
+    check(downloaded.size === refused && await ev(`document.getElementById('export-dialog').open`), what + ': a disabled Export GIF did something');
+    // In Spanish, the same words; and the sound alone is not held to the limit.
+    await ev(`(() => { const s = document.getElementById('lang'); s.value = 'es'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await did(`s.language === 'es'`, what + ': to switch to Spanish');
+    await click('input[name="export-kind"][value="mp4"]');
+    await click('input[name="export-kind"][value="gif"]');
+    await until(`document.getElementById('export-plan').textContent === 'La exportación a GIF está limitada a 30 segundos: recorta tu línea de tiempo o exporta a MP4.'`, 10000, what + ': the limit of a GIF in Spanish: ' + await ev(`document.getElementById('export-plan').textContent`));
+    await ev(`(() => { const s = document.getElementById('lang'); s.value = 'en'; s.dispatchEvent(new Event('change', { bubbles: true })); localStorage.removeItem('ssve-lang'); })()`);
+    await did(`s.language === 'en'`, what + ': to switch back to English');
+    await click('input[name="export-kind"][value="wav"]');
+    await until(`!document.getElementById('export-start').disabled && document.getElementById('export-grades').hidden && document.getElementById('export-captions').hidden`, 10000, what + ': the sound alone to be offered for a long film');
+    await click('input[name="export-kind"][value="mp4"]');
+    await click('#export-close');
+    await until(exportClosed, 10000, what + ': Close to close the export');
+    results[what].long = { message: message.long };
   }
 }
 

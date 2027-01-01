@@ -144,6 +144,15 @@ func (h *Host) Export() error {
 	return nil
 }
 
+// Snapshot implements editor.Host. The page answers with why it cannot
+// save the frame, or with nothing and saves it.
+func (h *Host) Snapshot() error {
+	if why := h.call("snapshot"); why.Type() == js.TypeString && why.String() != "" {
+		return errors.New(why.String())
+	}
+	return nil
+}
+
 // Status implements editor.Host.
 func (h *Host) Status(msg string) { h.call("status", msg) }
 

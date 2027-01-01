@@ -28,6 +28,7 @@ type fakeHost struct {
 	subtitlePicks int
 	projectPicks  int
 	exports       int
+	snapshots     int
 	savedName     string
 	saved         []byte
 	rect          [4]float32
@@ -50,6 +51,7 @@ func (f *fakeHost) PickMedia() error                { f.mediaPicks++; return f.f
 func (f *fakeHost) PickSubtitles() error            { f.subtitlePicks++; return f.fail }
 func (f *fakeHost) PickProject() error              { f.projectPicks++; return f.fail }
 func (f *fakeHost) Export() error                   { f.exports++; return f.fail }
+func (f *fakeHost) Snapshot() error                 { f.snapshots++; return f.fail }
 func (f *fakeHost) Status(msg string)               { f.statuses = append(f.statuses, msg) }
 func (f *fakeHost) Toolbar(t Toolbar)               { f.toolbars = append(f.toolbars, t) }
 func (f *fakeHost) Help() bool                      { f.helps++; return f.hasHelp }
@@ -1271,6 +1273,34 @@ func TestExportLocksTheProject(t *testing.T) {
 	}
 }
 
+func TestSnapshot(t *testing.T) {
+	// A film with nothing in it has no frame to keep: the host is not asked.
+	e, eh, _ := fresh(t)
+	if err := e.Command(CmdSnapshot); err != nil || eh.snapshots != 0 || e.Status() != "Nothing to snapshot yet: add a clip first." {
+		t.Fatalf("empty: %d %q %v", eh.snapshots, e.Status(), err)
+	}
+	c, h, _ := loaded(t)
+	c.Snapshot()
+	if h.snapshots != 1 {
+		t.Fatalf("snapshots %d", h.snapshots)
+	}
+	// A host that cannot says why.
+	h.fail = errors.New("the page cannot draw")
+	c.Snapshot()
+	if h.snapshots != 2 || c.Status() != "The page cannot draw." {
+		t.Fatalf("%d %q", h.snapshots, c.Status())
+	}
+	h.fail = nil
+	// Not while the film is being made: the page is busy with its frames.
+	if _, err := c.ExportBegin(); err != nil {
+		t.Fatal(err)
+	}
+	c.Snapshot()
+	if h.snapshots != 2 || c.Status() != "An export is already running." {
+		t.Fatalf("%d %q", h.snapshots, c.Status())
+	}
+}
+
 func TestManyMissingFilesAreSummed(t *testing.T) {
 	c, h, _ := fresh(t)
 	var list []Media
@@ -1315,6 +1345,7 @@ func TestCommands(t *testing.T) {
 		{CmdLoad, func() bool { return h.projectPicks == 1 }},
 		{CmdSave, func() bool { return h.savedName != "" }},
 		{CmdExport, func() bool { return h.exports == 1 }},
+		{CmdSnapshot, func() bool { return h.snapshots == 1 }},
 		{CmdZoomIn, func() bool { return c.Geometry().PxPerSec == 75 }},
 		{CmdZoomOut, func() bool { return c.Geometry().PxPerSec == 60 }},
 		{CmdEnd, func() bool { return c.Playhead() == 20*sec }},

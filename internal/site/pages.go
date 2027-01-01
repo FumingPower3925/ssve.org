@@ -8,6 +8,7 @@ import (
 	g "maragu.dev/gomponents"
 	. "maragu.dev/gomponents/html"
 
+	"github.com/FumingPower3925/ssve.org/internal/export"
 	"github.com/FumingPower3925/ssve.org/internal/i18n"
 	"github.com/FumingPower3925/ssve.org/internal/palette"
 )
@@ -105,7 +106,7 @@ var (
 	toolPlay     = tool{cmd: "play", label: "Play", hint: "Play or pause (Space)"}
 	toolsHistory = []tool{{cmd: "undo", label: "Undo", hint: "Undo (Ctrl/⌘ Z)", idle: true}, {cmd: "redo", label: "Redo", hint: "Redo (Ctrl/⌘ Shift Z)", idle: true}}
 	toolsProject = []tool{{cmd: "save", label: "Save project", hint: "Save the project as a file (Ctrl/⌘ S)"}, {cmd: "load", label: "Load project", hint: "Open a project file"}}
-	toolExport   = tool{cmd: "export", label: "Export MP4", hint: "Export the video as an MP4"}
+	toolExport   = tool{cmd: "export", label: "Export…", hint: "Export as MP4, audio only or an animated GIF"}
 )
 
 // formats are the sizes of film the export offers: those of
@@ -122,10 +123,21 @@ var formats = []struct {
 	{"Portrait 4:5", 1080, 1350, "r45"},
 }
 
-// qualities are how finely the film is encoded (bridge.js: QUALITY).
-var qualities = []struct{ value, name, hint string }{
-	{"standard", "Standard", "Smaller file"},
-	{"high", "High", "Sharper picture"},
+// qualities are how finely an MP4 is encoded (bridge.js: QUALITY, and
+// internal/export: Preset, which holds the numbers). Each says its bitrate
+// under its name, written by the script for the size of film chosen.
+var qualities = []struct{ value, name string }{
+	{string(export.Compact), "Compact"},
+	{string(export.Web), "Web"},
+	{string(export.High), "High"},
+}
+
+// kinds are what the dialog makes: the film, the sound of it alone, or a
+// short animated picture of it. The second line is the file it writes.
+var kinds = []struct{ value, name, file string }{
+	{"mp4", "Video", "MP4 · H.264"},
+	{"wav", "Audio only", "WAV · 16-bit"},
+	{"gif", "Animated GIF", "GIF · 10 fps"},
 }
 
 // page is what the head of a page says about it.
@@ -352,7 +364,7 @@ func landingPage(r refs) ([]byte, error) {
 						feature(4, "Titles", "Clean text over the picture",
 							"Titles in three sizes, three positions and five colors, with a readable backdrop and soft fades."),
 						feature(5, "Export", "MP4 in five formats",
-							"1080p, 720p, vertical, square or 4:5 portrait, in two qualities. WebCodecs H.264 + AAC/Opus, encoded on your device."),
+							"1080p, 720p, vertical, square or 4:5 portrait, in three quality presets. WebCodecs H.264 + AAC/Opus, encoded on your device."),
 						feature(6, "Projects", "A project is a small file",
 							"Save a project as a JSON file and keep it. Open it later, add the same media files, and they are linked again."),
 					),
@@ -448,8 +460,13 @@ func editorPage(r refs) ([]byte, error) {
 			I(Class("ar "+f.shape)), B(words(f.name)), Small(g.Text(fmt.Sprintf("%d × %d", f.width, f.height)))))
 	}
 	grades := make(g.Group, 0, len(qualities))
-	for i, q := range qualities {
-		grades = append(grades, choice("export-quality", q.value, "plain", i == 0, B(words(q.name)), Small(words(q.hint))))
+	for _, q := range qualities {
+		grades = append(grades, choice("export-quality", q.value, "plain", q.value == string(export.DefaultPreset),
+			B(words(q.name)), Small(Data("bitrate", q.value), g.Text("–"))))
+	}
+	makes := make(g.Group, 0, len(kinds))
+	for i, k := range kinds {
+		makes = append(makes, choice("export-kind", k.value, "plain", i == 0, B(words(k.name)), Small(g.Text(k.file))))
 	}
 
 	return render(Doctype(HTML(Lang("en"),
@@ -499,11 +516,12 @@ func editorPage(r refs) ([]byte, error) {
 			// The export is one dialog in two steps: what film to make, then
 			// the making of it.
 			Dialog(ID("export-dialog"), Aria("labelledby", "export-title"),
-				H2(ID("export-title"), words("Export MP4")),
+				H2(ID("export-title"), words("Export")),
 				Div(ID("export-options"),
-					FieldSet(Class("opts"), Legend(words("Format")), sizes),
-					FieldSet(Class("opts"), Legend(words("Quality")), grades),
-					FieldSet(Class("opts sub-opts"), Legend(words("Captions")),
+					FieldSet(Class("opts three"), Legend(words("Export as")), makes),
+					FieldSet(ID("export-sizes"), Class("opts"), Legend(words("Format")), sizes),
+					FieldSet(ID("export-grades"), Class("opts three"), Legend(words("Quality")), grades),
+					FieldSet(ID("export-captions"), Class("opts sub-opts"), Legend(words("Captions")),
 						Label(Class("chk"),
 							Input(ID("export-burn-captions"), Type("checkbox"), Checked()),
 							Span(words("Burn in captions")),
@@ -517,7 +535,7 @@ func editorPage(r refs) ([]byte, error) {
 					P(ID("export-plan"), Class("muted")),
 					P(Class("end"),
 						Button(ID("export-close"), Type("button"), words("Close")),
-						Button(ID("export-start"), Type("button"), Class("primary"), AutoFocus(), words("Export MP4")),
+						Button(ID("export-start"), Type("button"), Class("primary"), AutoFocus(), g.Text("Export MP4")),
 					),
 				),
 				Div(ID("export-run"), TabIndex("-1"), g.Attr("hidden"),

@@ -27,6 +27,7 @@ var (
 	ErrNoVoice     = errors.New("voice-over recording needs the browser build of SSVE (it records from the microphone of the browser)")
 	ErrNoPeak      = errors.New("normalizing needs the browser build of SSVE (it measures the decoded sound of the media)")
 	ErrNoExport    = errors.New("MP4 export needs the browser build (WebCodecs): this desktop build edits and saves projects only")
+	ErrNoSnapshot  = errors.New("saving a frame as a PNG needs the browser build of SSVE")
 )
 
 // Host is a desktop window with no page around it.
@@ -110,6 +111,9 @@ func (h *Host) PickSubtitles() error { return ErrNoSubtitles }
 
 // Export implements editor.Host.
 func (h *Host) Export() error { return ErrNoExport }
+
+// Snapshot implements editor.Host.
+func (h *Host) Snapshot() error { return ErrNoSnapshot }
 
 func (h *Host) path() string { return filepath.Join(h.dir, project.FileName) }
 

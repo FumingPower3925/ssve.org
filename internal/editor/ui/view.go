@@ -709,9 +709,10 @@ func (v *view) playWidth() float32 {
 // the button that fits the film.
 func (v *view) transportSays(room float32) says {
 	// What is there whatever it says: the edge and the padding of its
-	// panel, three marks, the clock with the room before it, the two
-	// buttons that zoom, and the gaps between ten things.
-	need := float32(panelEdge + 3*markW + 6 + clockW + 2*zoomW + 9*transportGap)
+	// panel, four marks (the snapshot is one), the clock with the room
+	// before it, the two buttons that zoom, and the gaps between eleven
+	// things.
+	need := float32(panelEdge + 4*markW + 6 + clockW + 2*zoomW + 10*transportGap)
 	fit := v.wide(v.t("Fit"), 12, s.Regular) + 2*(1+10)
 	name := caps(v.t("Zoom"))
 	zoom := v.wide(name, 10.5, s.Semibold) + 1.1*float32(len([]rune(name))) + transportGap
@@ -727,14 +728,18 @@ func (v *view) transportSays(room float32) says {
 }
 
 // transport is the bar under the stage: to the start, a frame back, play
-// or pause, a frame on, the time, and the zoom of the timeline. It says as
+// or pause, a frame on, a snapshot of the frame, the time, and the zoom of the timeline. It says as
 // much as the width of the window leaves it room for (transportSays), and
 // is made anew when that changes.
 func (v *view) transport(size gui.Reader[gui.Size]) {
 	c := v.c
-	glyph := func(svg *gui.SVG, label, tip string, do func()) {
-		gui.Button("").Label(label).Tooltip(tip).Style(s.Of(compact, s.Padding(5, 7))).OnClick(do).
-			Children(func() { gui.Icon(svg).Style(s.Of(s.Width(16), s.Height(16))) })
+	// A mark of the transport is a button of an icon; where the room is
+	// least, its padding is narrower.
+	glyphs := func(pad float32) func(*gui.SVG, string, string, func()) {
+		return func(svg *gui.SVG, label, tip string, do func()) {
+			gui.Button("").Label(label).Tooltip(tip).Style(s.Of(compact, s.Padding(5, pad))).OnClick(do).
+				Children(func() { gui.Icon(svg).Style(s.Of(s.Width(16), s.Height(16))) })
+		}
 	}
 	playing := func() bool { v.transportSig.Get(); return c.Playing() }
 	name := func() string {
@@ -744,6 +749,10 @@ func (v *view) transport(size gui.Reader[gui.Size]) {
 		return v.t("Play")
 	}
 	gui.DynamicOn(func() says { return v.transportSays(stageWidth(size.Get().Width)) }, func(sy says) {
+		glyph := glyphs(7)
+		if sy == saysMarks {
+			glyph = glyphs(5)
+		}
 		gui.Row().Style(s.Of(rowStyle, panel, s.Width(s.Fill), s.Padding(8, panelPad), s.Gap(transportGap))).Children(func() {
 			glyph(iconStart, v.t("Go to start"), v.t("Go to the start (Home)"), c.Home)
 			glyph(iconBack, v.t("Step back"), v.t("Back one frame (Left)"), func() { c.StepFrames(-1) })
@@ -765,6 +774,7 @@ func (v *view) transport(size gui.Reader[gui.Size]) {
 					}
 				})
 			glyph(iconForward, v.t("Step forward"), v.t("Forward one frame (Right)"), func() { c.StepFrames(1) })
+			glyph(iconSnapshot, v.t("Snapshot"), v.t("Save this frame as a PNG image"), c.Snapshot)
 			gui.Box().Style(s.Width(6))
 			v.clock()
 			gui.Spacer()

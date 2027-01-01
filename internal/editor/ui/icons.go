@@ -25,6 +25,8 @@ var (
 	iconBack    = line("M14.5 6l-6 6 6 6")
 	iconForward = line("M9.5 6l6 6-6 6")
 	iconRemove  = line("M7 7l10 10M17 7L7 17")
+	// Keeping the frame as a picture: a camera.
+	iconSnapshot = icon(stroke("M4 8h3.2l1.5-2.5h6.6L16.8 8H20v11H4z") + stroke("M12 16.6a3.1 3.1 0 1 0 0-6.2 3.1 3.1 0 0 0 0 6.2z"))
 	// The whole film between the two edges of the timeline.
 	iconFit = line("M4 5v14M20 5v14M8 12h8M10.5 9.5L8 12l2.5 2.5M13.5 9.5L16 12l-2.5 2.5")
 

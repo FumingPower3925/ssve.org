@@ -60,7 +60,7 @@
   <tr>
     <td width="42%" valign="middle">
       <h3>Multi-track, 11 languages, zero uploads</h3>
-      <p>Stack unlimited video, audio, music, and text tracks with automatic <code>AUDIO</code> / <code>MUSIC</code> detection, one-click Title, Lower third and Caption presets for text (multi-line, aligned, on a pill or accent bar, with fades), dark and light themes, and instant switching across 11 languages. Export H.264 MP4s locally with WebCodecs — <strong>0 bytes ever leave your browser</strong>.</p>
+      <p>Stack unlimited video, audio, music, and text tracks with automatic <code>AUDIO</code> / <code>MUSIC</code> detection, one-click Title, Lower third and Caption presets for text (multi-line, aligned, on a pill or accent bar, with fades), dark and light themes, and instant switching across 11 languages. Export H.264 MP4s locally with WebCodecs in Compact, Web or High quality, or keep a PNG snapshot of any frame, the audio mix as a WAV file, or a short looping GIF — <strong>0 bytes ever leave your browser</strong>.</p>
     </td>
     <td width="58%" valign="middle">
       <img src="docs/assets/demos/multitrack-and-languages.gif" alt="Filtering audio and music cards, adding tracks, toggling light and dark themes, and switching languages live" width="100%" />

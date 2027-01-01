@@ -179,6 +179,7 @@ dialog h2{margin:0 0 14px;font-size:15px}dialog button{height:30px;padding:0 14p
 .end{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin:16px 0 0}.end .muted{margin-right:auto}
 #shortcuts{width:min(60rem,calc(100vw - 2rem))}#shortcuts .keys{columns:2 24rem;column-gap:32px}#shortcuts section{margin:0 0 14px}
 .opts{display:grid;grid-template-columns:1fr 1fr;gap:8px;min-width:0;margin:0 0 14px;padding:0;border:0}
+.opts[hidden]{display:none}.three{grid-template-columns:repeat(3,1fr)}
 .opts legend{margin:0 0 6px;padding:0;font:500 11px/1.6 MONO;letter-spacing:.1em;text-transform:uppercase;color:var(--mut)}
 .opt{position:relative;display:block;cursor:pointer}.opt input{position:absolute;opacity:0;pointer-events:none}
 .opt span{display:grid;grid-template-columns:auto 1fr;align-items:center;gap:0 10px;height:100%;padding:8px 10px;background:var(--bg);border:1px solid var(--line);border-radius:var(--r);transition:border-color .12s,box-shadow .12s}

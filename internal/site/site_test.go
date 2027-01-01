@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/FumingPower3925/ssve.org/internal/editor"
+	"github.com/FumingPower3925/ssve.org/internal/export"
 	"github.com/FumingPower3925/ssve.org/internal/i18n"
 	"github.com/FumingPower3925/ssve.org/internal/palette"
 	"github.com/FumingPower3925/ssve.org/internal/timeline"
@@ -221,7 +222,7 @@ func TestEditorPage(t *testing.T) {
 		`<input id="export-burn-captions" type="checkbox" checked>`,
 		`<button id="export-srt" type="button" data-t>Export .srt</button>`,
 		`<button id="export-vtt" type="button" data-t>Export .vtt</button>`,
-		`<button id="export-close" type="button" data-t>Close</button>`, `<button id="export-start" type="button" class="primary" autofocus data-t>Export MP4</button>`,
+		`<button id="export-close" type="button" data-t>Close</button>`, `<button id="export-start" type="button" class="primary" autofocus>Export MP4</button>`,
 		`<progress id="export-progress"`, `id="export-percent"`, `id="export-elapsed"`, `id="export-eta"`, `id="export-codec"`,
 		`<button id="export-cancel" type="button" data-t>Cancel</button>`,
 		`<button id="btn-theme" type="button"`, `<span id="theme-name">Auto</span>`, `<button id="btn-shortcuts" type="button"`,
@@ -236,7 +237,7 @@ func TestEditorPage(t *testing.T) {
 	}
 	// The bar is made of real buttons, each named by what it shows.
 	bar := map[string]string{editor.CmdOpen: "Open media", editor.CmdAddText: "Add text", editor.CmdPlay: "Play", editor.CmdUndo: "Undo", editor.CmdRedo: "Redo",
-		editor.CmdSave: "Save project", editor.CmdLoad: "Load project", editor.CmdExport: "Export MP4"}
+		editor.CmdSave: "Save project", editor.CmdLoad: "Load project", editor.CmdExport: "Export…"}
 	for cmd, label := range bar {
 		re := regexp.MustCompile(`<button type="button"[^>]* data-cmd="` + cmd + `">` + label + `</button>`)
 		tag := re.FindString(s)
@@ -286,7 +287,12 @@ func TestEditorPage(t *testing.T) {
 	if n := strings.Count(s, `name="export-format"`); n != len(editor.Formats()) {
 		t.Errorf("the export offers %d sizes; the editor has %d", n, len(editor.Formats()))
 	}
-	for _, want := range []string{`<input type="radio" name="export-quality" value="standard" checked>`, `<input type="radio" name="export-quality" value="high">`, "<b data-t>Standard</b>", "<b data-t>High</b>"} {
+	for _, want := range []string{
+		`<input type="radio" name="export-quality" value="compact">`, `<input type="radio" name="export-quality" value="web" checked>`, `<input type="radio" name="export-quality" value="high">`,
+		"<b data-t>Compact</b>", "<b data-t>Web</b>", "<b data-t>High</b>",
+		`<input type="radio" name="export-kind" value="mp4" checked>`, `<input type="radio" name="export-kind" value="wav">`, `<input type="radio" name="export-kind" value="gif">`,
+		"<b data-t>Video</b>", "<b data-t>Audio only</b>", "<b data-t>Animated GIF</b>",
+	} {
 		if !strings.Contains(s, want) {
 			t.Errorf("the export lacks %q", want)
 		}
@@ -549,10 +555,27 @@ func TestExportChoicesMatchTheEditor(t *testing.T) {
 	}
 	files := build(t)
 	bridge := string(files[one(t, files, `editor/bridge\..*\.js`)])
-	for _, q := range qualities {
-		if !regexp.MustCompile(`\b` + q.value + `: \{ bpp: `).MatchString(bridge) {
-			t.Errorf("bridge.js has no quality %q", q.value)
+	// The qualities are the presets of the export package, with its numbers.
+	if len(qualities) != len(export.Presets()) {
+		t.Errorf("the page offers %d qualities; the export package has %d presets", len(qualities), len(export.Presets()))
+	}
+	for i, q := range qualities {
+		if i >= len(export.Presets()) || q.value != string(export.Presets()[i]) {
+			t.Errorf("quality %q is not preset %d of the export package", q.value, i)
+			continue
 		}
+		p := export.Presets()[i]
+		want := fmt.Sprintf(`%s: { bpp: %g, sound: %d }`, q.value, p.BitsPerPixel(), p.SoundBitrate())
+		if !strings.Contains(bridge, want) {
+			t.Errorf("bridge.js does not say %q", want)
+		}
+	}
+	if q := string(export.DefaultPreset); !strings.Contains(string(files["editor/index.html"]), `name="export-quality" value="`+q+`" checked`) {
+		t.Errorf("the dialog does not start on the quality %q", q)
+	}
+	gif := fmt.Sprintf(`const GIF = { fps: %d, maxWidth: %d, maxSeconds: %d };`, export.GIFFPS, export.GIFMaxWidth, export.GIFMaxDuration/timeline.Second)
+	if !strings.Contains(bridge, gif) {
+		t.Errorf("bridge.js does not say %q", gif)
 	}
 	// The plate behind a text is the palette's, which checks that every
 	// colour of text reads on it.
@@ -579,7 +602,7 @@ func TestExportChoicesMatchTheEditor(t *testing.T) {
 		t.Errorf("bridge.js does not keep the text inside %s", inset)
 	}
 	// What the editor calls on the page, the page has.
-	for _, name := range []string{"status", "ready", "toolbar", "help", "bind", "reset", "pickMedia", "pickSubtitles", "pickProject", "saveFile", "placePreview", "present", "startExport", "projectChanged"} {
+	for _, name := range []string{"status", "ready", "toolbar", "help", "bind", "reset", "pickMedia", "pickSubtitles", "pickProject", "saveFile", "placePreview", "present", "startExport", "snapshot", "projectChanged"} {
 		if !strings.Contains(bridge, "SSVE."+name+" = entry(") {
 			t.Errorf("bridge.js has no SSVE.%s", name)
 		}
@@ -897,7 +920,7 @@ func TestThePagesSayWhatTheCatalogHas(t *testing.T) {
 	// What a script writes itself, it does not also leave for lang.js to
 	// write over.
 	editorPage := string(files["editor/index.html"])
-	for _, id := range []string{"btn-play", "status", "autosave-text", "recovery-text", "theme-name", "export-step", "export-summary", "export-plan", "fatal-text"} {
+	for _, id := range []string{"btn-play", "status", "autosave-text", "recovery-text", "theme-name", "export-start", "export-step", "export-summary", "export-plan", "fatal-text"} {
 		m := regexp.MustCompile(`<[a-z]+\b[^<>]*\sid="` + id + `"[^<>]*>`).FindString(editorPage)
 		if m == "" || marked(strings.TrimSuffix(m, ">"), "data-t") {
 			t.Errorf("the editor page's #%s is %q: a script writes it, and lang.js must not", id, m)

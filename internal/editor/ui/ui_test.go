@@ -34,6 +34,7 @@ type host struct {
 	rect               [4]float32
 	saved              []byte
 	picks, exports     int
+	snapshots          int
 	presented, resets  int
 	helps              int
 	status             string
@@ -61,6 +62,7 @@ func (h *host) PickMedia() error         { h.picks++; return nil }
 func (h *host) PickSubtitles() error     { h.picks++; return nil }
 func (h *host) PickProject() error       { h.picks++; return nil }
 func (h *host) Export() error            { h.exports++; return nil }
+func (h *host) Snapshot() error          { h.snapshots++; return nil }
 func (h *host) Status(msg string)        { h.status = msg }
 func (h *host) Toolbar(t editor.Toolbar) { h.toolbar = t }
 func (h *host) Help() bool               { h.helps++; return true }
@@ -265,7 +267,7 @@ func TestPanelsFitTheWindow(t *testing.T) {
 			}
 			rail := []string{say("Select"), say("Blade"), say("Snap"), say("Delete"), say("Add video track"), say("Add audio track"), say("Record voice")}
 			for _, name := range append([]string{
-				say("Preview"), say("Timeline"), say("Time"), say("Go to start"), say("Step back"), say("Play"), say("Step forward"),
+				say("Preview"), say("Timeline"), say("Time"), say("Go to start"), say("Step back"), say("Play"), say("Step forward"), say("Snapshot"),
 				say("Fit the timeline"), say("Zoom out"), say("Zoom in"), say("Open media…"), say("Search media"), say("Kind of media"),
 				say("Overlay text"), say("Volume of %s", "V1"), say("Mute %s", say("Music")),
 			}, rail...) {
@@ -300,7 +302,7 @@ func TestPanelsFitTheWindow(t *testing.T) {
 			// What the transport shows is inside its panel, which is as
 			// wide as the stage above it.
 			stage := named(t, tt, say("Preview")).Bounds
-			for _, name := range []string{say("Go to start"), say("Step back"), say("Play"), say("Step forward"), say("Time"), say("Fit the timeline"), say("Zoom out"), say("Zoom in")} {
+			for _, name := range []string{say("Go to start"), say("Step back"), say("Play"), say("Step forward"), say("Snapshot"), say("Time"), say("Fit the timeline"), say("Zoom out"), say("Zoom in")} {
 				if b := named(t, tt, name).Bounds; b.X < stage.X+panelEdge/2 || b.X+b.W > stage.X+stage.W-panelEdge/2 {
 					t.Errorf("%v × %v, %s: %s is at %v, outside the transport, which is from %v to %v", size.w, size.h, l, name, b, stage.X, stage.X+stage.W)
 				}
@@ -401,6 +403,9 @@ func TestViewShowsThePanels(t *testing.T) {
 	}
 	if err := tt.Click("Export"); err != nil || !tt.HasText("Nothing to export yet: add a clip first.") {
 		t.Fatalf("export: %v %q", err, c.Status())
+	}
+	if err := tt.Click("Snapshot"); err != nil || !tt.HasText("Nothing to snapshot yet: add a clip first.") || h.snapshots != 0 {
+		t.Fatalf("snapshot: %v %q %d", err, c.Status(), h.snapshots)
 	}
 	if got := tt.StaticEffects(); len(got) != 0 {
 		t.Errorf("effects that follow nothing: %v", got)

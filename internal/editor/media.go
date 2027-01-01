@@ -362,6 +362,23 @@ func (c *Controller) Export() {
 	}
 }
 
+// Snapshot asks the host to save the frame under the playhead as a PNG. A
+// film with nothing in it has no frame to keep.
+func (c *Controller) Snapshot() {
+	defer c.flush()
+	if c.session != nil {
+		c.say("An export is already running.")
+		return
+	}
+	if c.ed.Project().Duration() == 0 {
+		c.say("Nothing to snapshot yet: add a clip first.")
+		return
+	}
+	if err := c.host.Snapshot(); err != nil {
+		c.tell(c.sentence(err))
+	}
+}
+
 // ExportBegin freezes the project for an export with default options (captions
 // burned in) and locks it against changes until ExportEnd.
 func (c *Controller) ExportBegin() (*export.Session, error) {

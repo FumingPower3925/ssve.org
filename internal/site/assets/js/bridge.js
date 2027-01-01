@@ -1573,8 +1573,17 @@
   const BIG_FILM = 2048 * MIB; // a film above this is asked about before it is made
 
   // How finely a film is encoded: bits for each pixel of each frame, and
-  // bits a second for its sound. The dialog's choice of quality names one.
-  const QUALITY = { standard: { bpp: 0.12, sound: 128000 }, high: { bpp: 0.2, sound: 192000 } };
+  // bits a second for its sound. The dialog's choice of quality names one:
+  // compact for a message, web for the balance, high for the crispest
+  // picture. internal/export: Preset holds the same numbers, and a test
+  // holds the two to each other.
+  const QUALITY = { compact: { bpp: 0.06, sound: 96000 }, web: { bpp: 0.12, sound: 128000 }, high: { bpp: 0.22, sound: 192000 } };
+  // An animated GIF is short and small, so that the page never stalls making
+  // it: frames a second, the widest it is drawn, and the longest film it is
+  // made of (internal/export: GIFFPS, GIFMaxWidth and GIFMaxDuration).
+  const GIF = { fps: 10, maxWidth: 480, maxSeconds: 30 };
+  // A refusal is an outcome that says itself: no "Export failed" before it.
+  class Refusal extends Error {}
 
   const cancelled = () => new DOMException('The export was cancelled.', 'AbortError');
   const megabytes = (n) => decimal(n / 1048576, 1) + ' MB';
@@ -1809,6 +1818,68 @@
   // along the same curve the preview plays and the timeline draws.
   const ease = (x) => { x = Math.max(0, Math.min(1, x)); return x * x * (3 - 2 * x); };
 
+  // decodeSources decodes every source of the film's sound once, at the
+  // rate of the film. A file with no sound in it, as many videos, is not an
+  // error: its source is null.
+  async function decodeSources(plan, signal) {
+    const decoder = new OfflineAudioContext(CHANNELS, 1, RATE);
+    const sources = new Map();
+    for (const clip of plan.audio) {
+      if (signal.aborted) throw cancelled();
+      if (sources.has(clip.assetId)) continue;
+      const m = media.get(bound.get(clip.assetId));
+      let buffer = null;
+      try { if (m) buffer = await decoder.decodeAudioData(await m.file.arrayBuffer()); } catch (e) { /* no sound in it */ }
+      sources.set(clip.assetId, buffer);
+    }
+    return sources;
+  }
+
+  // mixSlice mixes n frames of the film's sound from frame `from`, as the
+  // editor planned it: each clip at its place, speed, gain and fades (track
+  // volume, mute and solo are in the plan already). It answers the left and
+  // right channel, kept inside -1 to 1.
+  function mixSlice(plan, sources, from, n) {
+    const left = new Float32Array(n), right = new Float32Array(n);
+    for (const clip of plan.audio) {
+      const buffer = sources.get(clip.assetId);
+      if (!buffer) continue;
+      const spd = clip.speed > 0 ? clip.speed : 1;
+      const cStart = Math.round((clip.start * RATE) / US);
+      const cEnd = Math.round(((clip.start + clip.duration) * RATE) / US);
+      const i0 = Math.max(from, cStart), i1 = Math.min(from + n, cEnd);
+      if (i0 >= i1) continue;
+      const srcL = buffer.getChannelData(0);
+      const srcR = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : srcL;
+      const srcLen = srcL.length;
+      const inPos = (clip.in * RATE) / US;
+      const dSec = clip.duration / US, fiSec = clip.fadeIn / US, foSec = clip.fadeOut / US;
+      for (let sample = i0; sample < i1; sample++) {
+        const dt = sample - cStart;
+        const pos = inPos + dt * spd;
+        const idx = Math.floor(pos);
+        if (idx < 0 || idx >= srcLen) continue;
+        const frac = pos - idx;
+        const next = idx + 1 < srcLen ? idx + 1 : idx;
+        const sL = srcL[idx] + (srcL[next] - srcL[idx]) * frac;
+        const sR = srcR[idx] + (srcR[next] - srcR[idx]) * frac;
+        const u = dt / RATE;
+        let a = 1;
+        if (fiSec > 0 && u < fiSec) a = u / fiSec;
+        if (foSec > 0 && dSec - u < foSec) a = Math.min(a, (dSec - u) / foSec);
+        const g = clip.gain * (a < 1 ? ease(a) : 1);
+        const o = sample - from;
+        left[o] += sL * g;
+        right[o] += sR * g;
+      }
+    }
+    for (let i = 0; i < n; i++) {
+      if (left[i] > 1) left[i] = 1; else if (left[i] < -1) left[i] = -1;
+      if (right[i] > 1) right[i] = 1; else if (right[i] < -1) right[i] = -1;
+    }
+    return [left, right];
+  }
+
   // encodeSound mixes the sound of the film as the editor planned it, a
   // slice at a time, and encodes it. It answers the chunks and what a
   // player needs to decode them, or null for a film whose sources hold no
@@ -1819,18 +1890,7 @@
       if (signal.aborted) throw cancelled();
       if (state.failure) throw state.failure;
     };
-    // Every source decoded once, at the rate of the film. A file with no
-    // sound in it, as many videos, is not an error.
-    const decoder = new OfflineAudioContext(CHANNELS, 1, RATE);
-    const sources = new Map();
-    for (const clip of plan.audio) {
-      check();
-      if (sources.has(clip.assetId)) continue;
-      const m = media.get(bound.get(clip.assetId));
-      let buffer = null;
-      try { if (m) buffer = await decoder.decodeAudioData(await m.file.arrayBuffer()); } catch (e) { /* no sound in it */ }
-      sources.set(clip.assetId, buffer);
-    }
+    const sources = await decodeSources(plan, signal);
     if (!Array.from(sources.values()).some(Boolean)) return null;
 
     const store = new Store();
@@ -1854,43 +1914,7 @@
       for (let from = 0; from < total; from += SLICE) {
         check();
         const n = Math.min(SLICE, total - from);
-        const left = new Float32Array(n), right = new Float32Array(n);
-        for (const clip of plan.audio) {
-          const buffer = sources.get(clip.assetId);
-          if (!buffer) continue;
-          const spd = clip.speed > 0 ? clip.speed : 1;
-          const cStart = Math.round((clip.start * RATE) / US);
-          const cEnd = Math.round(((clip.start + clip.duration) * RATE) / US);
-          const i0 = Math.max(from, cStart), i1 = Math.min(from + n, cEnd);
-          if (i0 >= i1) continue;
-          const srcL = buffer.getChannelData(0);
-          const srcR = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : srcL;
-          const srcLen = srcL.length;
-          const inPos = (clip.in * RATE) / US;
-          const dSec = clip.duration / US, fiSec = clip.fadeIn / US, foSec = clip.fadeOut / US;
-          for (let sample = i0; sample < i1; sample++) {
-            const dt = sample - cStart;
-            const pos = inPos + dt * spd;
-            const idx = Math.floor(pos);
-            if (idx < 0 || idx >= srcLen) continue;
-            const frac = pos - idx;
-            const next = idx + 1 < srcLen ? idx + 1 : idx;
-            const sL = srcL[idx] + (srcL[next] - srcL[idx]) * frac;
-            const sR = srcR[idx] + (srcR[next] - srcR[idx]) * frac;
-            const u = dt / RATE;
-            let a = 1;
-            if (fiSec > 0 && u < fiSec) a = u / fiSec;
-            if (foSec > 0 && dSec - u < foSec) a = Math.min(a, (dSec - u) / foSec);
-            const g = clip.gain * (a < 1 ? ease(a) : 1);
-            const o = sample - from;
-            left[o] += sL * g;
-            right[o] += sR * g;
-          }
-        }
-        for (let i = 0; i < n; i++) {
-          if (left[i] > 1) left[i] = 1; else if (left[i] < -1) left[i] = -1;
-          if (right[i] > 1) right[i] = 1; else if (right[i] < -1) right[i] = -1;
-        }
+        const [left, right] = mixSlice(plan, sources, from, n);
         for (let i = 0; i < n; i += BLOCK) {
           check();
           const m = Math.min(BLOCK, n - i), data = new Float32Array(m * CHANNELS);
@@ -1932,10 +1956,11 @@
   }
 
   // startExport is called by the editor when the user asks for the film.
-  // It answers why the film cannot be made here, or nothing, and asks what
-  // film to make.
+  // It answers why nothing can be made now, or nothing, and asks what to
+  // make: a film, its sound alone, or an animated GIF. A browser without
+  // WebCodecs still makes the last two.
   SSVE.startExport = entry(() => {
-    const why = exporting ? t('An export is already running.') : cannotExport();
+    const why = exporting ? t('An export is already running.') : '';
     if (!why) later(askExport);
     return why;
   });
@@ -1954,8 +1979,23 @@
   // quality is the one chosen in the dialog.
   function quality() {
     const r = document.querySelector('input[name="export-quality"]:checked');
-    return QUALITY[r ? r.value : ''] || QUALITY.standard;
+    return QUALITY[r ? r.value : ''] || QUALITY.web;
   }
+
+  // exportKind is what the dialog makes: "mp4", "wav" or "gif".
+  function exportKind() {
+    const r = document.querySelector('input[name="export-kind"]:checked');
+    return r ? r.value : 'mp4';
+  }
+
+  // gifSize is the size of the GIF of a film: no wider than GIF.maxWidth, in
+  // the shape of the film, each side even (internal/export: GIFSize).
+  function gifSize(W, H) {
+    if (W > GIF.maxWidth) { H = Math.round((H * GIF.maxWidth) / W); W = GIF.maxWidth; }
+    return [Math.max(2, W & ~1), Math.max(2, H & ~1)];
+  }
+
+  const gifTooLong = () => t('GIF export is limited to {0} seconds — trim your timeline or export MP4.', GIF.maxSeconds);
 
   // askExport opens the dialog at its first step. The size of the film is
   // the project's: choosing another one there changes the project at once,
@@ -1963,6 +2003,8 @@
   function askExport() {
     const dialog = $('export-dialog');
     if (exporting || dialog.open) return;
+    // Without WebCodecs there is no MP4: the dialog starts on the sound.
+    if (cannotExport() && exportKind() === 'mp4') document.querySelector('input[name="export-kind"][value="wav"]').checked = true;
     step('options');
     summarize();
     dialog.showModal();
@@ -1970,15 +2012,45 @@
 
   let summaries = 0; // counts them, to drop the late answer to an earlier one
 
-  // summarize writes under the choices what film they make: its size, rate
-  // and length, about how large the file will be, and what encodes it.
+  // summarize writes under the choices what they make: its size, rate and
+  // length, about how large the file will be, and what encodes it. It shows
+  // only the choices the kind of file has, and under each quality the
+  // bitrate it gives a video of the size chosen.
   async function summarize() {
     const mine = ++summaries;
     let s;
     try { s = go('state'); } catch (e) { return; }
     for (const r of document.querySelectorAll('input[name="export-format"]')) r.checked = r.value === s.width + 'x' + s.height;
+    const kind = exportKind();
+    $('export-sizes').hidden = kind === 'wav';
+    $('export-grades').hidden = kind !== 'mp4';
+    $('export-captions').hidden = kind === 'wav';
+    $('export-start').textContent = kind === 'wav' ? t('Export audio') : kind === 'gif' ? t('Export GIF') : t('Export MP4');
+    for (const small of document.querySelectorAll('small[data-bitrate]')) {
+      small.textContent = decimal(videoBits(s.width, s.height, s.fps, QUALITY[small.dataset.bitrate]) / 1e6, 1) + ' Mbps';
+    }
+    const length = span(s.duration / 1000);
+    if (kind === 'wav') {
+      $('export-summary').textContent = '48 kHz · 16-bit · ' + length + ' · ' + t('about {0}', megabytes((s.duration / US) * RATE * CHANNELS * 2));
+      $('export-plan').textContent = t('WAV sound, 16-bit stereo, mixed on this device.');
+      $('export-start').disabled = false;
+      return;
+    }
+    if (kind === 'gif') {
+      const [gw, gh] = gifSize(s.width, s.height), long = s.duration > GIF.maxSeconds * US;
+      $('export-summary').textContent = gw + ' × ' + gh + ' · ' + GIF.fps + ' fps · ' + length + ' · ' + t('about {0}', megabytes(Math.ceil((s.duration / US) * GIF.fps) * gw * gh * 0.2));
+      $('export-plan').textContent = long ? gifTooLong() : t('Looping animated GIF, made on this device.');
+      $('export-start').disabled = long;
+      return;
+    }
     const q = quality(), bytes = ((s.duration / US) * (videoBits(s.width, s.height, s.fps, q) + q.sound)) / 8;
-    $('export-summary').textContent = s.width + ' × ' + s.height + ' · ' + rate(s.fps) + ' · ' + span(s.duration / 1000) + ' · ' + t('about {0}', megabytes(bytes));
+    $('export-summary').textContent = s.width + ' × ' + s.height + ' · ' + rate(s.fps) + ' · ' + length + ' · ' + t('about {0}', megabytes(bytes));
+    const why = cannotExport();
+    if (why) {
+      $('export-plan').textContent = why;
+      $('export-start').disabled = true;
+      return;
+    }
     const [cfg, acfg] = await Promise.all([pickVideo(s.width, s.height, s.fps, q), pickAudio(q)]);
     if (mine !== summaries) return;
     $('export-plan').textContent = !cfg
@@ -1987,15 +2059,55 @@
     $('export-start').disabled = !cfg;
   }
 
-  // runExport makes the film: every frame drawn and encoded as H.264, the
-  // sound mixed and encoded, and the two written as an MP4 file whose head
-  // the editor lays out (internal/mp4mux). The editor freezes the project
-  // for it, and stays locked until muxAbort, which always comes.
+  // feeder gives the frames of a film the pictures they are drawn from, one
+  // element for each clip of a track, as the preview does: show answers, for
+  // the layers of a composed frame i, the element of each brought to the time
+  // the layer shows. close lets go of them all.
+  function feeder(signal) {
+    const elements = new Map(); // "key|track" -> {el, at}
+    const source = (layer, i) => {
+      const key = bound.get(layer.assetId), m = key && media.get(key);
+      if (!m || m.kind === 'audio') return null;
+      const k = key + '|' + slot(layer);
+      let e = elements.get(k);
+      if (!e) {
+        const el = m.kind === 'image' ? Object.assign(new Image(), { src: m.url }) : opened(m.url);
+        elements.set(k, (e = { el, at: i }));
+        // A long film goes through many files: those not used for a while let go of their decoder.
+        for (const [old, o] of Array.from(elements)) {
+          if (elements.size > POOL && o.at < i) { elements.delete(old); o.el.removeAttribute('src'); if (o.el.load) o.el.load(); }
+        }
+      }
+      e.at = i;
+      return e.el;
+    };
+    return {
+      async show(f, i) {
+        const shown = new Map();
+        for (const layer of f.videos) {
+          const el = source(layer, i);
+          if (!el) continue;
+          await seek(el, layer.sourceTime / US, signal);
+          shown.set(layer, el);
+        }
+        return shown;
+      },
+      close() {
+        for (const e of elements.values()) { e.el.removeAttribute('src'); if (e.el.load) e.el.load(); }
+        elements.clear();
+      },
+    };
+  }
+
+  // runExport makes what the dialog asks for: the film as an MP4, the sound
+  // of it as a WAV file, or a short animated GIF. The editor freezes the
+  // project for it, and stays locked until muxAbort, which always comes.
   async function runExport() {
     if (exporting) return;
+    const kind = exportKind();
     const abort = new AbortController(), signal = abort.signal;
     const dialog = $('export-dialog'), bar = $('export-progress');
-    const q = quality(), began = performance.now();
+    const began = performance.now();
     let framesBegan = 0, part; // when the frames began to be made, and how much of them is done
     // The time the export has taken, and about how long the frames still
     // take at the pace they had so far.
@@ -2013,159 +2125,430 @@
     };
     exporting = () => { progress(t('Cancelling…')); abort.abort(); };
     const clock = setInterval(times, 500);
-    const video = { failure: null, wake: null };
-    const elements = new Map(); // "key|track" -> {el, at}
-    let id = '', venc = null, outcome = '';
+    // What a kind of export is given, and what it leaves to be let go of.
+    const job = { kind, signal, abort: () => abort.abort(), progress, plan: null, id: '', q: quality(), closers: [], framesBegan: () => { framesBegan = performance.now(); } };
+    let outcome = '';
     try {
       step('run');
       $('export-codec').textContent = '–';
       progress(t('Getting ready…'));
       if (!dialog.open) dialog.showModal();
       $('export-run').focus(); // off the button that started it: Enter again must not cancel
+      if (kind === 'gif' && go('state').duration > GIF.maxSeconds * US) throw new Refusal(gifTooLong());
       const burnIn = !$('export-burn-captions') || $('export-burn-captions').checked;
-      const plan = go('exportBegin', burnIn);
-      id = plan.sessionId;
+      job.plan = go('exportBegin', burnIn);
+      job.id = job.plan.sessionId;
       lock(true);
-      const W = plan.width, H = plan.height, fps = plan.fpsNum / plan.fpsDen;
-      const cfg = await pickVideo(W, H, fps, q);
-      if (!cfg) throw new Error(t('this browser has no H.264 encoder for a video of {0} by {1}', W, H));
-      const encodes = (sound) => { $('export-codec').textContent = 'H.264' + (sound ? ' + ' + soundName(sound) : '') + ' · ' + W + ' × ' + H + ' · ' + rate(fps); };
-
-      // What the film will lack, or cost, is asked before the work starts.
-      const doubts = [];
-      let acfg = null, silent = '';
-      if (plan.audio.length) {
-        acfg = await pickAudio(q);
-        if (!acfg) silent = t('this browser cannot encode sound (AAC or Opus)');
-        else if (soundBytes(plan) > SOUND_BUDGET) { acfg = null; silent = t('its sound is too long to mix in memory'); }
-        if (silent) doubts.push(t('The video will have no sound: {0}.', silent));
-      }
-      const size = ((plan.durationUs / US) * (cfg.bitrate + (acfg ? acfg.bitrate : 0))) / 8;
-      if (size > BIG_FILM) doubts.push(t('The video will be about {0}, kept in memory until it is saved.', megabytes(size)));
-      if (doubts.length && !window.confirm(doubts.join('\n') + '\n\n' + t('Export anyway?'))) { abort.abort(); throw cancelled(); }
-      encodes(acfg);
-
-      let audio = null;
-      if (acfg) {
-        progress(t('Mixing the sound…'));
-        try {
-          audio = await encodeSound(plan, acfg, signal);
-        } catch (e) {
-          if (signal.aborted) throw e;
-          silent = t('the sound could not be encoded ({0})', reason(e));
-        }
-        if (!audio) encodes(null);
-      }
-
-      const frames = new Store();
-      let avcc = null, color = null, last = -1;
-      venc = new VideoEncoder({
-        output: (chunk, meta) => {
-          try {
-            const dc = meta && meta.decoderConfig;
-            if (dc && dc.description && !avcc) avcc = copyOf(dc.description);
-            if (dc && dc.colorSpace && !color) {
-              const c = dc.colorSpace;
-              color = { primaries: c.primaries, transfer: c.transfer, matrix: c.matrix, fullRange: c.fullRange };
-            }
-            if (chunk.timestamp <= last) throw new Error(t('the encoder put the frames out of order (B-frames), which this export does not write'));
-            last = chunk.timestamp;
-            frames.add(chunk, chunk.type === 'key' ? 1 : 0);
-          } catch (e) {
-            fail(video, e);
-          }
-        },
-        error: (e) => fail(video, e),
-      });
-      venc.configure(cfg);
-
-      const canvas = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(W, H) : Object.assign(document.createElement('canvas'), { width: W, height: H });
-      const ctx = canvas.getContext('2d');
-      const source = (layer, i) => {
-        const key = bound.get(layer.assetId), m = key && media.get(key);
-        if (!m || m.kind === 'audio') return null;
-        const k = key + '|' + slot(layer);
-        let e = elements.get(k);
-        if (!e) {
-          const el = m.kind === 'image' ? Object.assign(new Image(), { src: m.url }) : opened(m.url);
-          elements.set(k, (e = { el, at: i }));
-          // A long film goes through many files: those not used for a while let go of their decoder.
-          for (const [old, o] of Array.from(elements)) {
-            if (elements.size > POOL && o.at < i) { elements.delete(old); o.el.removeAttribute('src'); if (o.el.load) o.el.load(); }
-          }
-        }
-        e.at = i;
-        return e.el;
-      };
-      const check = () => {
-        if (signal.aborted) throw cancelled();
-        if (video.failure) throw video.failure;
-      };
-      // Frame i starts at stamp(i): rounded from the start of the film, not
-      // added up frame by frame, so the lengths of the frames sum to it.
-      const stamp = (i) => Math.round((i * US * plan.fpsDen) / plan.fpsNum);
-      const keyEvery = Math.max(1, Math.round(2 * fps));
-      let breath = (framesBegan = performance.now());
-      progress(t('Encoding the video…'), 0);
-      for (let i = 0; i < plan.frames; i++) {
-        check();
-        // What shows in the middle of the frame: a time safely inside it, in the film and in every source.
-        const f = go('exportCompose', id, Math.round(((i + 0.5) * US * plan.fpsDen) / plan.fpsNum));
-        const shown = new Map();
-        for (const layer of f.videos) {
-          const el = source(layer, i);
-          if (!el) continue;
-          await seek(el, layer.sourceTime / US, signal);
-          shown.set(layer, el);
-        }
-        check();
-        drawFrame(ctx, W, H, f, (layer) => shown.get(layer) || null, false);
-        const shot = new VideoFrame(canvas, { timestamp: stamp(i), duration: stamp(i + 1) - stamp(i) });
-        try { venc.encode(shot, { keyFrame: i % keyEvery === 0 }); } finally { shot.close(); }
-        if (venc.encodeQueueSize > 4) await drained(venc, 2, video, signal);
-        if (performance.now() - breath > 40) {
-          progress(t('Encoding the video…'), (i + 1) / plan.frames);
-          await breathe();
-          breath = performance.now();
-        }
-      }
-      check();
-      progress(t('Writing the file…'));
-      await venc.flush();
-      check();
-      if (!avcc || frames.count !== plan.frames) throw new Error(t('the encoder gave {0} of {1} frames', frames.count, plan.frames));
-
-      go('muxBegin', id, avcc, color, audio ? { codec: acfg.codec, sampleRate: RATE, channels: CHANNELS, description: audio.description || undefined } : null);
-      const tell = (name, store) => {
-        for (let i = 0; i < store.pairs.length; i += 1 << 17) go(name, id, Int32Array.from(store.pairs.slice(i, i + (1 << 17))));
-      };
-      tell('muxVideo', frames);
-      if (audio) tell('muxAudio', audio.store);
-      // The editor lays the file out and never sees its bytes: the head it
-      // answers, then the chunks in the order it gives.
-      const out = go('muxFinish', id);
-      const parts = [out.header];
-      for (let i = 0; i < out.order.length; i += 3) {
-        parts.push(...(out.order[i] === 0 ? frames : audio.store).slices(out.order[i + 1], out.order[i + 2]));
-      }
-      const film = new Blob(parts, { type: 'video/mp4' });
-      save('ssve-export.mp4', film);
-      const lacks = plan.audio.length && !audio ? silent || t('its media holds no sound') : '';
-      outcome = lacks
-        ? t('Exported without audio: {0} ({1}). {2}.', 'ssve-export.mp4', megabytes(film.size), lacks.charAt(0).toUpperCase() + lacks.slice(1))
-        : t('Exported {0} ({1}).', 'ssve-export.mp4', megabytes(film.size));
+      outcome = await (kind === 'wav' ? exportWav(job) : kind === 'gif' ? exportGif(job) : exportMp4(job));
     } catch (e) {
-      outcome = signal.aborted ? t('Export cancelled.') : t('Export failed: {0}.', reason(e).replace(/[.\s]+$/, ''));
+      outcome = signal.aborted ? t('Export cancelled.') : e instanceof Refusal ? e.message : t('Export failed: {0}.', reason(e).replace(/[.\s]+$/, ''));
     } finally {
       clearInterval(clock);
-      if (venc && venc.state !== 'closed') venc.close();
-      for (const e of elements.values()) { e.el.removeAttribute('src'); if (e.el.load) e.el.load(); }
+      for (const close of job.closers) { try { close(); } catch (e) { /* already gone */ } }
       if (dialog.open) dialog.close();
       lock(false);
-      if (id) { try { go('muxAbort', id); } catch (e) { /* the editor is gone */ } }
+      if (job.id) { try { go('muxAbort', job.id); } catch (e) { /* the editor is gone */ } }
       exporting = null;
       say(outcome);
       focusEditor();
+    }
+  }
+
+  // exportMp4 makes the film: every frame drawn and encoded as H.264, the
+  // sound mixed and encoded, and the two written as an MP4 file whose head
+  // the editor lays out (internal/mp4mux). It answers what to tell the user.
+  async function exportMp4(job) {
+    const { plan, id, q, signal, progress } = job;
+    const video = { failure: null, wake: null };
+    const W = plan.width, H = plan.height, fps = plan.fpsNum / plan.fpsDen;
+    const cfg = await pickVideo(W, H, fps, q);
+    if (!cfg) throw new Error(t('this browser has no H.264 encoder for a video of {0} by {1}', W, H));
+    const encodes = (sound) => { $('export-codec').textContent = 'H.264' + (sound ? ' + ' + soundName(sound) : '') + ' · ' + W + ' × ' + H + ' · ' + rate(fps); };
+
+    // What the film will lack, or cost, is asked before the work starts.
+    const doubts = [];
+    let acfg = null, silent = '';
+    if (plan.audio.length) {
+      acfg = await pickAudio(q);
+      if (!acfg) silent = t('this browser cannot encode sound (AAC or Opus)');
+      else if (soundBytes(plan) > SOUND_BUDGET) { acfg = null; silent = t('its sound is too long to mix in memory'); }
+      if (silent) doubts.push(t('The video will have no sound: {0}.', silent));
+    }
+    const size = ((plan.durationUs / US) * (cfg.bitrate + (acfg ? acfg.bitrate : 0))) / 8;
+    if (size > BIG_FILM) doubts.push(t('The video will be about {0}, kept in memory until it is saved.', megabytes(size)));
+    if (doubts.length && !window.confirm(doubts.join('\n') + '\n\n' + t('Export anyway?'))) { job.abort(); throw cancelled(); }
+    encodes(acfg);
+
+    let audio = null;
+    if (acfg) {
+      progress(t('Mixing the sound…'));
+      try {
+        audio = await encodeSound(plan, acfg, signal);
+      } catch (e) {
+        if (signal.aborted) throw e;
+        silent = t('the sound could not be encoded ({0})', reason(e));
+      }
+      if (!audio) encodes(null);
+    }
+
+    const frames = new Store();
+    let avcc = null, color = null, last = -1;
+    const venc = new VideoEncoder({
+      output: (chunk, meta) => {
+        try {
+          const dc = meta && meta.decoderConfig;
+          if (dc && dc.description && !avcc) avcc = copyOf(dc.description);
+          if (dc && dc.colorSpace && !color) {
+            const c = dc.colorSpace;
+            color = { primaries: c.primaries, transfer: c.transfer, matrix: c.matrix, fullRange: c.fullRange };
+          }
+          if (chunk.timestamp <= last) throw new Error(t('the encoder put the frames out of order (B-frames), which this export does not write'));
+          last = chunk.timestamp;
+          frames.add(chunk, chunk.type === 'key' ? 1 : 0);
+        } catch (e) {
+          fail(video, e);
+        }
+      },
+      error: (e) => fail(video, e),
+    });
+    job.closers.push(() => { if (venc.state !== 'closed') venc.close(); });
+    venc.configure(cfg);
+
+    const canvas = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(W, H) : Object.assign(document.createElement('canvas'), { width: W, height: H });
+    const ctx = canvas.getContext('2d');
+    const feed = feeder(signal);
+    job.closers.push(feed.close);
+    const check = () => {
+      if (signal.aborted) throw cancelled();
+      if (video.failure) throw video.failure;
+    };
+    // Frame i starts at stamp(i): rounded from the start of the film, not
+    // added up frame by frame, so the lengths of the frames sum to it.
+    const stamp = (i) => Math.round((i * US * plan.fpsDen) / plan.fpsNum);
+    const keyEvery = Math.max(1, Math.round(2 * fps));
+    let breath = performance.now();
+    job.framesBegan();
+    progress(t('Encoding the video…'), 0);
+    for (let i = 0; i < plan.frames; i++) {
+      check();
+      // What shows in the middle of the frame: a time safely inside it, in the film and in every source.
+      const f = go('exportCompose', id, Math.round(((i + 0.5) * US * plan.fpsDen) / plan.fpsNum));
+      const shown = await feed.show(f, i);
+      check();
+      drawFrame(ctx, W, H, f, (layer) => shown.get(layer) || null, false);
+      const shot = new VideoFrame(canvas, { timestamp: stamp(i), duration: stamp(i + 1) - stamp(i) });
+      try { venc.encode(shot, { keyFrame: i % keyEvery === 0 }); } finally { shot.close(); }
+      if (venc.encodeQueueSize > 4) await drained(venc, 2, video, signal);
+      if (performance.now() - breath > 40) {
+        progress(t('Encoding the video…'), (i + 1) / plan.frames);
+        await breathe();
+        breath = performance.now();
+      }
+    }
+    check();
+    progress(t('Writing the file…'));
+    await venc.flush();
+    check();
+    if (!avcc || frames.count !== plan.frames) throw new Error(t('the encoder gave {0} of {1} frames', frames.count, plan.frames));
+
+    go('muxBegin', id, avcc, color, audio ? { codec: acfg.codec, sampleRate: RATE, channels: CHANNELS, description: audio.description || undefined } : null);
+    const tell = (name, store) => {
+      for (let i = 0; i < store.pairs.length; i += 1 << 17) go(name, id, Int32Array.from(store.pairs.slice(i, i + (1 << 17))));
+    };
+    tell('muxVideo', frames);
+    if (audio) tell('muxAudio', audio.store);
+    // The editor lays the file out and never sees its bytes: the head it
+    // answers, then the chunks in the order it gives.
+    const out = go('muxFinish', id);
+    const parts = [out.header];
+    for (let i = 0; i < out.order.length; i += 3) {
+      parts.push(...(out.order[i] === 0 ? frames : audio.store).slices(out.order[i + 1], out.order[i + 2]));
+    }
+    const film = new Blob(parts, { type: 'video/mp4' });
+    save('ssve-export.mp4', film);
+    const lacks = plan.audio.length && !audio ? silent || t('its media holds no sound') : '';
+    return lacks
+      ? t('Exported without audio: {0} ({1}). {2}.', 'ssve-export.mp4', megabytes(film.size), lacks.charAt(0).toUpperCase() + lacks.slice(1))
+      : t('Exported {0} ({1}).', 'ssve-export.mp4', megabytes(film.size));
+  }
+
+  // wavHeader is the 44 bytes that begin a WAV file of 16-bit PCM sound of
+  // frames frames, the channels and rate of the film.
+  function wavHeader(frames) {
+    const bytes = frames * CHANNELS * 2, h = new DataView(new ArrayBuffer(44));
+    const text = (at, s) => { for (let i = 0; i < s.length; i++) h.setUint8(at + i, s.charCodeAt(i)); };
+    text(0, 'RIFF'); h.setUint32(4, 36 + bytes, true); text(8, 'WAVE');
+    text(12, 'fmt '); h.setUint32(16, 16, true); h.setUint16(20, 1, true); h.setUint16(22, CHANNELS, true);
+    h.setUint32(24, RATE, true); h.setUint32(28, RATE * CHANNELS * 2, true); h.setUint16(32, CHANNELS * 2, true); h.setUint16(34, 16, true);
+    text(36, 'data'); h.setUint32(40, bytes, true);
+    return new Uint8Array(h.buffer);
+  }
+
+  // exportWav mixes the sound of the film, as the mixer and the timeline
+  // have it (mute, solo, volume, gain, speed and fades), and writes it as 16-bit
+  // PCM: a file every player reads. A film with nothing to hear makes none.
+  async function exportWav(job) {
+    const { plan, signal, progress } = job;
+    const nothing = () => new Refusal(t('There is no sound to export: the timeline has none, or every track with sound is muted.'));
+    if (!plan.audio.length) throw nothing();
+    if (typeof OfflineAudioContext === 'undefined') throw new Error(t('this browser cannot decode sound'));
+    if (soundBytes(plan) > SOUND_BUDGET) throw new Error(t('its sound is too long to mix in memory'));
+    $('export-codec').textContent = 'WAV · 16-bit PCM · 48 kHz';
+    progress(t('Mixing the sound…'), 0);
+    job.framesBegan();
+    const sources = await decodeSources(plan, signal);
+    if (!Array.from(sources.values()).some(Boolean)) throw nothing();
+    const total = Math.ceil((plan.durationUs * RATE) / US);
+    const parts = [wavHeader(total)];
+    let peak = 0;
+    for (let from = 0; from < total; from += SLICE) {
+      if (signal.aborted) throw cancelled();
+      const n = Math.min(SLICE, total - from);
+      const [left, right] = mixSlice(plan, sources, from, n);
+      const pcm = new Int16Array(n * CHANNELS);
+      for (let i = 0; i < n; i++) {
+        const l = Math.round(left[i] * 32767), r = Math.round(right[i] * 32767);
+        pcm[2 * i] = l;
+        pcm[2 * i + 1] = r;
+        const m = Math.max(Math.abs(l), Math.abs(r));
+        if (m > peak) peak = m;
+      }
+      parts.push(pcm);
+      progress(t('Mixing the sound…'), (from + n) / total);
+      await breathe();
+    }
+    if (peak === 0) throw nothing();
+    const file = new Blob(parts, { type: 'audio/wav' });
+    save('ssve-audio.wav', file);
+    return t('Exported {0} ({1}).', 'ssve-audio.wav', megabytes(file.size));
+  }
+
+  /* ---------- animated GIF ---------- */
+
+  // Bytes is a file being written: it grows as it is given bytes.
+  class Bytes {
+    constructor() { this.a = new Uint8Array(1 << 16); this.n = 0; }
+    room(k) {
+      if (this.n + k <= this.a.length) return;
+      const b = new Uint8Array(Math.max(this.a.length * 2, this.n + k));
+      b.set(this.a.subarray(0, this.n));
+      this.a = b;
+    }
+    byte(v) { this.room(1); this.a[this.n++] = v; }
+    word(v) { this.byte(v & 255); this.byte(v >> 8); }
+    text(s) { for (let i = 0; i < s.length; i++) this.byte(s.charCodeAt(i)); }
+    put(src, k) { this.room(k); this.a.set(src.subarray(0, k), this.n); this.n += k; }
+    done() { return this.a.slice(0, this.n); }
+  }
+
+  // quantize reduces the n pixels of rgba to at most 256 colours by median
+  // cut on a histogram of five bits to a channel. Each colour of the palette
+  // is the mean of the pixels it stands for, so that a flat colour keeps
+  // its value. It fills `indexes` and answers the palette as 256 × r, g, b.
+  const HIST = { count: new Uint32Array(32768), r: new Uint32Array(32768), g: new Uint32Array(32768), b: new Uint32Array(32768), lut: new Uint8Array(32768) };
+  function quantize(rgba, n, indexes) {
+    const { count, r, g, b, lut } = HIST;
+    count.fill(0); r.fill(0); g.fill(0); b.fill(0);
+    for (let i = 0, p = 0; i < n; i++, p += 4) {
+      const k = ((rgba[p] >> 3) << 10) | ((rgba[p + 1] >> 3) << 5) | (rgba[p + 2] >> 3);
+      count[k]++; r[k] += rgba[p]; g[k] += rgba[p + 1]; b[k] += rgba[p + 2];
+    }
+    const present = [];
+    for (let k = 0; k < 32768; k++) if (count[k]) present.push(k);
+    const keys = Int32Array.from(present);
+    const channel = [(k) => k >> 10, (k) => (k >> 5) & 31, (k) => k & 31];
+    // A box is keys[lo, hi): how many pixels it holds, and along which channel it is longest.
+    const measure = (box) => {
+      const lo = [31, 31, 31], hi = [0, 0, 0];
+      box.pop = 0;
+      for (let i = box.lo; i < box.hi; i++) {
+        const k = keys[i];
+        box.pop += count[k];
+        for (let c = 0; c < 3; c++) { const v = channel[c](k); if (v < lo[c]) lo[c] = v; if (v > hi[c]) hi[c] = v; }
+      }
+      box.ch = 0;
+      box.len = hi[0] - lo[0];
+      for (let c = 1; c < 3; c++) if (hi[c] - lo[c] > box.len) { box.ch = c; box.len = hi[c] - lo[c]; }
+      return box;
+    };
+    const boxes = [measure({ lo: 0, hi: keys.length })];
+    while (boxes.length < 256) {
+      let best = -1, score = 0;
+      for (let i = 0; i < boxes.length; i++) {
+        const x = boxes[i];
+        if (x.hi - x.lo > 1 && x.len > 0 && x.pop * x.len > score) { best = i; score = x.pop * x.len; }
+      }
+      if (best < 0) break;
+      const x = boxes[best], pick = channel[x.ch];
+      keys.subarray(x.lo, x.hi).sort((p, q) => pick(p) - pick(q));
+      let mid = x.lo, seen = 0;
+      while (mid < x.hi - 1 && seen + count[keys[mid]] < x.pop / 2) seen += count[keys[mid++]];
+      mid = Math.min(x.hi - 1, mid + 1);
+      boxes.splice(best, 1, measure({ lo: x.lo, hi: mid }), measure({ lo: mid, hi: x.hi }));
+    }
+    const palette = new Uint8Array(768);
+    boxes.forEach((x, index) => {
+      let sr = 0, sg = 0, sb = 0;
+      for (let i = x.lo; i < x.hi; i++) { const k = keys[i]; sr += r[k]; sg += g[k]; sb += b[k]; lut[k] = index; }
+      palette[3 * index] = Math.round(sr / x.pop);
+      palette[3 * index + 1] = Math.round(sg / x.pop);
+      palette[3 * index + 2] = Math.round(sb / x.pop);
+    });
+    for (let i = 0, p = 0; i < n; i++, p += 4) indexes[i] = lut[((rgba[p] >> 3) << 10) | ((rgba[p + 1] >> 3) << 5) | (rgba[p + 2] >> 3)];
+    return palette;
+  }
+
+  // lzw writes the pixels as the variable-length LZW a GIF holds, in blocks
+  // of up to 255 bytes, for a palette of 256 colours (code size 8).
+  const LZW = { keys: new Int32Array(1 << 14), codes: new Int32Array(1 << 14) };
+  function lzw(indexes, n, out) {
+    const { keys, codes } = LZW, CLEAR = 256, END = 257;
+    const block = new Uint8Array(255);
+    let held = 0, bits = 9, next = 258, acc = 0, have = 0;
+    const emit = (code) => {
+      acc |= code << have;
+      have += bits;
+      while (have >= 8) {
+        block[held++] = acc & 255;
+        acc >>>= 8;
+        have -= 8;
+        if (held === 255) { out.byte(255); out.put(block, 255); held = 0; }
+      }
+    };
+    out.byte(8);
+    keys.fill(-1);
+    emit(CLEAR);
+    let prefix = indexes[0];
+    for (let i = 1; i < n; i++) {
+      const c = indexes[i], key = (prefix << 8) | c;
+      let h = Math.imul(key, -1640531535) >>> 18;
+      while (keys[h] !== -1 && keys[h] !== key) h = (h + 1) & 16383;
+      if (keys[h] === key) { prefix = codes[h]; continue; }
+      emit(prefix);
+      if (next > (1 << bits) - 1 && bits < 12) bits++;
+      if (next < 4096) {
+        keys[h] = key;
+        codes[h] = next++;
+      } else {
+        emit(CLEAR);
+        keys.fill(-1);
+        bits = 9;
+        next = 258;
+      }
+      prefix = c;
+    }
+    emit(prefix);
+    if (next > (1 << bits) - 1 && bits < 12) bits++;
+    emit(END);
+    if (have > 0) block[held++] = acc & 255;
+    if (held) { out.byte(held); out.put(block, held); }
+    out.byte(0);
+  }
+
+  // gifHead is what begins an animated GIF of w by h: the screen, and the
+  // Netscape extension that has it loop for ever.
+  function gifHead(w, h) {
+    const o = new Bytes();
+    o.text('GIF89a');
+    o.word(w); o.word(h);
+    o.byte(0x70); o.byte(0); o.byte(0); // no global colours: each frame has its own
+    o.byte(0x21); o.byte(0xff); o.byte(11); o.text('NETSCAPE2.0'); o.byte(3); o.byte(1); o.word(0); o.byte(0);
+    return o.done();
+  }
+
+  // gifFrame is one frame of w by h from its pixels: its delay in
+  // hundredths of a second, its own palette, and its pixels in LZW.
+  function gifFrame(rgba, w, h, delay) {
+    const indexes = new Uint8Array(w * h), palette = quantize(rgba, w * h, indexes), o = new Bytes();
+    o.byte(0x21); o.byte(0xf9); o.byte(4); o.byte(0x04); o.word(delay); o.byte(0); o.byte(0); // kept, and the next drawn over it
+    o.byte(0x2c); o.word(0); o.word(0); o.word(w); o.word(h); o.byte(0x87);
+    o.put(palette, 768);
+    lzw(indexes, w * h, o);
+    return o.done();
+  }
+
+  // exportGif draws the frames of the film at GIF.fps with the same
+  // renderer as the preview and the MP4 (drawFrame: transforms, texts,
+  // captions, speeds, freeze frames and transitions), scaled to GIF.maxWidth
+  // at most, and writes them as a looping GIF.
+  async function exportGif(job) {
+    const { plan, id, signal, progress } = job;
+    if (plan.durationUs > GIF.maxSeconds * US) throw new Refusal(gifTooLong());
+    const W = plan.width, H = plan.height, [gw, gh] = gifSize(W, H);
+    const count = Math.max(1, Math.ceil((plan.durationUs / US) * GIF.fps));
+    $('export-codec').textContent = 'GIF · ' + gw + ' × ' + gh + ' · ' + GIF.fps + ' fps';
+    const canvas = Object.assign(document.createElement('canvas'), { width: gw, height: gh });
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    const feed = feeder(signal);
+    job.closers.push(feed.close);
+    const parts = [gifHead(gw, gh)];
+    let breath = performance.now();
+    job.framesBegan();
+    progress(t('Drawing the frames…'), 0);
+    for (let i = 0; i < count; i++) {
+      if (signal.aborted) throw cancelled();
+      const f = go('exportCompose', id, Math.round(((i + 0.5) * US) / GIF.fps));
+      const shown = await feed.show(f, i);
+      if (signal.aborted) throw cancelled();
+      ctx.setTransform(gw / W, 0, 0, gh / H, 0, 0);
+      drawFrame(ctx, W, H, f, (layer) => shown.get(layer) || null, false);
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      parts.push(gifFrame(ctx.getImageData(0, 0, gw, gh).data, gw, gh, Math.round(100 / GIF.fps)));
+      if (performance.now() - breath > 40) {
+        progress(t('Drawing the frames…'), (i + 1) / count);
+        await breathe();
+        breath = performance.now();
+      }
+    }
+    parts.push(new Uint8Array([0x3b]));
+    const file = new Blob(parts, { type: 'image/gif' });
+    save('ssve-export.gif', file);
+    return t('Exported {0} ({1}).', 'ssve-export.gif', megabytes(file.size));
+  }
+
+  /* ---------- snapshot ---------- */
+
+  // stamped writes a time of the film, in microseconds, for a file name:
+  // minutes, seconds and tenths, as 00m12.4s.
+  const stamped = (us) => {
+    const tenths = Math.floor(Math.max(0, us) / 100000);
+    return String(Math.floor(tenths / 600)).padStart(2, '0') + 'm' + String(Math.floor((tenths % 600) / 10)).padStart(2, '0') + '.' + (tenths % 10) + 's';
+  };
+
+  let snapping = false;
+
+  // snapshot is called by the editor when the user asks to keep the frame
+  // under the playhead. It answers why it cannot, or nothing, and saves the
+  // frame as a PNG: the picture the preview shows, drawn again at the full
+  // size of the film, with the pictures of its files brought to that time.
+  SSVE.snapshot = entry(() => {
+    if (exporting) return t('An export is already running.');
+    if (blank()) return t('Nothing to snapshot yet: add a clip first.');
+    if (!snapping) later(() => takeSnapshot(picture));
+    return '';
+  });
+
+  async function takeSnapshot(shot) {
+    snapping = true;
+    const feed = feeder(new AbortController().signal);
+    let outcome = '';
+    try {
+      const W = shot.width, H = shot.height;
+      const canvas = Object.assign(document.createElement('canvas'), { width: W, height: H });
+      const ctx = canvas.getContext('2d');
+      const shown = await feed.show(shot.frame, 0);
+      drawFrame(ctx, W, H, shot.frame, (layer) => shown.get(layer) || null, false);
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+      if (!blob) throw new Error(t('the browser could not make the picture'));
+      const name = 'ssve-frame-' + stamped(shot.frame.t) + '.png';
+      save(name, blob);
+      outcome = t('Exported {0} ({1}).', name, megabytes(blob.size));
+    } catch (e) {
+      outcome = t('Export failed: {0}.', reason(e).replace(/[.\s]+$/, ''));
+    } finally {
+      feed.close();
+      snapping = false;
+      say(outcome);
     }
   }
 
@@ -2267,7 +2650,7 @@
         summarize();
       });
     }
-    for (const r of document.querySelectorAll('input[name="export-quality"]')) r.addEventListener('change', summarize);
+    for (const r of document.querySelectorAll('input[name="export-quality"], input[name="export-kind"]')) r.addEventListener('change', summarize);
     $('export-close').addEventListener('click', () => dialog.close());
     $('export-start').addEventListener('click', runExport);
     $('export-srt').addEventListener('click', () => command('export-srt'));

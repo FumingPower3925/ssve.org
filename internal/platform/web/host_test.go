@@ -24,7 +24,7 @@ type page struct {
 	answer, help any
 }
 
-var pageFuncs = []string{"ready", "present", "placePreview", "bind", "reset", "pickMedia", "pickSubtitles", "pickProject", "saveFile", "startExport", "status", "toolbar", "help", "projectChanged", "recordVoice", "measurePeak"}
+var pageFuncs = []string{"ready", "present", "placePreview", "bind", "reset", "pickMedia", "pickSubtitles", "pickProject", "saveFile", "startExport", "snapshot", "status", "toolbar", "help", "projectChanged", "recordVoice", "measurePeak"}
 
 func newPage(t *testing.T) *page {
 	t.Helper()
@@ -34,7 +34,7 @@ func newPage(t *testing.T) *page {
 			p.calls = append(p.calls, name)
 			p.last[name] = args
 			switch name {
-			case "startExport":
+			case "startExport", "snapshot":
 				return p.answer
 			case "help":
 				return p.help
@@ -424,6 +424,18 @@ func TestHostTalksToThePage(t *testing.T) {
 	if p.count("startExport") != 2 || c.Status() == "" {
 		t.Fatal("startExport")
 	}
+
+	// the page saves the frame under the playhead, or says why it cannot
+	ok(t, "command", "snapshot")
+	if p.count("snapshot") != 1 {
+		t.Fatalf("snapshot was asked %d times", p.count("snapshot"))
+	}
+	p.answer = "the browser could not make the picture"
+	ok(t, "command", "snapshot")
+	if p.count("snapshot") != 2 || c.Status() != "The browser could not make the picture." {
+		t.Fatalf("snapshot: %d %q", p.count("snapshot"), c.Status())
+	}
+	p.answer = nil
 }
 
 func TestExportThroughTheBridge(t *testing.T) {
