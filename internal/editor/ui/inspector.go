@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/FumingPower3925/ssve.org/internal/editor"
+	"github.com/FumingPower3925/ssve.org/internal/subtitles"
 	"github.com/FumingPower3925/ssve.org/internal/timeline"
 	s "github.com/egoist/mygo/style"
 	gui "github.com/egoist/mygo/ui"
@@ -70,6 +71,7 @@ func (v *view) inspector(place s.Attr) {
 			v.unname("gain-")
 			v.unname("transition-")
 			v.unname("text-")
+			v.unname("captions-")
 			v.nameW = v.nameColumn()
 			gui.Column().Style(s.Of(s.Width(s.Fill), s.Padding(panelPad), s.Gap(6))).Children(func() {
 				switch {
@@ -245,8 +247,32 @@ func (v *view) inspectFilm() {
 		rate := fmt.Sprintf("%.4g", float64(p.FPSNum)/float64(max(p.FPSDen, 1)))
 		return fmt.Sprintf("%s · %d×%d · %s fps", name, p.Width, p.Height, rate)
 	}).Style(s.Of(small, mono, s.FontSize(10.5)))
+	v.captionsSection()
 	gui.Box().Style(hairline)
 	gui.Text(v.t("Select a clip on the timeline to change it here. Right-click a clip or a track for everything that can be done with it.")).Style(s.Of(muted, s.LineHeight(1.5)))
+}
+
+// captionsSection shows subtitle/caption import and sidecar export actions.
+func (v *view) captionsSection() {
+	c := v.c
+	legendWith(v.t("Captions"), func() string {
+		v.projectRev.Get()
+		if n := c.CaptionCount(); n > 0 {
+			return strconv.Itoa(n)
+		}
+		return ""
+	})
+	v.name("captions-import", gui.Button(v.t("Import .srt / .vtt")).Label(v.t("Import .srt / .vtt")).
+		Style(s.Of(tiny, s.Width(s.Fill), s.Padding(4, 8))).
+		OnClick(c.OpenSubtitles))
+	gui.Row().Style(s.Of(s.Width(s.Fill), s.Gap(4))).Children(func() {
+		v.name("captions-export-srt", gui.Button(v.t("Export .srt")).Label(v.t("Export .srt")).
+			Style(s.Of(tiny, s.Width(0), s.Grow(1), s.Padding(4, 4), s.SingleLine(true))).
+			OnClick(func() { c.ExportSubtitles(subtitles.SRT) }))
+		v.name("captions-export-vtt", gui.Button(v.t("Export .vtt")).Label(v.t("Export .vtt")).
+			Style(s.Of(tiny, s.Width(0), s.Grow(1), s.Padding(4, 4), s.SingleLine(true))).
+			OnClick(func() { c.ExportSubtitles(subtitles.VTT) }))
+	})
 }
 
 // when says where on the timeline the selected clip is, and how long.
@@ -758,6 +784,7 @@ func (v *view) inspectTextParts(now func() timeline.Overlay, overlay func() time
 	}), 4)
 
 	v.fades()
+	v.captionsSection()
 }
 
 // nameAll names the segments of a segmented control by a prefix and their

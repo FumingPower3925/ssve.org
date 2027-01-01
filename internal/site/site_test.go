@@ -214,9 +214,13 @@ func TestEditorPage(t *testing.T) {
 		`<button id="recovery-discard" type="button" data-t>Discard</button>`,
 		`<div id="autosave"><span id="autosave-dot" aria-hidden="true"></span><span id="autosave-text"></span><button id="autosave-clear" type="button" class="link-btn" hidden title="Remove the locally saved session from this browser" data-ta="title" data-t>Clear local autosave</button></div>`,
 		`<input id="file-input" type="file" multiple accept="video/*,audio/*,image/*" hidden`,
+		`<input id="subtitle-input" type="file" accept=".srt,.vtt,text/vtt,application/x-subrip" hidden`,
 		`<input id="project-input" type="file" accept=".json,.ssve,application/json" hidden`,
 		`<dialog id="shortcuts"`, `<th scope="row">`, `<kbd data-t>Ctrl</kbd> <kbd>Y</kbd>`, `<kbd>?</kbd>`,
 		`<dialog id="export-dialog"`, `<div id="export-options">`, `<div id="export-run" tabindex="-1" hidden>`,
+		`<input id="export-burn-captions" type="checkbox" checked>`,
+		`<button id="export-srt" type="button" data-t>Export .srt</button>`,
+		`<button id="export-vtt" type="button" data-t>Export .vtt</button>`,
 		`<button id="export-close" type="button" data-t>Close</button>`, `<button id="export-start" type="button" class="primary" autofocus data-t>Export MP4</button>`,
 		`<progress id="export-progress"`, `id="export-percent"`, `id="export-elapsed"`, `id="export-eta"`, `id="export-codec"`,
 		`<button id="export-cancel" type="button" data-t>Cancel</button>`,
@@ -575,7 +579,7 @@ func TestExportChoicesMatchTheEditor(t *testing.T) {
 		t.Errorf("bridge.js does not keep the text inside %s", inset)
 	}
 	// What the editor calls on the page, the page has.
-	for _, name := range []string{"status", "ready", "toolbar", "help", "bind", "reset", "pickMedia", "pickProject", "saveFile", "placePreview", "present", "startExport", "projectChanged"} {
+	for _, name := range []string{"status", "ready", "toolbar", "help", "bind", "reset", "pickMedia", "pickSubtitles", "pickProject", "saveFile", "placePreview", "present", "startExport", "projectChanged"} {
 		if !strings.Contains(bridge, "SSVE."+name+" = entry(") {
 			t.Errorf("bridge.js has no SSVE.%s", name)
 		}

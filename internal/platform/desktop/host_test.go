@@ -107,12 +107,16 @@ func TestWhatADesktopCannotDo(t *testing.T) {
 	if c.Status() != "Media files can only be opened in the browser build of SSVE." {
 		t.Fatal(c.Status())
 	}
+	c.OpenSubtitles()
+	if c.Status() != "Subtitle files can only be opened in the browser build of SSVE." {
+		t.Fatal(c.Status())
+	}
 	c.AddText("Hello", 0, 0)
 	c.Export()
 	if c.Status() != "MP4 export needs the browser build (WebCodecs): this desktop build edits and saves projects only." {
 		t.Fatal(c.Status())
 	}
-	if !errors.Is(h.PickMedia(), ErrNoMedia) || !errors.Is(h.Export(), ErrNoExport) {
+	if !errors.Is(h.PickMedia(), ErrNoMedia) || !errors.Is(h.PickSubtitles(), ErrNoSubtitles) || !errors.Is(h.Export(), ErrNoExport) {
 		t.Fatal("errors")
 	}
 	// saving where nothing can be written says so and leaves the project unsaved

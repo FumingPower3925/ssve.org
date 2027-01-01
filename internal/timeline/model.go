@@ -171,6 +171,9 @@ type Overlay struct {
 	VAlign VAlign `json:"valign,omitempty"`
 	// Style is the preset the look began from (see TextStyle).
 	Style TextStyle `json:"style,omitempty"`
+	// Subtitle marks an overlay imported from or authored as a timed
+	// subtitle/caption cue. Omitted when false so older files stay unchanged.
+	Subtitle bool `json:"subtitle,omitzero"`
 }
 
 // Clip places a part of an asset on a track. Start is on the timeline, In is

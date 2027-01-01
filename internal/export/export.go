@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 
 	"github.com/FumingPower3925/ssve.org/internal/mp4mux"
@@ -68,16 +69,24 @@ type Audio struct {
 	Description []byte
 }
 
+// Options configures an export session. The zero value burns in all captions.
+type Options struct {
+	// HideCaptions omits caption overlays (Overlay.IsCaption) from composed
+	// video frames so the exported MP4 stays clean for sidecar .srt/.vtt files.
+	HideCaptions bool
+}
+
 // Session is one export, from the moment the project is frozen to the header
 // of the finished file.
 type Session struct {
-	id       string
-	comp     *timeline.Composer
-	json     []byte
-	duration timeline.Us
-	frames   int64
-	width    int
-	height   int
+	id           string
+	comp         *timeline.Composer
+	json         []byte
+	duration     timeline.Us
+	frames       int64
+	width        int
+	height       int
+	hideCaptions bool
 
 	mux        *mp4mux.Muxer
 	frameTicks uint32 // length of a frame in the video track's timescale
@@ -86,9 +95,14 @@ type Session struct {
 	finished   bool
 }
 
-// Begin freezes p for an export named id. The project must be valid and
-// have something to show.
+// Begin freezes p for an export named id with default options (captions burned
+// in). The project must be valid and have something to show.
 func Begin(id string, p timeline.Project) (*Session, error) {
+	return BeginWithOptions(id, p, Options{})
+}
+
+// BeginWithOptions freezes p for an export named id with opts.
+func BeginWithOptions(id string, p timeline.Project, opts Options) (*Session, error) {
 	if err := p.Validate(); err != nil {
 		return nil, fmt.Errorf("export: %w", err)
 	}
@@ -109,7 +123,7 @@ func Begin(id string, p timeline.Project) (*Session, error) {
 	w, h := max(2, q.Width&^1), max(2, q.Height&^1)
 	return &Session{
 		id: id, comp: timeline.NewComposerForSize(q, w, h), json: data, duration: d, frames: q.FrameCount(),
-		width: w, height: h,
+		width: w, height: h, hideCaptions: opts.HideCaptions,
 	}, nil
 }
 
@@ -134,7 +148,14 @@ func (s *Session) Size() (width, height int) { return s.width, s.height }
 
 // Compose says what the film shows at time t, which is kept inside the film.
 func (s *Session) Compose(t timeline.Us) timeline.Frame {
-	return s.comp.Frame(max(0, min(t, s.duration-1)))
+	f := s.comp.Frame(max(0, min(t, s.duration-1)))
+	if s.hideCaptions && len(f.Texts) > 0 {
+		f.Texts = slices.DeleteFunc(f.Texts, func(tl timeline.TextLayer) bool { return tl.IsCaption() })
+		if f.Texts == nil {
+			f.Texts = []timeline.TextLayer{}
+		}
+	}
+	return f
 }
 
 // AudioPlan lists every stretch of sound in the film, in track order: the

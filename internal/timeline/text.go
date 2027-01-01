@@ -180,6 +180,10 @@ func (o Overlay) WithPreset(s TextStyle, width, height int) Overlay {
 	return o
 }
 
+// IsCaption reports whether o is a timed subtitle/caption overlay (either
+// imported as a subtitle or styled with the Caption preset).
+func (o Overlay) IsCaption() bool { return o.Subtitle || o.Style == StyleCaption }
+
 // validLook checks the looks of an overlay that have a few values.
 func validLook(o Overlay) error {
 	switch {

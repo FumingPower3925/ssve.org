@@ -362,10 +362,16 @@ func (c *Controller) Export() {
 	}
 }
 
-// ExportBegin freezes the project for an export and locks it against
-// changes until ExportEnd. The film is made from the session returned,
-// whatever the editor shows meanwhile.
+// ExportBegin freezes the project for an export with default options (captions
+// burned in) and locks it against changes until ExportEnd.
 func (c *Controller) ExportBegin() (*export.Session, error) {
+	return c.ExportBeginWithOptions(export.Options{})
+}
+
+// ExportBeginWithOptions freezes the project for an export with opts and locks
+// it against changes until ExportEnd. The film is made from the session
+// returned, whatever the editor shows meanwhile.
+func (c *Controller) ExportBeginWithOptions(opts export.Options) (*export.Session, error) {
 	defer c.flush()
 	if c.session != nil {
 		return nil, errors.New("an export is already running")
@@ -379,7 +385,7 @@ func (c *Controller) ExportBegin() (*export.Session, error) {
 	c.pause()
 	c.ed.Seal()
 	c.sessions++
-	s, err := export.Begin(fmt.Sprintf("export-%d", c.sessions), c.ed.Project())
+	s, err := export.BeginWithOptions(fmt.Sprintf("export-%d", c.sessions), c.ed.Project(), opts)
 	if err != nil {
 		c.tell(c.sentence(err))
 		return nil, err

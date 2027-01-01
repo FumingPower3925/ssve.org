@@ -324,6 +324,10 @@
   async function importFiles(list) {
     const found = [], bad = [];
     for (const file of Array.from(list || [])) {
+      if (isSubtitle(file)) {
+        await openSubtitles(file);
+        continue;
+      }
       try {
         const [info, hash] = await Promise.all([probe(file), fingerprint(file)]);
         const key = 'f' + nextKey++, m = { file, url: info.url, kind: info.kind, seconds: info.duration / US, sound: undefined };
@@ -390,6 +394,7 @@
   });
 
   SSVE.pickMedia = entry(() => $('file-input').click());
+  SSVE.pickSubtitles = entry(() => $('subtitle-input').click());
   SSVE.pickProject = entry(() => $('project-input').click());
 
   // takePending takes the files chosen on the landing page, which left them
@@ -605,6 +610,21 @@
 
   const PROJECT_MAX = 8 * MIB; // as internal/project: MaxSize
   const isProject = (file) => /\.(json|ssve)$/i.test(file.name || '');
+  const SUBTITLE_MAX = 4 * MIB; // as internal/subtitles: MaxSize
+  const isSubtitle = (file) => /\.(srt|vtt)$/i.test(file.name || '');
+
+  // openSubtitles reads an .srt or .vtt file and passes its bytes to the editor.
+  async function openSubtitles(file) {
+    try {
+      if (file.size > SUBTITLE_MAX) {
+        say(t('This subtitle file is too large.'));
+        return;
+      }
+      go('importSubtitles', file.name || '', new Uint8Array(await file.arrayBuffer()));
+    } catch (e) {
+      if (dead || !goReady) showStatus(reason(e)); // otherwise the editor has said why
+    }
+  }
 
   // openProject opens a project file. Of a file too large to be one, the
   // editor gets only the start, from which it says what the file is.
@@ -1070,11 +1090,14 @@
     clear: () => clearAutosave(''),
   };
 
-  // take sorts out what was dropped or pasted: one project file, or media.
+  // take sorts out what was dropped or pasted: one project file, subtitles, or media.
   function take(files) {
     const list = Array.from(files || []);
-    if (list.length === 1 && isProject(list[0])) openProject(list[0]);
-    else importFiles(list.filter((f) => !isProject(f)));
+    if (list.length === 1 && isProject(list[0])) { openProject(list[0]); return; }
+    const subs = list.filter((f) => isSubtitle(f));
+    const rest = list.filter((f) => !isProject(f) && !isSubtitle(f));
+    for (const f of subs) openSubtitles(f);
+    if (rest.length) importFiles(rest);
   }
 
   /* ---------- preview ---------- */
@@ -1999,7 +2022,8 @@
       progress(t('Getting ready…'));
       if (!dialog.open) dialog.showModal();
       $('export-run').focus(); // off the button that started it: Enter again must not cancel
-      const plan = go('exportBegin');
+      const burnIn = !$('export-burn-captions') || $('export-burn-captions').checked;
+      const plan = go('exportBegin', burnIn);
       id = plan.sessionId;
       lock(true);
       const W = plan.width, H = plan.height, fps = plan.fpsNum / plan.fpsDen;
@@ -2181,6 +2205,7 @@
 
   function wire() {
     $('file-input').addEventListener('change', (e) => { const files = Array.from(e.target.files); e.target.value = ''; importFiles(files); });
+    $('subtitle-input').addEventListener('change', (e) => { const file = e.target.files[0]; e.target.value = ''; if (file) openSubtitles(file); });
     $('project-input').addEventListener('change', (e) => { const file = e.target.files[0]; e.target.value = ''; if (file) openProject(file); });
 
     // The buttons of the bar ask the editor, by name. After a click with a
@@ -2245,6 +2270,8 @@
     for (const r of document.querySelectorAll('input[name="export-quality"]')) r.addEventListener('change', summarize);
     $('export-close').addEventListener('click', () => dialog.close());
     $('export-start').addEventListener('click', runExport);
+    $('export-srt').addEventListener('click', () => command('export-srt'));
+    $('export-vtt').addEventListener('click', () => command('export-vtt'));
     $('export-cancel').addEventListener('click', () => { if (exporting) exporting(); });
     dialog.addEventListener('cancel', (e) => { if (exporting) { e.preventDefault(); exporting(); } });
     // A browser may close a dialog without asking (a second Escape in a

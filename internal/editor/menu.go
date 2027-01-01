@@ -1,6 +1,9 @@
 package editor
 
-import "github.com/FumingPower3925/ssve.org/internal/timeline"
+import (
+	"github.com/FumingPower3925/ssve.org/internal/subtitles"
+	"github.com/FumingPower3925/ssve.org/internal/timeline"
+)
 
 // MenuItem is a line of the menu that a right click on the timeline opens.
 type MenuItem struct {
@@ -30,22 +33,25 @@ func (m MenuItem) Run() {
 
 // The IDs of the menu's lines.
 const (
-	MenuSplitHere     = "split-here"
-	MenuSplitPlayhead = "split-playhead"
-	MenuDetach        = "detach-audio"
-	MenuMuteClip      = "mute-clip"
-	MenuDuplicate     = "duplicate"
-	MenuFreezeFrame   = "freeze-frame"
-	MenuTransition    = "transition"
-	MenuResetFades    = "reset-fades"
-	MenuDelete        = "delete"
-	MenuAddText       = "add-text"
-	MenuAddVideo      = "add-video-track"
-	MenuAddAudio      = "add-audio-track"
-	MenuAddMusic      = "add-music-track"
-	MenuMuteTrack     = "mute-track"
-	MenuSoloTrack     = "solo-track"
-	MenuDeleteTrack   = "delete-track"
+	MenuSplitHere      = "split-here"
+	MenuSplitPlayhead  = "split-playhead"
+	MenuDetach         = "detach-audio"
+	MenuMuteClip       = "mute-clip"
+	MenuDuplicate      = "duplicate"
+	MenuFreezeFrame    = "freeze-frame"
+	MenuTransition     = "transition"
+	MenuResetFades     = "reset-fades"
+	MenuDelete         = "delete"
+	MenuAddText        = "add-text"
+	MenuImportCaptions = "import-captions"
+	MenuExportSRT      = "export-srt"
+	MenuExportVTT      = "export-vtt"
+	MenuAddVideo       = "add-video-track"
+	MenuAddAudio       = "add-audio-track"
+	MenuAddMusic       = "add-music-track"
+	MenuMuteTrack      = "mute-track"
+	MenuSoloTrack      = "solo-track"
+	MenuDeleteTrack    = "delete-track"
 )
 
 // Menu is what a right click at (x, y) of the timeline offers. On a clip,
@@ -160,7 +166,14 @@ func (c *Controller) trackMenu(p timeline.Project, id string, at timeline.Us) []
 	}
 	var items []MenuItem
 	if tr, ok := p.Track(id); ok && tr.Kind == timeline.TrackText {
-		items = append(items, MenuItem{ID: MenuAddText, Label: c.T("Add text here"), run: func() { c.AddTextAt(at) }}, MenuItem{})
+		items = append(items,
+			MenuItem{ID: MenuAddText, Label: c.T("Add text here"), run: func() { c.AddTextAt(at) }},
+			MenuItem{},
+			MenuItem{ID: MenuImportCaptions, Label: c.T("Import captions…"), run: func() { c.OpenSubtitles() }},
+			MenuItem{ID: MenuExportSRT, Label: c.T("Export .srt"), Disabled: !c.HasCaptions(), run: func() { c.ExportSubtitles(subtitles.SRT) }},
+			MenuItem{ID: MenuExportVTT, Label: c.T("Export .vtt"), Disabled: !c.HasCaptions(), run: func() { c.ExportSubtitles(subtitles.VTT) }},
+			MenuItem{},
+		)
 	}
 	items = append(items, []MenuItem{
 		{ID: MenuAddVideo, Label: c.T("Add video track"), Disabled: full(timeline.TrackVideo), run: func() { c.AddTrack(timeline.TrackVideo) }},

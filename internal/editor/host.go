@@ -26,6 +26,9 @@ type Host interface {
 	// PickMedia asks the user for media files, which come back through
 	// Controller.ImportAssets.
 	PickMedia() error
+	// PickSubtitles asks the user for a subtitle file (.srt or .vtt), which
+	// comes back through Controller.ImportSubtitles.
+	PickSubtitles() error
 	// PickProject asks the user for a project file, which comes back through
 	// Controller.LoadProject.
 	PickProject() error

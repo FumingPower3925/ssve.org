@@ -14,6 +14,7 @@ import (
 	"github.com/FumingPower3925/ssve.org/internal/export"
 	"github.com/FumingPower3925/ssve.org/internal/i18n"
 	"github.com/FumingPower3925/ssve.org/internal/project"
+	"github.com/FumingPower3925/ssve.org/internal/subtitles"
 	"github.com/FumingPower3925/ssve.org/internal/timeline"
 )
 
@@ -362,6 +363,19 @@ func (h *Host) register() {
 		c.SetPeak(id, peak)
 		return nil, nil
 	})
+	// importSubtitles(name, bytes) parses an .srt or .vtt file and adds its
+	// cues to the text track in one undo step.
+	on("importSubtitles", func(a []js.Value) (any, error) {
+		name, err := argString(a, 0, timeline.MaxName)
+		if err != nil {
+			return nil, err
+		}
+		data, err := argBytes(a, 1, subtitles.MaxSize)
+		if err != nil {
+			return nil, err
+		}
+		return nil, c.ImportSubtitles(name, data)
+	})
 	// loadProject(bytes) opens a project file.
 	on("loadProject", func(a []js.Value) (any, error) {
 		data, err := argBytes(a, 0, project.MaxSize)
@@ -412,9 +426,14 @@ func (h *Host) register() {
 		return nil, c.RefuseProject(head, int64(size))
 	})
 
-	// exportBegin() freezes the project and locks the editor until muxAbort.
-	on("exportBegin", func([]js.Value) (any, error) {
-		s, err := c.ExportBegin()
+	// exportBegin(burnIn) freezes the project and locks the editor until muxAbort.
+	// When burnIn is false, caption overlays are omitted from composed frames.
+	on("exportBegin", func(a []js.Value) (any, error) {
+		burnIn := true
+		if len(a) > 0 && a[0].Type() == js.TypeBoolean {
+			burnIn = a[0].Bool()
+		}
+		s, err := c.ExportBeginWithOptions(export.Options{HideCaptions: !burnIn})
 		if err != nil {
 			return nil, err
 		}

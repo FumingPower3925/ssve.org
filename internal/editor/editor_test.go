@@ -20,23 +20,24 @@ const (
 
 // fakeHost records what the editor asks of its host.
 type fakeHost struct {
-	pictures     []Picture
-	bound        map[string]string
-	statuses     []string
-	resets       int
-	mediaPicks   int
-	projectPicks int
-	exports      int
-	savedName    string
-	saved        []byte
-	rect         [4]float32
-	toolbars     []Toolbar
-	helps        int
-	changed      int
-	voice        []bool // what the editor asked of the microphone: on or off
-	peaks        []string
-	hasHelp      bool  // whether the host has a list of the shortcuts
-	fail         error // returned by the methods that can fail
+	pictures      []Picture
+	bound         map[string]string
+	statuses      []string
+	resets        int
+	mediaPicks    int
+	subtitlePicks int
+	projectPicks  int
+	exports       int
+	savedName     string
+	saved         []byte
+	rect          [4]float32
+	toolbars      []Toolbar
+	helps         int
+	changed       int
+	voice         []bool // what the editor asked of the microphone: on or off
+	peaks         []string
+	hasHelp       bool  // whether the host has a list of the shortcuts
+	fail          error // returned by the methods that can fail
 }
 
 func newFake() *fakeHost { return &fakeHost{bound: map[string]string{}} }
@@ -46,6 +47,7 @@ func (f *fakeHost) PlacePreview(x, y, w, h float32) { f.rect = [4]float32{x, y, 
 func (f *fakeHost) Bind(id, key string)             { f.bound[id] = key }
 func (f *fakeHost) Reset()                          { f.resets++; clear(f.bound) }
 func (f *fakeHost) PickMedia() error                { f.mediaPicks++; return f.fail }
+func (f *fakeHost) PickSubtitles() error            { f.subtitlePicks++; return f.fail }
 func (f *fakeHost) PickProject() error              { f.projectPicks++; return f.fail }
 func (f *fakeHost) Export() error                   { f.exports++; return f.fail }
 func (f *fakeHost) Status(msg string)               { f.statuses = append(f.statuses, msg) }

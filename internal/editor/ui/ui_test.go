@@ -58,6 +58,7 @@ func (h *host) Bind(id, key string) {
 }
 func (h *host) Reset()                   { h.resets++ }
 func (h *host) PickMedia() error         { h.picks++; return nil }
+func (h *host) PickSubtitles() error     { h.picks++; return nil }
 func (h *host) PickProject() error       { h.picks++; return nil }
 func (h *host) Export() error            { h.exports++; return nil }
 func (h *host) Status(msg string)        { h.status = msg }

@@ -185,6 +185,10 @@ dialog h2{margin:0 0 14px;font-size:15px}dialog button{height:30px;padding:0 14p
 .opt:hover span{border-color:var(--strong)}.opt input:checked+span{border-color:var(--acc);box-shadow:inset 0 0 0 1px var(--acc)}
 .opt input:focus-visible+span{outline:2px solid var(--focus);outline-offset:2px}
 .opt b{font-weight:600}.opt small{grid-column:2;font:11px/1.5 MONO;color:var(--mut)}.plain span{grid-template-columns:1fr}.plain small{grid-column:1;font:11px/1.5 FONT}
+.sub-opts{grid-template-columns:1fr;gap:8px}
+.chk{display:flex;align-items:center;gap:8px;padding:7px 10px;background:var(--bg);border:1px solid var(--line);border-radius:var(--r);cursor:pointer;font-size:12px}
+.chk:hover{border-color:var(--strong)}.chk input{margin:0;accent-color:var(--acc)}
+.sub-actions{display:flex;gap:8px}.sub-actions button{flex:1;height:28px;font-size:12px}
 .ar{display:grid;grid-row:span 2;place-items:center;width:26px;height:22px}.ar::before{content:"";border:1.5px solid var(--mut);border-radius:1px}
 .r169::before{width:24px;height:14px}.r916::before{width:11px;height:20px}.r11::before{width:17px;height:17px}.r45::before{width:15px;height:19px}
 #export-run:focus{outline:0}.line{display:flex;gap:12px;justify-content:space-between;margin:0}.num,.facts dd{font:12px/1.5 MONO}

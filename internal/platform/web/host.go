@@ -117,6 +117,12 @@ func (h *Host) PickMedia() error {
 	return nil
 }
 
+// PickSubtitles implements editor.Host.
+func (h *Host) PickSubtitles() error {
+	h.call("pickSubtitles")
+	return nil
+}
+
 // PickProject implements editor.Host.
 func (h *Host) PickProject() error {
 	h.call("pickProject")

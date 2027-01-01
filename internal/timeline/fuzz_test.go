@@ -39,6 +39,7 @@ const (
 	opSetSolo
 	opSetClipGain
 	opNormalizeClip
+	opAddSubtitles
 	opCount
 )
 
@@ -152,6 +153,21 @@ func run(p timeline.Project, op, a, b, c byte) (timeline.Project, error) {
 		return p.SetClipGain(pick(clips, a), float64(b)/100) // 0 to 2.55: some are refused
 	case opNormalizeClip:
 		q, _, err := p.NormalizeClip(pick(clips, a), float64(b)/200)
+		return q, err
+	case opAddSubtitles:
+		track := a
+		if a < 250 {
+			for i, t := range p.Tracks {
+				if t.Kind == timeline.TrackText {
+					track = byte(i)
+					break
+				}
+			}
+		}
+		cues := []timeline.SubtitleCue{
+			{Start: timeline.Us(a) * quarter, Duration: timeline.Us(b%41) * tenth, Text: "sub"},
+		}
+		q, _, err := p.AddSubtitles(pick(tracks, track), cues)
 		return q, err
 	}
 	return p, nil

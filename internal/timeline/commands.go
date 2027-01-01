@@ -154,6 +154,54 @@ func (p Project) AddText(trackID string, start, duration Us, o Overlay) (Project
 	return q, c.ID, nil
 }
 
+// SubtitleCue is one timed caption entry placed on a text track by AddSubtitles.
+type SubtitleCue struct {
+	Start    Us
+	Duration Us
+	Text     string
+}
+
+// AddSubtitles places timed caption overlays on a text track in one atomic
+// command and returns the created clip IDs. Each cue uses the Caption preset
+// sized for the project's frame and is marked as a subtitle.
+func (p Project) AddSubtitles(trackID string, cues []SubtitleCue) (Project, []string, error) {
+	ti := p.trackIndex(trackID)
+	if ti < 0 {
+		return p, nil, notFound("track", trackID)
+	}
+	if p.Tracks[ti].Kind != TrackText {
+		return p, nil, fmt.Errorf("subtitles on a %s track: %w", p.Tracks[ti].Kind, ErrWrongTrack)
+	}
+	if len(cues) == 0 {
+		return p, nil, fmt.Errorf("%w: no subtitles", ErrInvalidValue)
+	}
+	if p.ClipCount()+len(cues) > MaxClips {
+		return p, nil, fmt.Errorf("%w: clips", ErrTooMany)
+	}
+	base := Overlay{Subtitle: true}.WithPreset(StyleCaption, p.Width, p.Height)
+	for _, cue := range cues {
+		if cue.Start < 0 || cue.Start > MaxTime || cue.Duration < MinClip || cue.Duration > MaxTime {
+			return p, nil, fmt.Errorf("subtitle clip: %w", ErrOutOfRange)
+		}
+		o := base
+		o.Text = cue.Text
+		if err := validOverlay(o, cue.Duration); err != nil {
+			return p, nil, err
+		}
+	}
+	q := p.Clone()
+	ids := make([]string, 0, len(cues))
+	for _, cue := range cues {
+		o := base
+		o.Text = cue.Text
+		id := q.newID("t")
+		q.Tracks[ti].Clips = append(q.Tracks[ti].Clips, Clip{ID: id, Start: cue.Start, Duration: cue.Duration, Overlay: &o})
+		ids = append(ids, id)
+	}
+	sortClips(&q.Tracks[ti])
+	return q, ids, nil
+}
+
 // SetOverlay replaces the overlay of a text clip.
 func (p Project) SetOverlay(id string, o Overlay) (Project, error) {
 	ti, ci := p.locate(id)

@@ -84,7 +84,14 @@
 //      (synthetic) microphone becomes a voiceover-N.wav asset with a waveform
 //      and a clip on A1 at the playhead, is heard in the film that is
 //      exported, and lets go of the microphone; a microphone that is refused
-//      is told in words, and the editor lives on.
+//      is told in words, and the editor lives on;
+//  17. subtitles and captions: importing valid .srt and .vtt files creates
+//      timed caption clips at exact timestamps in one atomic undo step;
+//      editing a caption updates the preview and exported MP4 when Burn in
+//      captions is ON, and hides captions from the exported MP4 when OFF;
+//      exporting .srt and .vtt produces valid subtitle files matching the
+//      edited cues; importing malformed .srt and .vtt files surfaces clear
+//      localized errors without corrupting the timeline.
 //
 // Any error on a page fails the check: an exception, console.error, a failed
 // or refused request, a crash of the Go program.
@@ -669,10 +676,14 @@ const exportClosed = `!document.getElementById('export-dialog').open && !SSVEGo.
 // exportFilm asks for the film: in the dialog it chooses the format and
 // the quality given, if any, and starts. It checks that the editor is
 // locked while the film is made, and returns the file the page saved.
-async function exportFilm(seen, what, { format, quality } = {}) {
+async function exportFilm(seen, what, { format, quality, burnCaptions } = {}) {
   await askExport(what);
   if (format) await click(`input[name="export-format"][value="${format}"]`);
   if (quality) await click(`input[name="export-quality"][value="${quality}"]`);
+  if (typeof burnCaptions === 'boolean') {
+    const cur = await ev(`document.getElementById('export-burn-captions').checked`);
+    if (cur !== burnCaptions) await click('#export-burn-captions');
+  }
   const chosen = await ev(choices);
   check(!chosen.exporting && chosen.ready && chosen.format === chosen.size && (!format || chosen.format === format) && chosen.quality === (quality || 'standard') &&
     chosen.summary.startsWith(chosen.size.replace('x', ' × ') + ' · 30 fps · ') && /about [0-9.]+ (kB|MB|GB)$/.test(chosen.summary),
@@ -2350,6 +2361,131 @@ async function run() {
     check(await ev(`document.getElementById('fatal').hidden && !!SSVEGo.state().value`), what + ': the editor broke after the recordings');
     results.audio.ok = true;
   }
+
+  /* 17. Subtitles & captions: .srt/.vtt import, edit, burn-in ON/OFF, export, and malformed error handling. */
+  {
+    const what = 'subtitles';
+    const within = (v, lo, hi) => typeof v === 'number' && v >= lo && v <= hi;
+    await editor(base);
+    await ev(`(async () => {
+      const c = document.createElement('canvas'); c.width = 1280; c.height = 720;
+      const x = c.getContext('2d'); x.fillStyle = '#3c82d2'; x.fillRect(0, 0, 1280, 720);
+      ${inPage.choose}('file-input', [new File([await new Promise((r) => c.toBlob(r, 'image/png'))], 'bg.png', { type: 'image/png' })]);
+    })()`);
+    await did('s.clips === 1', what + ': background picture to be added', 30000);
+
+    // Inspect film: Captions controls appear, and exporting with no captions reports cleanly.
+    await toEditor();
+    await key('Escape', 0, `s.selected === '' && 'captions-import' in s.places && 'captions-export-srt' in s.places && 'captions-export-vtt' in s.places`, what + ': captions controls in Inspector');
+    const dlBefore = downloaded.size;
+    await clickAt(await named('captions-export-srt'));
+    await until(`${inPage.status} === 'There are no captions to export.'`, 10000, what + ': empty caption export message');
+    check(downloaded.size === dlBefore, what + ': empty export saved a file');
+
+    // Import valid .srt with 2 cues (exact timestamps, multi-line CJK/Catalan, BOM/CRLF).
+    const srtFile = path.join(profile, 'sample.srt');
+    fs.writeFileSync(srtFile, '\ufeff1\r\n00:00:00,500 --> 00:00:02,000\r\n<i>First caption</i>\r\n\r\n2\r\n00:00:02,500 --> 00:00:04,500\r\nCatalà col·legi\r\n日本語\r\n');
+    await setFiles('#subtitle-input', [srtFile]);
+    await did(`s.clips === 3 && s.captions === 2 && ${inPage.status} === 'Imported 2 caption(s).'`, what + ': valid .srt import');
+    {
+      const tc = clipsOn(await state(), 'text-1');
+      check(tc.length === 2 && tc[0].start === 500000 && tc[0].duration === 1500000 && tc[0].overlay.text === 'First caption' && tc[0].overlay.style === 'caption' && tc[0].overlay.subtitle === true && tc[0].overlay.backdrop === true,
+        what + ': cue 0 imported as ' + JSON.stringify(tc[0]));
+      check(tc[1].start === 2500000 && tc[1].duration === 2000000 && tc[1].overlay.text === 'Català col·legi\n日本語' && tc[1].overlay.subtitle === true,
+        what + ': cue 1 imported as ' + JSON.stringify(tc[1]));
+    }
+    // Single atomic Undo reverses the entire .srt import; Redo restores it.
+    await toEditor();
+    await key('z', CTRL, 's.clips === 1 && s.captions === 0', what + ': Ctrl+Z to undo .srt import in one step');
+    await key('y', CTRL, 's.clips === 3 && s.captions === 2', what + ': Ctrl+Y to redo .srt import');
+
+    // Import valid .vtt (WEBVTT header, NOTE comment, short MM:SS.mmm timestamps).
+    const vttFile = path.join(profile, 'extra.vtt');
+    fs.writeFileSync(vttFile, 'WEBVTT - Extra\n\nNOTE ignored comment\n\ncue-3\n00:04.600 --> 00:05.000 align:center\nFinal VTT cue\n');
+    await setFiles('#subtitle-input', [vttFile]);
+    await did(`s.clips === 4 && s.captions === 3 && ${inPage.status} === 'Imported 1 caption(s).'`, what + ': valid .vtt import');
+    {
+      const tc = clipsOn(await state(), 'text-1');
+      check(tc.length === 3 && tc[2].start === 4600000 && tc[2].duration === 400000 && tc[2].overlay.text === 'Final VTT cue' && tc[2].overlay.subtitle === true,
+        what + ': vtt cue imported as ' + JSON.stringify(tc[2]));
+    }
+
+    // Edit the first caption in the Inspector and verify preview shows it at 1.2s and not in the 2.25s gap.
+    const cue0Id = clipsOn(await state(), 'text-1')[0].id;
+    await clickAt(await spot('text-1', 1200000));
+    await did(`s.selected === ${JSON.stringify(cue0Id)} && 'text-words' in s.places`, what + ': select first caption clip');
+    await clickAt(await named('text-words'));
+    await press('a', CTRL);
+    await send('Input.insertText', { text: 'Edited subtitle' });
+    await press('Enter');
+    await send('Input.insertText', { text: 'Line two' });
+    await did(`s.tracks[0].clips[0].overlay.text === 'Edited subtitle\\nLine two'`, what + ': edited caption text');
+    await clickAt(await spot('text-1', 1200000));
+    await seekTo(1200000, what + ': seek into edited caption');
+    await until(`(() => { const r = ${inPage.boxes}(225, 45); return !!r && !!r.bright && !!r.shade; })()`, 20000, what + ': edited caption to show in preview');
+    const previewOn = await ev(`${inPage.boxes}(225, 45)`);
+    check(!!previewOn.shade && !!previewOn.bright && within(previewOn.shade.y1, 0.90, 0.95) && Math.abs((previewOn.shade.x0 + previewOn.shade.x1) / 2 - 0.5) < 0.05,
+      what + ': preview caption not bottom-center: ' + JSON.stringify(previewOn));
+    await seekTo(2250000, what + ': seek into gap between cues');
+    await until(`(() => { const r = ${inPage.boxes}(225, 45); return !!r && !r.bright && !r.shade; })()`, 20000, what + ': no caption in gap');
+
+    // Burn in captions defaults to ON: exported MP4 renders captions at 1.2s and 3.5s, and nothing at 2.25s.
+    check(await ev(`document.getElementById('export-burn-captions').checked === true`), what + ': Burn in captions does not default to checked');
+    const burnedMp4 = await exportFilm(seen, 'captions burned in', { burnCaptions: true });
+    await setFiles('#smoke-film', [burnedMp4]);
+    const burnedFrames = await ev(`${inPage.filmBoxes}([1.2, 2.25, 3.5], [], 225, 45)`);
+    check(!!burnedFrames[0].bright && !!burnedFrames[0].shade && within(burnedFrames[0].shade.y1, 0.89, 0.95), what + ': burned MP4 missing edited cue 0: ' + JSON.stringify(burnedFrames[0]));
+    check(!burnedFrames[1].bright && !burnedFrames[1].shade, what + ': burned MP4 has caption in gap: ' + JSON.stringify(burnedFrames[1]));
+    check(!!burnedFrames[2].bright && !!burnedFrames[2].shade && within(burnedFrames[2].shade.y1, 0.89, 0.95), what + ': burned MP4 missing cue 1: ' + JSON.stringify(burnedFrames[2]));
+
+    // Burn in captions OFF: exported MP4 has clean video with NO burned-in captions at any timestamp!
+    const cleanMp4 = await exportFilm(seen, 'captions hidden', { burnCaptions: false });
+    await setFiles('#smoke-film', [cleanMp4]);
+    const cleanFrames = await ev(`${inPage.filmBoxes}([1.2, 2.25, 3.5], [], 225, 45)`);
+    check(cleanFrames.every((f) => !f.bright && !f.shade), what + ': clean MP4 still has burned-in captions: ' + JSON.stringify(cleanFrames));
+
+    // Export .srt (from Export dialog) and .vtt (from Inspector), verifying exact edited content.
+    await askExport('export sidecar srt');
+    await click('#export-srt');
+    const exportedSRTFile = await download(seen, 'captions.srt', 20000);
+    await click('#export-close');
+    await until(exportClosed, 10000, what + ': close export dialog after .srt export');
+    const exportedSRT = fs.readFileSync(exportedSRTFile, 'utf8');
+    check(exportedSRT.includes('1\n00:00:00,500 --> 00:00:02,000\nEdited subtitle\nLine two\n') &&
+      exportedSRT.includes('2\n00:00:02,500 --> 00:00:04,500\nCatalà col·legi\n日本語\n') &&
+      exportedSRT.includes('3\n00:00:04,600 --> 00:00:05,000\nFinal VTT cue\n'),
+      what + ': exported .srt content mismatch:\n' + exportedSRT);
+
+    await toEditor();
+    await key('Escape', 0, `s.selected === '' && 'captions-export-vtt' in s.places`, what + ': deselect to inspect captions export button');
+    await clickAt(await named('captions-export-vtt'));
+    const exportedVTTFile = await download(seen, 'captions.vtt', 20000);
+    const exportedVTT = fs.readFileSync(exportedVTTFile, 'utf8');
+    check(exportedVTT.startsWith('WEBVTT\n') &&
+      exportedVTT.includes('00:00:00.500 --> 00:00:02.000\nEdited subtitle\nLine two\n') &&
+      exportedVTT.includes('00:00:02.500 --> 00:00:04.500\nCatalà col·legi\n日本語\n') &&
+      exportedVTT.includes('00:00:04.600 --> 00:00:05.000\nFinal VTT cue\n'),
+      what + ': exported .vtt content mismatch:\n' + exportedVTT);
+
+    // Failure path: malformed .srt and malformed .vtt (in Spanish) surface localized errors without corrupting timeline.
+    const badSRT = path.join(profile, 'bad.srt');
+    fs.writeFileSync(badSRT, '1\n00:00:05,000 --> 00:00:01,000\nInverted\n');
+    await setFiles('#subtitle-input', [badSRT]);
+    await until(`${inPage.status} === 'This subtitle file has a caption whose end is not after its start.'`, 10000, what + ': malformed .srt error status');
+    check((await state()).clips === 4 && (await state()).captions === 3, what + ': malformed .srt modified the timeline');
+
+    await ev(`(() => { const s = document.getElementById('lang'); s.value = 'es'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await did(`s.language === 'es'`, what + ': switch to Spanish for localized error test');
+    const badVTT = path.join(profile, 'bad.vtt');
+    fs.writeFileSync(badVTT, '00:01.000 --> 00:02.000\nMissing header\n');
+    await setFiles('#subtitle-input', [badVTT]);
+    await until(`${inPage.status} === 'Archivo WebVTT no válido: falta la cabecera WEBVTT.'`, 10000, what + ': localized malformed .vtt error status');
+    check((await state()).clips === 4 && (await state()).captions === 3 && (await ev(`document.getElementById('fatal').hidden`)), what + ': malformed .vtt corrupted the timeline or crashed');
+    await ev(`(() => { const s = document.getElementById('lang'); s.value = 'en'; s.dispatchEvent(new Event('change', { bubbles: true })); localStorage.removeItem('ssve-lang'); })()`);
+    await did(`s.language === 'en'`, what + ': switch back to English');
+
+    results.subtitles = { previewOn, burned: burnedFrames.map((f) => ({ bright: !!f.bright, shade: !!f.shade })), clean: cleanFrames.map((f) => ({ bright: !!f.bright, shade: !!f.shade })), srtLen: exportedSRT.length, vttLen: exportedVTT.length };
+  }
 }
 
 // group says whether a process of the browser is still there, and ends
@@ -2400,5 +2536,5 @@ console.log(JSON.stringify(results, null, 2));
 if (process.env.SMOKE_LOGS) console.log(consoleLines.join('\n'));
 if (problems.length) console.log('ERRORS ON THE PAGES:\n  ' + [...new Set(problems)].join('\n  '));
 if (failures.length) console.log('FAILED:\n  ' + failures.join('\n  '));
-if (!problems.length && !failures.length) console.log('ok: headers, start, look, hand-over, bar, keys, malformed calls, exports that play (with sound, square with text, cut by hand, lower third, title, 2x speed, freeze frame, cross-dissolve, dip to black, video into picture, and restored autosave), track solo, clip gain and normalize, a voice-over recorded from the microphone (and one that is refused), cancel, save, open and relink, a project of the first format, the media list, the blade, snapping, the menus, tracks, fades, a silent playhead, speed control, freeze frames, transitions (cross-dissolve and dip to black), local autosave and session recovery, texts with looks, fades and backdrops, and eleven languages');
+if (!problems.length && !failures.length) console.log('ok: headers, start, look, hand-over, bar, keys, malformed calls, exports that play (with sound, square with text, cut by hand, lower third, title, 2x speed, freeze frame, cross-dissolve, dip to black, video into picture, restored autosave, and captions burned in or hidden), track solo, clip gain and normalize, a voice-over recorded from the microphone (and one that is refused), subtitles (.srt/.vtt import, edit, burn-in toggle, export, and malformed error handling), cancel, save, open and relink, a project of the first format, the media list, the blade, snapping, the menus, tracks, fades, a silent playhead, speed control, freeze frames, transitions (cross-dissolve and dip to black), local autosave and session recovery, texts with looks, fades and backdrops, and eleven languages');
 process.exitCode = problems.length || failures.length ? 1 : 0;

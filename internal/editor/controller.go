@@ -21,6 +21,7 @@ import (
 	"github.com/FumingPower3925/ssve.org/internal/export"
 	"github.com/FumingPower3925/ssve.org/internal/i18n"
 	"github.com/FumingPower3925/ssve.org/internal/project"
+	"github.com/FumingPower3925/ssve.org/internal/subtitles"
 	"github.com/FumingPower3925/ssve.org/internal/timeline"
 )
 
@@ -293,6 +294,7 @@ type State struct {
 	Selected     string      `json:"selected"`
 	Assets       int         `json:"assets"`
 	Clips        int         `json:"clips"`
+	Captions     int         `json:"captions"`
 	// Width and Height are the size of the film, in pixels, and FPS how
 	// many frames of it show in a second.
 	Width  int     `json:"width"`
@@ -344,7 +346,7 @@ func (c *Controller) State() State {
 		Dirty: c.Dirty(), Exporting: c.Exporting(), Recording: c.recording, VoiceSeconds: float64(c.voiceFor) / float64(timeline.Second), Playing: c.playing, CanUndo: c.CanUndo(), CanRedo: c.CanRedo(),
 		CanSplit: c.CanSplit(), CanDelete: c.CanDelete(),
 		Playhead: c.playhead, Duration: p.Duration(), Selected: c.selected,
-		Assets: len(p.Assets), Clips: p.ClipCount(), Width: p.Width, Height: p.Height, Missing: []string{}, Status: c.status,
+		Assets: len(p.Assets), Clips: p.ClipCount(), Captions: c.CaptionCount(), Width: p.Width, Height: p.Height, Missing: []string{}, Status: c.status,
 		Language: string(c.lang), Tool: "select", Snap: c.Snap(), Zoom: c.geo.PxPerSec, Scroll: c.geo.Scroll,
 		Tracks: []TrackState{}, Listed: len(c.Listed()), Places: map[string]Rect{},
 	}
@@ -507,27 +509,30 @@ func (c *Controller) apply(cmd timeline.Command) bool {
 
 // The names Command takes.
 const (
-	CmdPlay    = "play"    // play, or pause
-	CmdSplit   = "split"   // cut the clip under the playhead
-	CmdDelete  = "delete"  // remove the selected clip
-	CmdUndo    = "undo"    //
-	CmdRedo    = "redo"    //
-	CmdAddText = "text"    // add a text overlay at the playhead
-	CmdOpen    = "open"    // add media files
-	CmdSave    = "save"    // save the project file
-	CmdLoad    = "load"    // open a project file
-	CmdExport  = "export"  // make the film
-	CmdZoomIn  = "zoomin"  //
-	CmdZoomOut = "zoomout" //
-	CmdFit     = "fit"     // zoom so that the whole film shows
-	CmdStart   = "start"   // go to the start of the film
-	CmdEnd     = "end"     // go to its end
-	CmdBack    = "back"    // go back one frame
-	CmdForward = "forward" // go on one frame
-	CmdHelp    = "help"    // show the keyboard shortcuts
-	CmdSelect  = "select"  // take the selection tool
-	CmdBlade   = "blade"   // take the blade
-	CmdSnap    = "snap"    // turn snapping on or off
+	CmdPlay            = "play"             // play, or pause
+	CmdSplit           = "split"            // cut the clip under the playhead
+	CmdDelete          = "delete"           // remove the selected clip
+	CmdUndo            = "undo"             //
+	CmdRedo            = "redo"             //
+	CmdAddText         = "text"             // add a text overlay at the playhead
+	CmdOpen            = "open"             // add media files
+	CmdSave            = "save"             // save the project file
+	CmdLoad            = "load"             // open a project file
+	CmdExport          = "export"           // make the film
+	CmdZoomIn          = "zoomin"           //
+	CmdZoomOut         = "zoomout"          //
+	CmdFit             = "fit"              // zoom so that the whole film shows
+	CmdStart           = "start"            // go to the start of the film
+	CmdEnd             = "end"              // go to its end
+	CmdBack            = "back"             // go back one frame
+	CmdForward         = "forward"          // go on one frame
+	CmdHelp            = "help"             // show the keyboard shortcuts
+	CmdSelect          = "select"           // take the selection tool
+	CmdBlade           = "blade"            // take the blade
+	CmdSnap            = "snap"             // turn snapping on or off
+	CmdImportSubtitles = "import-subtitles" // import an .srt or .vtt file
+	CmdExportSRT       = "export-srt"       // export captions as .srt
+	CmdExportVTT       = "export-vtt"       // export captions as .vtt
 )
 
 // ErrCommand is returned by Command for a name it does not know.
@@ -578,6 +583,12 @@ func (c *Controller) Command(name string) error {
 		c.SetTool(ToolBlade)
 	case CmdSnap:
 		c.ToggleSnap()
+	case CmdImportSubtitles:
+		c.OpenSubtitles()
+	case CmdExportSRT:
+		c.ExportSubtitles(subtitles.SRT)
+	case CmdExportVTT:
+		c.ExportSubtitles(subtitles.VTT)
 	default:
 		return fmt.Errorf("%w: %q", ErrCommand, name)
 	}

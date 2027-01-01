@@ -24,7 +24,7 @@ type page struct {
 	answer, help any
 }
 
-var pageFuncs = []string{"ready", "present", "placePreview", "bind", "reset", "pickMedia", "pickProject", "saveFile", "startExport", "status", "toolbar", "help", "projectChanged", "recordVoice", "measurePeak"}
+var pageFuncs = []string{"ready", "present", "placePreview", "bind", "reset", "pickMedia", "pickSubtitles", "pickProject", "saveFile", "startExport", "status", "toolbar", "help", "projectChanged", "recordVoice", "measurePeak"}
 
 func newPage(t *testing.T) *page {
 	t.Helper()
@@ -124,7 +124,7 @@ func TestHostStartsInOrder(t *testing.T) {
 		t.Fatalf("the page was called before Ready: %v", p.calls)
 	}
 	api := js.Global().Get("SSVEGo")
-	want := []string{"addAssets", "command", "exportBegin", "exportCompose", "importVoice", "inspectProject", "loadProject", "muxAbort", "muxAudio", "muxBegin", "muxFinish", "muxVideo", "notify", "projectJSON", "refuseProject", "restoreProject", "setFormat", "setLanguage", "setPeak", "setThumb", "setWaveform", "state", "voiceFailed", "voiceState"}
+	want := []string{"addAssets", "command", "exportBegin", "exportCompose", "importSubtitles", "importVoice", "inspectProject", "loadProject", "muxAbort", "muxAudio", "muxBegin", "muxFinish", "muxVideo", "notify", "projectJSON", "refuseProject", "restoreProject", "setFormat", "setLanguage", "setPeak", "setThumb", "setWaveform", "state", "voiceFailed", "voiceState"}
 	keys := js.Global().Get("Object").Call("keys", api)
 	var got []string
 	for i := range keys.Length() {
@@ -559,12 +559,13 @@ func TestMalformedCallsAreRefused(t *testing.T) {
 		"setThumb": {{}, {"a1"}, {"a1", 1, 1}, {7, 1, 1, u8(1, 2, 3, 4)}, {"a1", "1", 1, u8(1, 2, 3, 4)}, {"a1", 1.5, 1, u8(1, 2, 3, 4)}, {"a1", 0, 1, u8()},
 			{"a1", 1, -1, u8(1, 2, 3, 4)}, {"a1", editor.MaxThumb + 1, 1, u8(1, 2, 3, 4)}, {"a1", 1, nan, u8(1, 2, 3, 4)}, {"a1", 2, 2, u8(1, 2, 3, 4)},
 			{"a1", 1, 1, u8(1, 2, 3)}, {"a1", 1, 1, "rgba"}, {"a1", 1, 1, f64}, {"a1", 1, 1, js.Global().Get("Uint8Array").New(4*editor.MaxThumb*editor.MaxThumb + 1)}},
-		"addAssets":      {{}, {5}, {"not json"}, {`{"key":"x"}`}, {`[{"key":"k","surprise":1}]`}, {`[{"key":"k","duration":1.5}]`}, {`[{"key":1}]`}, {long}, {obj(`[]`)}},
-		"loadProject":    {{}, {"a string"}, {js.Global().Get("Uint8Array").New(8<<20 + 1)}, {f64}, {js.Null()}},
-		"inspectProject": {{}, {"a string"}, {js.Global().Get("Uint8Array").New(8<<20 + 1)}, {f64}, {js.Null()}},
-		"restoreProject": {{}, {"a string"}, {js.Global().Get("Uint8Array").New(8<<20 + 1)}, {f64}, {js.Null()}},
-		"refuseProject":  {{}, {u8(1)}, {u8(1), "big"}, {u8(1), -1}, {u8(1), nan}, {"head", 5}, {js.Global().Get("Uint8Array").New(1 << 20), 5}},
-		"exportCompose":  {{}, {id}, {id, "soon"}, {id, nan}, {id, -1}, {id, 1e300}, {7, 0}, {"export-9", 0}, {strings.Repeat("e", 65), 0}},
+		"addAssets":       {{}, {5}, {"not json"}, {`{"key":"x"}`}, {`[{"key":"k","surprise":1}]`}, {`[{"key":"k","duration":1.5}]`}, {`[{"key":1}]`}, {long}, {obj(`[]`)}},
+		"importSubtitles": {{}, {5, u8(1)}, {"a.srt"}, {"a.srt", "not bytes"}, {"a.srt", js.Global().Get("Uint8Array").New(4<<20 + 1)}},
+		"loadProject":     {{}, {"a string"}, {js.Global().Get("Uint8Array").New(8<<20 + 1)}, {f64}, {js.Null()}},
+		"inspectProject":  {{}, {"a string"}, {js.Global().Get("Uint8Array").New(8<<20 + 1)}, {f64}, {js.Null()}},
+		"restoreProject":  {{}, {"a string"}, {js.Global().Get("Uint8Array").New(8<<20 + 1)}, {f64}, {js.Null()}},
+		"refuseProject":   {{}, {u8(1)}, {u8(1), "big"}, {u8(1), -1}, {u8(1), nan}, {"head", 5}, {js.Global().Get("Uint8Array").New(1 << 20), 5}},
+		"exportCompose":   {{}, {id}, {id, "soon"}, {id, nan}, {id, -1}, {id, 1e300}, {7, 0}, {"export-9", 0}, {strings.Repeat("e", 65), 0}},
 		"muxBegin": {{}, {id}, {id, "avcc"}, {id, u8(1, 2, 3)}, {id, js.Global().Get("Uint8Array").New(maxConfig + 1)},
 			{id, good, js.Null(), obj(`{}`)}, {id, good, js.Null(), obj(`{"codec":7,"sampleRate":48000,"channels":2}`)},
 			{id, good, js.Null(), obj(`{"codec":"opus","sampleRate":"48000","channels":2}`)},
@@ -673,5 +674,50 @@ func TestVoiceOverThroughTheBridge(t *testing.T) {
 	ok(t, "setPeak", "c1", 0.5)
 	if _, err := ask(t, "setPeak", "c1", "loud"); err == "" {
 		t.Fatal("a peak that is no number was taken")
+	}
+}
+
+func TestSubtitlesThroughTheBridge(t *testing.T) {
+	_, c, p := open(t)
+	ok(t, "command", "import-subtitles")
+	if p.count("pickSubtitles") != 1 {
+		t.Fatalf("pickSubtitles was not called: %v", p.calls)
+	}
+	srt := []byte("1\n00:00:00,500 --> 00:00:02,500\nBridge caption\n")
+	ok(t, "importSubtitles", "sub.srt", u8(srt...))
+	if st := ok(t, "state"); st.Get("captions").Int() != 1 {
+		t.Fatalf("captions = %d", st.Get("captions").Int())
+	}
+	// Burn-in OFF hides caption in exportCompose.
+	b := ok(t, "exportBegin", false)
+	id := b.Get("sessionId").String()
+	f := ok(t, "exportCompose", id, 1_000_000)
+	if f.Get("texts").Length() != 0 {
+		t.Fatalf("caption was not hidden when burnIn=false")
+	}
+	ok(t, "muxAbort", id)
+	// Burn-in ON shows caption in exportCompose.
+	b2 := ok(t, "exportBegin", true)
+	id2 := b2.Get("sessionId").String()
+	f2 := ok(t, "exportCompose", id2, 1_000_000)
+	if f2.Get("texts").Length() != 1 || f2.Get("texts").Index(0).Get("text").String() != "Bridge caption" {
+		t.Fatalf("caption missing when burnIn=true")
+	}
+	ok(t, "muxAbort", id2)
+	// Export SRT & VTT via command.
+	ok(t, "command", "export-srt")
+	if a := p.last["saveFile"]; a[0].String() != "captions.srt" {
+		t.Fatalf("saveFile name = %q", a[0].String())
+	}
+	ok(t, "command", "export-vtt")
+	if a := p.last["saveFile"]; a[0].String() != "captions.vtt" {
+		t.Fatalf("saveFile name = %q", a[0].String())
+	}
+	// Malformed file returns an error without modifying the project.
+	if _, err := ask(t, "importSubtitles", "bad.vtt", u8([]byte("not webvtt")...)); err == "" {
+		t.Fatal("malformed vtt was accepted")
+	}
+	if c.CaptionCount() != 1 {
+		t.Fatalf("project modified after failed import")
 	}
 }
