@@ -18,7 +18,9 @@ type MenuItem struct {
 	Disabled bool
 	// Danger marks a line that removes something.
 	Danger bool
-	run    func()
+	// TrackID names the track a track-level UI action (such as RenameTrack) acts on.
+	TrackID string
+	run     func()
 }
 
 // Separator reports whether the item is a line between groups of items.
@@ -43,6 +45,8 @@ const (
 	MenuResetFades     = "reset-fades"
 	MenuDelete         = "delete"
 	MenuAddText        = "add-text"
+	MenuAddTextTrack   = "add-text-track"
+	MenuAddCaption     = "add-caption"
 	MenuImportCaptions = "import-captions"
 	MenuExportSRT      = "export-srt"
 	MenuExportVTT      = "export-vtt"
@@ -51,6 +55,7 @@ const (
 	MenuAddMusic       = "add-music-track"
 	MenuMuteTrack      = "mute-track"
 	MenuSoloTrack      = "solo-track"
+	MenuRenameTrack    = "rename-track"
 	MenuDeleteTrack    = "delete-track"
 )
 
@@ -154,6 +159,8 @@ func (c *Controller) clipMenu(p timeline.Project, id string, at timeline.Us) []M
 		MenuItem{ID: MenuDelete, Label: c.T("Delete"), Key: "Del", Danger: true, run: func() { c.DeleteClip(id) }})
 }
 
+// MenuItem includes TargetTrack when a track-level menu item acts on a
+// specific track (such as RenameTrack, which the view opens inline).
 func (c *Controller) trackMenu(p timeline.Project, id string, at timeline.Us) []MenuItem {
 	full := func(k timeline.TrackKind) bool {
 		n := 0
@@ -164,10 +171,17 @@ func (c *Controller) trackMenu(p timeline.Project, id string, at timeline.Us) []
 		}
 		return n >= timeline.MaxLanes || len(p.Tracks) >= timeline.MaxTracks
 	}
+	tr, ok := p.Track(id)
 	var items []MenuItem
-	if tr, ok := p.Track(id); ok && tr.Kind == timeline.TrackText {
+	if ok && tr.Kind == timeline.TrackText {
 		items = append(items,
-			MenuItem{ID: MenuAddText, Label: c.T("Add text here"), run: func() { c.AddTextAt(at) }},
+			MenuItem{ID: MenuAddText, Label: c.T("Add text here"), run: func() { c.AddTextOn(id, at) }},
+			MenuItem{ID: MenuAddTextTrack, Label: c.T("Add text track"), Disabled: full(timeline.TrackText), run: func() { c.AddTrack(timeline.TrackText) }},
+			MenuItem{},
+		)
+	} else if ok && tr.Kind == timeline.TrackCaption {
+		items = append(items,
+			MenuItem{ID: MenuAddCaption, Label: c.T("Add caption here"), run: func() { c.AddCaptionAt(at) }},
 			MenuItem{},
 			MenuItem{ID: MenuImportCaptions, Label: c.T("Import captions…"), run: func() { c.OpenSubtitles() }},
 			MenuItem{ID: MenuExportSRT, Label: c.T("Export .srt"), Disabled: !c.HasCaptions(), run: func() { c.ExportSubtitles(subtitles.SRT) }},
@@ -180,12 +194,20 @@ func (c *Controller) trackMenu(p timeline.Project, id string, at timeline.Us) []
 		{ID: MenuAddAudio, Label: c.T("Add audio track"), Disabled: full(timeline.TrackAudio), run: func() { c.AddTrack(timeline.TrackAudio) }},
 		{ID: MenuAddMusic, Label: c.T("Add music track"), Disabled: full(timeline.TrackMusic), run: func() { c.AddTrack(timeline.TrackMusic) }},
 	}...)
-	tr, ok := p.Track(id)
 	if !ok {
 		return items
 	}
 	items = append(items, MenuItem{})
-	if tr.Kind != timeline.TrackText {
+	if tr.Kind.Overlay() {
+		vis := c.T("Hide track")
+		if tr.Muted {
+			vis = c.T("Show track")
+		}
+		items = append(items,
+			MenuItem{ID: MenuMuteTrack, Label: vis, run: func() { c.SetMute(id, !tr.Muted) }},
+			MenuItem{ID: MenuRenameTrack, Label: c.T("Rename track"), TrackID: id},
+		)
+	} else {
 		label := c.T("Mute track")
 		if tr.Muted {
 			label = c.T("Unmute track")

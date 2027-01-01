@@ -90,7 +90,7 @@ func (p Project) SetClipSpeed(id string, speed float64) (Project, error) {
 	}
 	t := p.Tracks[ti]
 	c := t.Clips[ci]
-	if t.Kind == TrackText || c.Freeze {
+	if t.Kind.Overlay() || c.Freeze {
 		return p, fmt.Errorf("%w: speed applies only to video and audio clips", ErrInvalidValue)
 	}
 	a, ok := p.Asset(c.AssetID)

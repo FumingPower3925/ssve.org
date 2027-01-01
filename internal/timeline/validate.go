@@ -165,8 +165,8 @@ func (p Project) Validate() error {
 		if !finite(t.Volume) || t.Volume < 0 || t.Volume > maxVolume {
 			return fmt.Errorf("track %q: %w: volume %v", t.ID, ErrInvalidValue, t.Volume)
 		}
-		if t.Solo && t.Kind == TrackText {
-			return fmt.Errorf("track %q: %w: a text track has no sound to solo", t.ID, ErrInvalidValue)
+		if t.Solo && t.Kind.Overlay() {
+			return fmt.Errorf("track %q: %w: an overlay track has no sound to solo", t.ID, ErrInvalidValue)
 		}
 		for i, c := range t.Clips {
 			if err := claim("clip", c.ID); err != nil {
@@ -188,7 +188,7 @@ func (p Project) Validate() error {
 			if prev.Start > c.Start {
 				return fmt.Errorf("track %q: clip %q: %w: not in start order", t.ID, c.ID, ErrInvalidValue)
 			}
-			if t.Kind != TrackText && prev.End() > c.Start {
+			if !t.Kind.Overlay() && prev.End() > c.Start {
 				return fmt.Errorf("track %q: clip %q: %w", t.ID, c.ID, ErrOverlap)
 			}
 		}
@@ -211,7 +211,7 @@ func (p Project) checkClip(t Track, c Clip, assets map[string]Asset) error {
 	if c.Duration < MinClip || c.Duration > MaxTime {
 		return fmt.Errorf("%w: length %s (shortest is %s)", ErrOutOfRange, c.Duration, MinClip)
 	}
-	if t.Kind == TrackText {
+	if t.Kind.Overlay() {
 		if c.Overlay == nil || c.AssetID != "" || c.In != 0 {
 			return fmt.Errorf("%w: a text clip has an overlay and no media", ErrInvalidValue)
 		}

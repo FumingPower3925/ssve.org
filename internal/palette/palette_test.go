@@ -24,7 +24,7 @@ func TestEveryColourIsWritten(t *testing.T) {
 			}
 		}
 	}
-	for _, c := range []string{ClipVideo, ClipAudio, ClipMusic, ClipText, OnClip, PlayheadLight, PlayheadDark, Plate, PlateLight, TextInk, TextBar, MarkTile, MarkInk} {
+	for _, c := range []string{ClipVideo, ClipAudio, ClipMusic, ClipText, ClipCaption, OnClip, PlayheadLight, PlayheadDark, Plate, PlateLight, TextInk, TextBar, MarkTile, MarkInk} {
 		if _, _, _, err := RGB(c); err != nil {
 			t.Error(err)
 		}
@@ -127,7 +127,7 @@ func TestColoursMeetAA(t *testing.T) {
 			t.Errorf("%s: two steps of the face are the same colour", name)
 		}
 	}
-	for what, clip := range map[string]string{"video": ClipVideo, "audio": ClipAudio, "music": ClipMusic, "text": ClipText} {
+	for what, clip := range map[string]string{"video": ClipVideo, "audio": ClipAudio, "music": ClipMusic, "text": ClipText, "caption": ClipCaption} {
 		if r := ratio(t, OnClip, clip); r < 4.5 {
 			t.Errorf("text on a %s clip is %.2f:1", what, r)
 		}

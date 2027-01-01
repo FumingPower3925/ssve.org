@@ -220,8 +220,8 @@ func TestTrackMenu(t *testing.T) {
 	if len(clips(c, "audio-1")) != 1 {
 		t.Fatal("undo did not bring the track's clip back")
 	}
-	// the only text track stays, and has no sound to mute
-	if got, want := ids(c.Menu(10, laneMid(0))), []string{MenuAddText, "", MenuImportCaptions, "(" + MenuExportSRT + ")", "(" + MenuExportVTT + ")", "", MenuAddVideo, MenuAddAudio, MenuAddMusic, "", "(" + MenuDeleteTrack + ")"}; !reflect.DeepEqual(got, want) {
+	// the only text track stays, and has visibility + rename instead of sound mute/solo
+	if got, want := ids(c.Menu(10, laneMid(0))), []string{MenuAddText, MenuAddTextTrack, "", MenuAddVideo, MenuAddAudio, MenuAddMusic, "", MenuMuteTrack, MenuRenameTrack, "(" + MenuDeleteTrack + ")"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("menu of the text track: %q", got)
 	}
 	// below the lanes there is no track to speak of
@@ -276,12 +276,12 @@ func TestTracksAreNamedByWhereTheyAre(t *testing.T) {
 	c.AddTrack(timeline.TrackMusic)
 	check("Added track Music 2.", "Text", "V2", "V1", "A1", "A2", "Music", "Music 2")
 	c.AddTrack(timeline.TrackText)
-	check("Added track Text 2.", "Text", "Text 2", "V2", "V1", "A1", "A2", "Music", "Music 2")
+	check("Added track T2. Its clips draw over the tracks below it.", "T2", "T1", "V2", "V1", "A1", "A2", "Music", "Music 2")
 	if s := c.State().Tracks; s[2].Kind != "video" || s[2].Volume != 1 || s[2].Muted || s[2].Clips == nil || s[2].ID == "video-1" {
 		t.Fatalf("%+v", s[2])
 	}
 	c.Undo() // each was a step
-	check("Added track Text 2.", "Text", "V2", "V1", "A1", "A2", "Music", "Music 2")
+	check("Added track T2. Its clips draw over the tracks below it.", "Text", "V2", "V1", "A1", "A2", "Music", "Music 2")
 
 	// What is added without saying where goes to the lowest video track,
 	// the first audio track and the first music track.

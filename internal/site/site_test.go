@@ -236,7 +236,7 @@ func TestEditorPage(t *testing.T) {
 		}
 	}
 	// The bar is made of real buttons, each named by what it shows.
-	bar := map[string]string{editor.CmdOpen: "Open media", editor.CmdAddText: "Add text", editor.CmdPlay: "Play", editor.CmdUndo: "Undo", editor.CmdRedo: "Redo",
+	bar := map[string]string{editor.CmdOpen: "Open media", editor.CmdAddText: "Add text", editor.CmdAddCaption: "Add caption", editor.CmdPlay: "Play", editor.CmdUndo: "Undo", editor.CmdRedo: "Redo",
 		editor.CmdSave: "Save project", editor.CmdLoad: "Load project", editor.CmdExport: "Export…"}
 	for cmd, label := range bar {
 		re := regexp.MustCompile(`<button type="button"[^>]* data-cmd="` + cmd + `">` + label + `</button>`)

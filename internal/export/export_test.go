@@ -520,3 +520,55 @@ func TestExportComposeAppliesTransformAndEvenSize(t *testing.T) {
 		t.Fatalf("image layer: %+v, want matrix %v", fi.Videos, wantI)
 	}
 }
+
+func TestExportStackedTextTracksCaptionsAndVisibility(t *testing.T) {
+	p := film(t)
+	var err error
+	var t2, capID string
+	if p, t2, err = p.AddTrack(timeline.TrackText); err != nil {
+		t.Fatal(err)
+	}
+	if p, _, err = p.AddText(t2, 0, sec, timeline.Overlay{Text: "Watermark"}); err != nil {
+		t.Fatal(err)
+	}
+	if p, capID, err = p.AddTrack(timeline.TrackCaption); err != nil {
+		t.Fatal(err)
+	}
+	if p, _, err = p.AddSubtitles(capID, []timeline.SubtitleCue{{Start: 0, Duration: sec, Text: "Subtitle"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Burn-in ON: draws bottom-to-top: T1 ("Title"), T2 ("Watermark"), Captions ("Subtitle").
+	sOn, err := BeginWithOptions("on", p, Options{HideCaptions: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fOn := sOn.Compose(sec / 2)
+	if len(fOn.Texts) != 3 || fOn.Texts[0].Text != "Title" || fOn.Texts[1].Text != "Watermark" || fOn.Texts[2].Text != "Subtitle" || !fOn.Texts[2].Caption {
+		t.Fatalf("burn-in ON order: %+v", fOn.Texts)
+	}
+
+	// Burn-in OFF: hides ONLY Captions; T1 and T2 both remain visible.
+	sOff, err := BeginWithOptions("off", p, Options{HideCaptions: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fOff := sOff.Compose(sec / 2)
+	if len(fOff.Texts) != 2 || fOff.Texts[0].Text != "Title" || fOff.Texts[1].Text != "Watermark" {
+		t.Fatalf("burn-in OFF: %+v", fOff.Texts)
+	}
+
+	// Hiding T2 omits only Watermark while keeping T1 and Captions visible.
+	pHidden, err := p.SetMute(t2, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sHid, err := Begin("hid", pHidden)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fHid := sHid.Compose(sec / 2)
+	if len(fHid.Texts) != 2 || fHid.Texts[0].Text != "Title" || fHid.Texts[1].Text != "Subtitle" {
+		t.Fatalf("hidden T2: %+v", fHid.Texts)
+	}
+}

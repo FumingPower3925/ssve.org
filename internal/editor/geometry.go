@@ -130,7 +130,11 @@ func (g Geometry) Hit(p timeline.Project, x, y float32) Hit {
 	if x < HeaderW {
 		if i >= 0 {
 			h.Lane, h.Track, h.Kind = i, p.Tracks[i].ID, HitHeader
-			if p.Tracks[i].Kind != timeline.TrackText {
+			if p.Tracks[i].Kind.Overlay() {
+				if x >= HeaderW-MuteW {
+					h.Kind = HitMute
+				}
+			} else {
 				switch {
 				case x >= HeaderW-MuteW:
 					h.Kind = HitMute

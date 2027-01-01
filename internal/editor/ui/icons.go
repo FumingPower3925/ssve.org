@@ -54,4 +54,7 @@ var (
 	iconFlipV     = icon(stroke("M4 12h16") + stroke("M7 8l5-4.5L17 8H7z") + `<path d="M7 16l5 4.5L17 16H7z"/>`)
 	// Freezing a video frame: a simple crystal.
 	iconFreeze = line("M12 3v18M4.2 7.5l15.6 9M19.8 7.5l-15.6 9M9.5 5.5L12 8l2.5-2.5M9.5 18.5L12 16l2.5 2.5")
+	// Visibility of a text or caption track: an open eye, and one crossed out.
+	iconEye    = icon(stroke("M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6z") + `<circle cx="12" cy="12" r="2.6" fill="none" stroke="#000" stroke-width="2"/>`)
+	iconEyeOff = icon(stroke("M3 3l18 18") + stroke("M10.6 6.2A9.7 9.7 0 0 1 12 6c6 0 9.5 6 9.5 6a16.8 16.8 0 0 1-3.3 3.8") + stroke("M6.6 7.5A16.8 16.8 0 0 0 2.5 12s3.5 6 9.5 6c1.5 0 2.8-.3 4-.9"))
 )

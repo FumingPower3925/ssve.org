@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strings"
 )
 
 // Each command returns a changed copy of the project (and the new ID where
@@ -119,14 +120,14 @@ func (p Project) AddClip(trackID, assetID string, start Us) (Project, string, er
 	return q, c.ID, nil
 }
 
-// AddText adds a text overlay clip to a text track and returns its ID. A
-// zero Size, an empty Color and a zero position take the defaults.
+// AddText adds a text or caption overlay clip to an overlay track and returns
+// its ID. A zero Size, an empty Color and a zero position take the defaults.
 func (p Project) AddText(trackID string, start, duration Us, o Overlay) (Project, string, error) {
 	ti := p.trackIndex(trackID)
 	if ti < 0 {
 		return p, "", notFound("track", trackID)
 	}
-	if p.Tracks[ti].Kind != TrackText {
+	if !p.Tracks[ti].Kind.Overlay() {
 		return p, "", fmt.Errorf("text on a %s track: %w", p.Tracks[ti].Kind, ErrWrongTrack)
 	}
 	if start < 0 || start > MaxTime || duration < MinClip || duration > MaxTime {
@@ -144,6 +145,9 @@ func (p Project) AddText(trackID string, start, duration Us, o Overlay) (Project
 	if o.X == 0 && o.Y == 0 {
 		o.X, o.Y = 0.5, 0.85
 	}
+	if p.Tracks[ti].Kind == TrackCaption {
+		o.Subtitle = true
+	}
 	if err := validOverlay(o, duration); err != nil {
 		return p, "", err
 	}
@@ -154,22 +158,22 @@ func (p Project) AddText(trackID string, start, duration Us, o Overlay) (Project
 	return q, c.ID, nil
 }
 
-// SubtitleCue is one timed caption entry placed on a text track by AddSubtitles.
+// SubtitleCue is one timed caption entry placed on a caption or text track by AddSubtitles.
 type SubtitleCue struct {
 	Start    Us
 	Duration Us
 	Text     string
 }
 
-// AddSubtitles places timed caption overlays on a text track in one atomic
-// command and returns the created clip IDs. Each cue uses the Caption preset
-// sized for the project's frame and is marked as a subtitle.
+// AddSubtitles places timed caption overlays on a caption (or text) track in
+// one atomic command and returns the created clip IDs. Each cue uses the
+// Caption preset sized for the project's frame and is marked as a subtitle.
 func (p Project) AddSubtitles(trackID string, cues []SubtitleCue) (Project, []string, error) {
 	ti := p.trackIndex(trackID)
 	if ti < 0 {
 		return p, nil, notFound("track", trackID)
 	}
-	if p.Tracks[ti].Kind != TrackText {
+	if !p.Tracks[ti].Kind.Overlay() {
 		return p, nil, fmt.Errorf("subtitles on a %s track: %w", p.Tracks[ti].Kind, ErrWrongTrack)
 	}
 	if len(cues) == 0 {
@@ -202,11 +206,14 @@ func (p Project) AddSubtitles(trackID string, cues []SubtitleCue) (Project, []st
 	return q, ids, nil
 }
 
-// SetOverlay replaces the overlay of a text clip.
+// SetOverlay replaces the overlay of a text or caption clip.
 func (p Project) SetOverlay(id string, o Overlay) (Project, error) {
 	ti, ci := p.locate(id)
-	if ti < 0 || p.Tracks[ti].Kind != TrackText {
+	if ti < 0 || !p.Tracks[ti].Kind.Overlay() {
 		return p, notFound("text clip", id)
+	}
+	if p.Tracks[ti].Kind == TrackCaption {
+		o.Subtitle = true
 	}
 	if err := validOverlay(o, p.Tracks[ti].Clips[ci].Duration); err != nil {
 		return p, err
@@ -298,7 +305,7 @@ func (p Project) TrimClip(id string, e Edge, delta Us) (Project, error) {
 	t := &q.Tracks[ti]
 	c := &t.Clips[ci]
 	limit := Us(-1) // source length, when bounded
-	if t.Kind != TrackText && !c.Freeze {
+	if !t.Kind.Overlay() && !c.Freeze {
 		if a, _ := q.Asset(c.AssetID); sourceBound(t.Kind, a) {
 			limit = a.Duration
 		}
@@ -346,15 +353,15 @@ func (p Project) TrimRange(id string, e Edge) (lo, hi Us, err error) {
 	t, c := p.Tracks[ti], p.Tracks[ti].Clips[ci]
 	bound := false // by the length of its source
 	var source Us
-	if t.Kind != TrackText && !c.Freeze {
+	if !t.Kind.Overlay() && !c.Freeze {
 		if a, _ := p.Asset(c.AssetID); sourceBound(t.Kind, a) {
 			bound, source = true, a.Duration
 		}
 	}
 	sp := c.EffectiveSpeed()
-	// The clips on either side, which only text may run into.
+	// The clips on either side, which only overlay tracks may run into.
 	before, after := Us(0), MaxTime+MaxTime
-	if t.Kind != TrackText {
+	if !t.Kind.Overlay() {
 		if ci > 0 {
 			before = t.Clips[ci-1].End()
 		}
@@ -633,11 +640,11 @@ func (p Project) DetachAudio(id string) (Project, string, error) {
 
 // ---- tracks ----
 
-// AddTrack adds an empty track of a kind and returns its ID. A video track
-// goes above the other video tracks, so that its clips draw over theirs. A
-// track of another kind goes below the others of its kind or, when it is
-// the first of its kind, where a new project has it: text at the top, audio
-// below the video tracks, music below the audio.
+// AddTrack adds an empty track of a kind and returns its ID. A caption track
+// sits at the very top so subtitles draw over video and text overlays. A new
+// text track goes above the other text tracks (below any captions), and a new
+// video track goes above the other video tracks, so higher tracks draw over
+// lower ones. Audio and music tracks go below the others of their kind.
 func (p Project) AddTrack(kind TrackKind) (Project, string, error) {
 	if !kind.Valid() {
 		return p, "", fmt.Errorf("%w: track kind %q", ErrInvalidValue, kind)
@@ -646,9 +653,12 @@ func (p Project) AddTrack(kind TrackKind) (Project, string, error) {
 		return p, "", fmt.Errorf("%w: %s tracks", ErrTooMany, kind)
 	}
 	// last is where the last track of each kind is, -1 for none.
-	last := map[TrackKind]int{TrackVideo: -1, TrackAudio: -1, TrackMusic: -1, TrackText: -1}
-	firstVideo := -1
+	last := map[TrackKind]int{TrackCaption: -1, TrackText: -1, TrackVideo: -1, TrackAudio: -1, TrackMusic: -1}
+	firstText, firstVideo := -1, -1
 	for i, t := range p.Tracks {
+		if t.Kind == TrackText && firstText < 0 {
+			firstText = i
+		}
 		if t.Kind == TrackVideo && firstVideo < 0 {
 			firstVideo = i
 		}
@@ -656,14 +666,28 @@ func (p Project) AddTrack(kind TrackKind) (Project, string, error) {
 	}
 	var at int
 	switch {
+	case kind == TrackCaption:
+		if last[TrackCaption] >= 0 {
+			at = last[TrackCaption] + 1
+		}
+	case kind == TrackText:
+		if firstText >= 0 {
+			at = firstText
+		} else {
+			at = last[TrackCaption] + 1
+		}
 	case kind == TrackVideo:
-		at = max(firstVideo, 0)
+		if firstVideo >= 0 {
+			at = firstVideo
+		} else {
+			at = max(last[TrackCaption], last[TrackText]) + 1
+		}
 	case last[kind] >= 0:
 		at = last[kind] + 1
 	case kind == TrackAudio:
-		at = last[TrackVideo] + 1
+		at = max(last[TrackCaption], last[TrackText], last[TrackVideo]) + 1
 	case kind == TrackMusic:
-		at = max(last[TrackVideo], last[TrackAudio]) + 1
+		at = max(last[TrackCaption], last[TrackText], last[TrackVideo], last[TrackAudio]) + 1
 	default:
 		at = 0
 	}
@@ -671,6 +695,25 @@ func (p Project) AddTrack(kind TrackKind) (Project, string, error) {
 	t := Track{ID: q.newID("k"), Name: kindName(kind), Kind: kind, Volume: 1, Clips: []Clip{}}
 	q.Tracks = slices.Insert(q.Tracks, at, t)
 	return q, t.ID, nil
+}
+
+// RenameTrack gives a track a custom name. A blank name restores the track's
+// default name for its kind.
+func (p Project) RenameTrack(id, name string) (Project, error) {
+	ti := p.trackIndex(id)
+	if ti < 0 {
+		return p, notFound("track", id)
+	}
+	name = strings.TrimSpace(name)
+	if len(name) > MaxName || !validString(name) {
+		return p, fmt.Errorf("%w: track name", ErrInvalidValue)
+	}
+	if name == "" {
+		name = kindName(p.Tracks[ti].Kind)
+	}
+	q := p.Clone()
+	q.Tracks[ti].Name = name
+	return q, nil
 }
 
 // RemoveTrack takes a track out of the project, with its clips. The last

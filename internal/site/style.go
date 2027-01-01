@@ -154,7 +154,7 @@ const editorRules = `html,body{height:100%;overflow:hidden}body{display:flex;fle
 .grp{display:flex;flex-wrap:wrap;align-items:center;gap:6px}.grp-end{margin-left:auto}#bar h1{margin:0 4px 0 0;font-size:13px;line-height:1}
 #bar button,#bar select{height:28px;padding:0 10px;font-size:12px;white-space:nowrap}#bar select{padding-right:24px}
 #bar .sep{width:1px;height:18px;margin:0 4px;background:var(--line)}
-@media(max-width:1099px){#bar{padding:7px 10px}.grp{gap:4px}#bar button{padding:0 6px}#bar .sep{margin:0 2px}}
+@media(max-width:1299px){#bar{padding:7px 10px;gap:6px 8px}.grp{gap:4px}#bar button{padding:0 7px}#bar .sep{margin:0 2px}}
 #narrow{display:none;margin:8px 8px 0;font-size:12px;border:1px solid var(--line);border-radius:var(--rp)}@media(max-width:759px){#narrow{display:block}}
 #recovery{position:fixed;top:58px;left:50%;transform:translateX(-50%);z-index:10;display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;max-width:calc(100vw - 2rem);padding:8px 14px;background:var(--card);border:1px solid var(--acc);border-radius:var(--rp);box-shadow:0 12px 32px -8px rgba(0,0,0,.45);font-size:12px}
 #recovery-text{min-width:0}

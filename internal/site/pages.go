@@ -57,6 +57,7 @@ var shortcuts = []struct {
 	{"Editing", []shortcut{
 		{keys: "V", does: "Take the selection tool"},
 		{keys: "C", does: "Take the blade: a click cuts a clip right there"},
+		{keys: "Shift C", does: "Add a caption at the playhead"},
 		{keys: "S", does: "Split the clip at the playhead"},
 		{keys: "N", does: "Turn snapping on or off"},
 		{keys: "Delete or Backspace", does: "Delete the selected clip"},
@@ -102,7 +103,11 @@ type tool struct {
 // keyboard reaches it. Cutting and deleting are not here: they are done on
 // the timeline, where the editor draws their buttons itself.
 var (
-	toolsMedia   = []tool{{cmd: "open", label: "Open media", hint: "Add video, pictures or sound"}, {cmd: "text", label: "Add text", hint: "Add a text at the playhead"}}
+	toolsMedia = []tool{
+		{cmd: "open", label: "Open media", hint: "Add video, pictures or sound"},
+		{cmd: "text", label: "Add text", hint: "Add a text at the playhead"},
+		{cmd: "caption", label: "Add caption", hint: "Add a caption at the playhead (Shift C)"},
+	}
 	toolPlay     = tool{cmd: "play", label: "Play", hint: "Play or pause (Space)"}
 	toolsHistory = []tool{{cmd: "undo", label: "Undo", hint: "Undo (Ctrl/⌘ Z)", idle: true}, {cmd: "redo", label: "Redo", hint: "Redo (Ctrl/⌘ Shift Z)", idle: true}}
 	toolsProject = []tool{{cmd: "save", label: "Save project", hint: "Save the project as a file (Ctrl/⌘ S)"}, {cmd: "load", label: "Load project", hint: "Open a project file"}}

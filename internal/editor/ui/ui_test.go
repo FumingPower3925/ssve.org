@@ -2308,13 +2308,14 @@ func TestLanguageChangesWhatIsWritten(t *testing.T) {
 func TestNamesHaveTheirRoom(t *testing.T) {
 	c := editor.NewController(&host{}, &clock{}, timeline.New("Untitled"))
 	t.Cleanup(c.Pause)
-	// As many tracks of each kind as a project takes: the longest names.
+	// As many tracks of each kind as a project takes, plus a Captions track: the longest names.
 	for _, kind := range timeline.TrackKinds() {
 		for range timeline.MaxLanes {
 			c.AddTrack(kind)
 		}
 	}
-	if got := len(c.Project().Tracks); got != 4*timeline.MaxLanes {
+	c.AddTrack(timeline.TrackCaption)
+	if got := len(c.Project().Tracks); got != 4*timeline.MaxLanes+1 {
 		t.Fatalf("the project has %d tracks", got)
 	}
 	v := painter(c)
@@ -2325,18 +2326,17 @@ func TestNamesHaveTheirRoom(t *testing.T) {
 		// The names of the inspector's rows have a column as wide as the
 		// longest of them.
 		column := v.nameColumn()
-		for _, key := range []string{"Track", "Start", "In", "Out", "Size", "Position", "Align", "Color", "Backdrop", "Brightness", "Contrast", "Saturation"} {
+		for _, key := range []string{"Track", "Start", "End", "In", "Out", "Size", "Position", "Align", "Color", "Backdrop", "Brightness", "Contrast", "Saturation"} {
 			if w := width(say(key), 12, s.Regular); w > column || column < nameMin || column > nameMax {
 				t.Errorf("%s: %q is %v wide in a column of %v", l, say(key), w, column)
 			}
 		}
 		// The names of the tracks fit the header of their lane, beside the
-		// mark that mutes it where there is one, and the mixer.
+		// mark that mutes/hides it, and the mixer.
 		for _, tr := range c.Project().Tracks {
 			name := c.TrackLabel(c.Project(), tr.ID)
-			w, room := width(name, trackNameSize, s.Semibold), float32(editor.HeaderW-26)
-			if tr.Kind != timeline.TrackText {
-				room -= editor.MuteW
+			w, room := width(name, trackNameSize, s.Semibold), float32(editor.HeaderW-26-editor.MuteW)
+			if !tr.Kind.Overlay() {
 				if w > mixerNameMax {
 					t.Errorf("%s: the track %q is %v wide, and the mixer has %v for it", l, name, w, float32(mixerNameMax))
 				}
@@ -2386,6 +2386,11 @@ func TestNamesHaveTheirRoom(t *testing.T) {
 			if _, all := v.needs(10.5, pipLabels); all > sh.side-panelEdge {
 				t.Errorf("%s: PiP presets %q need %v of %v", l, pipLabels, all, sh.side-panelEdge)
 			}
+			// Caption cue quick actions fit on one row in every language.
+			cueActs := []string{say("Split"), say("+ Next"), say("Delete")}
+			if _, all := v.needs(11, cueActs); all > sh.side-panelEdge {
+				t.Errorf("%s: cue actions %q need %v of %v", l, cueActs, all, sh.side-panelEdge)
+			}
 		}
 	}
 }
@@ -2398,7 +2403,7 @@ func TestPlacesAreTold(t *testing.T) {
 	places := c.State().Places
 	for name, label := range map[string]string{
 		"timeline": "Timeline", "select": "Select", "blade": "Blade", "snap": "Snap", "delete": "Delete",
-		"add-video": "Add video track", "add-audio": "Add audio track", "search": "Search media",
+		"add-text": "Add text track", "add-video": "Add video track", "add-audio": "Add audio track", "search": "Search media",
 		"add:" + asset(t, c, video.Name) + ":video": "Add holiday.mp4 to the timeline: + Video",
 	} {
 		got, ok := places[name]
@@ -2460,7 +2465,8 @@ func TestThemesAreThePalette(t *testing.T) {
 	}
 	for kind, want := range map[timeline.TrackKind]string{
 		timeline.TrackVideo: palette.ClipVideo, timeline.TrackAudio: palette.ClipAudio,
-		timeline.TrackMusic: palette.ClipMusic, timeline.TrackText: palette.ClipText, "other": palette.ClipVideo,
+		timeline.TrackMusic: palette.ClipMusic, timeline.TrackText: palette.ClipText,
+		timeline.TrackCaption: palette.ClipCaption, "other": palette.ClipVideo,
 	} {
 		ratio, err := palette.Contrast(palette.OnClip, want)
 		if trackColor(kind) != s.Hex(want) || err != nil || ratio < 4.5 {
@@ -2900,5 +2906,70 @@ func TestInspectorColorAndPiP(t *testing.T) {
 		if _, cl, _ := c.Project().FindClip(imgID); !cl.Transform.IsPiP() || cl.Transform.PosX != 1 || cl.Transform.PosY != 1 {
 			t.Fatalf("%s: clicked BR but got %+v", tc.lang, cl.Transform)
 		}
+	}
+}
+
+func TestCaptionsCueEditorAndMultiTextUI(t *testing.T) {
+	tt, c, _ := window(t, Options{}, photo)
+	tt.Resize(1440, 820)
+	tt.Frame()
+
+	// Clicking "+ Text" adds T2 above T1.
+	if err := tt.Click("Add text track"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if got := c.State().Tracks; len(got) != 5 || got[0].Label != "T2" || got[1].Label != "T1" {
+		t.Fatalf("after + Text: %+v", got)
+	}
+
+	// Shift+C adds a caption on the dedicated Captions track and opens the Cue Editor.
+	c.Seek(timeline.Second)
+	tt.Key(gui.Shift, gui.KeyC)
+	tt.Frame()
+	if c.CaptionCount() != 1 || c.Project().Tracks[0].Kind != timeline.TrackCaption {
+		t.Fatalf("after Shift+C: count=%d tracks=%+v", c.CaptionCount(), c.State().Tracks)
+	}
+	id1 := c.CaptionItems()[0].ID
+	places := c.State().Places
+	for _, key := range []string{"text-words", "cue-start-dec", "cue-start-inc", "cue-end-dec", "cue-end-inc", "cue-split", "cue-next", "cue-delete", "cue-row-" + id1} {
+		if r, ok := places[key]; !ok || r.W <= 0 || r.H <= 0 {
+			t.Errorf("caption inspector missing %q: %+v", key, r)
+		}
+	}
+
+	// Nudge start -0.1s and end +0.1s via UI buttons.
+	clickPlace := func(name string) {
+		t.Helper()
+		tt.Frame()
+		r, ok := c.State().Places[name]
+		if !ok {
+			t.Fatalf("missing place %q", name)
+		}
+		tt.ClickAt(gui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
+		tt.Frame()
+	}
+	clickPlace("cue-start-dec")
+	clickPlace("cue-end-inc")
+	if got := c.CaptionItems()[0]; got.Start != 900*timeline.Millisecond || got.End != 3100*timeline.Millisecond {
+		t.Fatalf("after UI nudges: %+v", got)
+	}
+
+	// + Next adds a second cue; clicking cue 1 row seeks & selects cue 1.
+	clickPlace("cue-next")
+	if c.CaptionCount() != 2 {
+		t.Fatalf("after + Next: count=%d", c.CaptionCount())
+	}
+	clickPlace("cue-row-" + id1)
+	if c.Selected() != id1 || c.Playhead() != 900*timeline.Millisecond {
+		t.Fatalf("after clicking cue 1 row: sel=%q head=%v", c.Selected(), c.Playhead())
+	}
+
+	// Split splits cue 1 into two cues.
+	c.SetCaptionText(id1, "First half second half")
+	c.EndEdit()
+	clickPlace("cue-split")
+	if c.CaptionCount() != 3 {
+		t.Fatalf("after Split: count=%d", c.CaptionCount())
 	}
 }

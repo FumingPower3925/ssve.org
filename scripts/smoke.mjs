@@ -2394,22 +2394,25 @@ async function run() {
     await until(`${inPage.status} === 'There are no captions to export.'`, 10000, what + ': empty caption export message');
     check(downloaded.size === dlBefore, what + ': empty export saved a file');
 
-    // Import valid .srt with 2 cues (exact timestamps, multi-line CJK/Catalan, BOM/CRLF).
+    // Import valid .srt with 2 cues (exact timestamps, multi-line CJK/Catalan, BOM/CRLF) -> auto-creates dedicated Captions track at index 0.
     const srtFile = path.join(profile, 'sample.srt');
     fs.writeFileSync(srtFile, '\ufeff1\r\n00:00:00,500 --> 00:00:02,000\r\n<i>First caption</i>\r\n\r\n2\r\n00:00:02,500 --> 00:00:04,500\r\nCatalà col·legi\r\n日本語\r\n');
     await setFiles('#subtitle-input', [srtFile]);
-    await did(`s.clips === 3 && s.captions === 2 && ${inPage.status} === 'Imported 2 caption(s).'`, what + ': valid .srt import');
+    await did(`s.clips === 3 && s.captions === 2 && s.tracks[0].kind === 'caption' && ${inPage.status} === 'Imported 2 caption(s).'`, what + ': valid .srt import');
+    let capTrackId = (await state()).tracks[0].id;
     {
-      const tc = clipsOn(await state(), 'text-1');
+      const s = await state(), tc = clipsOn(s, capTrackId);
+      check(clipsOn(s, 'text-1').length === 0, what + ': text-1 should remain empty after .srt import');
       check(tc.length === 2 && tc[0].start === 500000 && tc[0].duration === 1500000 && tc[0].overlay.text === 'First caption' && tc[0].overlay.style === 'caption' && tc[0].overlay.subtitle === true && tc[0].overlay.backdrop === true,
         what + ': cue 0 imported as ' + JSON.stringify(tc[0]));
       check(tc[1].start === 2500000 && tc[1].duration === 2000000 && tc[1].overlay.text === 'Català col·legi\n日本語' && tc[1].overlay.subtitle === true,
         what + ': cue 1 imported as ' + JSON.stringify(tc[1]));
     }
-    // Single atomic Undo reverses the entire .srt import; Redo restores it.
+    // Single atomic Undo reverses the entire .srt import (including the auto-created Captions track); Redo restores it.
     await toEditor();
-    await key('z', CTRL, 's.clips === 1 && s.captions === 0', what + ': Ctrl+Z to undo .srt import in one step');
-    await key('y', CTRL, 's.clips === 3 && s.captions === 2', what + ': Ctrl+Y to redo .srt import');
+    await key('z', CTRL, `s.clips === 1 && s.captions === 0 && !s.tracks.some((t) => t.kind === 'caption')`, what + ': Ctrl+Z to undo .srt import in one step');
+    await key('y', CTRL, `s.clips === 3 && s.captions === 2 && s.tracks[0].kind === 'caption'`, what + ': Ctrl+Y to redo .srt import');
+    capTrackId = (await state()).tracks[0].id;
 
     // Import valid .vtt (WEBVTT header, NOTE comment, short MM:SS.mmm timestamps).
     const vttFile = path.join(profile, 'extra.vtt');
@@ -2417,14 +2420,14 @@ async function run() {
     await setFiles('#subtitle-input', [vttFile]);
     await did(`s.clips === 4 && s.captions === 3 && ${inPage.status} === 'Imported 1 caption(s).'`, what + ': valid .vtt import');
     {
-      const tc = clipsOn(await state(), 'text-1');
+      const tc = clipsOn(await state(), capTrackId);
       check(tc.length === 3 && tc[2].start === 4600000 && tc[2].duration === 400000 && tc[2].overlay.text === 'Final VTT cue' && tc[2].overlay.subtitle === true,
         what + ': vtt cue imported as ' + JSON.stringify(tc[2]));
     }
 
     // Edit the first caption in the Inspector and verify preview shows it at 1.2s and not in the 2.25s gap.
-    const cue0Id = clipsOn(await state(), 'text-1')[0].id;
-    await clickAt(await spot('text-1', 1200000));
+    const cue0Id = clipsOn(await state(), capTrackId)[0].id;
+    await clickAt(await spot(capTrackId, 1200000));
     await did(`s.selected === ${JSON.stringify(cue0Id)} && 'text-words' in s.places`, what + ': select first caption clip');
     await clickAt(await named('text-words'));
     await press('a', CTRL);
@@ -2432,7 +2435,7 @@ async function run() {
     await press('Enter');
     await send('Input.insertText', { text: 'Line two' });
     await did(`s.tracks[0].clips[0].overlay.text === 'Edited subtitle\\nLine two'`, what + ': edited caption text');
-    await clickAt(await spot('text-1', 1200000));
+    await clickAt(await spot(capTrackId, 1200000));
     await seekTo(1200000, what + ': seek into edited caption');
     await until(`(() => { const r = ${inPage.boxes}(225, 45); return !!r && !!r.bright && !!r.shade; })()`, 20000, what + ': edited caption to show in preview');
     const previewOn = await ev(`${inPage.boxes}(225, 45)`);
@@ -2786,6 +2789,158 @@ async function run() {
     await until(`(() => { const p = ${seenPiP}; return !!p && p.spots[0][1] > 140 && p.spots[1][1] > 140; })()`, 20000, what + ': preview restored to full-frame green after Reset');
 
     results[what] = { grayPreview, grayExported: grayWatch.colors[0], pipPreview: pipPreview.spots, pipExported: pipWatch.spots[0] };
+  }
+
+  /* 20. Dedicated Captions track, + Text stacking (T1/T2), fast cue editor, Burn-in isolation, and legacy Format 2 compat. */
+  {
+    const what = 'captions-track-multitext';
+    await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+    await editor(base);
+    // Solid mid-blue background so white text (>= 220) and dark caption plate (<= 45) are unmistakably distinct.
+    await ev(`(async () => {
+      const c = document.createElement('canvas'); c.width = 1280; c.height = 720;
+      const x = c.getContext('2d'); x.fillStyle = '#3c82d2'; x.fillRect(0, 0, 1280, 720);
+      ${inPage.choose}('file-input', [new File([await new Promise((r) => c.toBlob(r, 'image/png'))], 'sky.png', { type: 'image/png' })]);
+    })()`);
+    await did('s.clips === 1', what + ': blue background added', 30000);
+
+    // 20a. + Text stacking: click + Text -> creates T2 above T1; Undo removes T2; Redo restores T2.
+    await clickAt(await named('add-text'));
+    await did(`s.tracks.length === 5 && s.tracks[0].label === 'T2' && s.tracks[1].label === 'T1' && s.tracks[0].kind === 'text'`, what + ': + Text adds T2 over T1');
+    const t2Id = (await state()).tracks[0].id;
+    await toEditor();
+    await key('z', CTRL, `s.tracks.length === 4 && s.tracks[0].label === 'Text'`, what + ': Undo + Text');
+    await key('y', CTRL, `s.tracks.length === 5 && s.tracks[0].label === 'T2' && s.tracks[1].label === 'T1'`, what + ': Redo + Text');
+
+    // Place a Title on T1 (center-middle, no backdrop) and verify strict SRT export does NOT leak titles!
+    await seekTo(1 * SECOND, what + ': seek to 1s');
+    await openMenu(await spot('text-1', 1 * SECOND));
+    await press('ArrowDown'); await sleep(70);
+    await press('Enter');
+    await did(`s.tracks.find((t) => t.id === 'text-1').clips.length === 1`, what + ': Add text here on T1');
+    await clickAt(await named('text-preset-0')); // Title preset (centered middle, no dark backdrop)
+    await did(`s.tracks.find((t) => t.id === 'text-1').clips[0].overlay.style === 'title'`, what + ': apply Title preset on T1');
+    // Strict SRT check: Title on T1 must NOT count as a caption or export to .srt.
+    check((await state()).captions === 0, what + ': Title on T1 leaked into caption count');
+    const dlBefore = downloaded.size;
+    await ev(`SSVEGo.command('export-srt')`);
+    await until(`${inPage.status} === 'There are no captions to export.'`, 10000, what + ': Title on T1 must not export as SRT');
+    check(downloaded.size === dlBefore, what + ': empty SRT downloaded a file');
+
+    // 20b. Fast caption authoring via Shift+C shortcut + cue-list inline edit + timing nudge + Split/+Next + Undo!
+    await toEditor();
+    await seekTo(1 * SECOND, what + ': seek to 1s for Shift+C');
+    await press('c', SHIFT);
+    await did(`s.tracks[0].kind === 'caption' && s.tracks[0].label === 'Captions' && s.captions === 1 && 'cue-start-dec' in s.places && 'cue-end-inc' in s.places && 'cue-next' in s.places`, what + ': Shift+C creates Captions track and cue at playhead');
+    const capId = (await state()).tracks[0].id;
+    const cue1Id = clipsOn(await state(), capId)[0].id;
+
+    // Inline text edit in Caption Inspector.
+    await clickAt(await named('text-words'));
+    await press('a', CTRL);
+    await send('Input.insertText', { text: 'Subtitle line on Captions' });
+    await did(`s.tracks[0].clips[0].overlay.text === 'Subtitle line on Captions'`, what + ': inline edit caption text');
+    // Blur text field so edit coalesces cleanly.
+    await clickAt(await spot(capId, 1500000));
+
+    // Nudge start -0.1s and end +0.1s, verify timestamps, and verify Ctrl+Z undoes them cleanly!
+    const beforeNudge = clipsOn(await state(), capId)[0];
+    await clickAt(await named('cue-start-dec'));
+    await did(`s.tracks[0].clips[0].start === ${beforeNudge.start - 100000} && s.tracks[0].clips[0].duration === ${beforeNudge.duration + 100000}`, what + ': nudge cue start -0.1s');
+    await clickAt(await named('cue-end-inc'));
+    await did(`s.tracks[0].clips[0].duration === ${beforeNudge.duration + 200000}`, what + ': nudge cue end +0.1s');
+    await toEditor();
+    await key('z', CTRL, `s.tracks[0].clips[0].duration === ${beforeNudge.duration + 100000}`, what + ': Ctrl+Z undoes end nudge');
+    await key('z', CTRL, `s.tracks[0].clips[0].start === ${beforeNudge.start} && s.tracks[0].clips[0].duration === ${beforeNudge.duration}`, what + ': Ctrl+Z undoes start nudge');
+
+    // + Next cue appends cue 2 right after cue 1; clicking cue 1 row seeks & selects cue 1.
+    await clickAt(await named('cue-next'));
+    await did(`s.captions === 2 && s.tracks[0].clips.length === 2`, what + ': + Next adds cue 2');
+    await clickAt(await named('cue-row-' + cue1Id));
+    await did(`s.selected === ${JSON.stringify(cue1Id)} && s.playhead === ${beforeNudge.start}`, what + ': click cue 1 row seeks and selects cue 1');
+
+    // 20c. Simultaneous Title on T1 (middle) + Subtitle on Captions (bottom with dark plate) rendered TOGETHER in preview AND exported MP4!
+    await seekTo(1500000, what + ': seek to 1.5s where Title and Subtitle overlap');
+    // Sample preview: Title has bright white pixels in middle band (y 0.35..0.65), Subtitle has dark backdrop plate at bottom (y 0.80..0.96).
+    const bandBoxes = `((yMin, yMax) => {
+      const c = document.getElementById('preview');
+      if (!c || getComputedStyle(c).display === 'none' || !c.width) return null;
+      const s = SSVEGo.state().value, k = Math.min(c.width / s.width, c.height / s.height), x0 = (c.width - s.width * k) / 2, y0 = (c.height - s.height * k) / 2;
+      const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+      let bright = 0, shade = 0;
+      for (let y = Math.ceil(y0 + yMin * s.height * k); y < Math.floor(y0 + yMax * s.height * k); y++) {
+        for (let x = Math.ceil(x0) + 1; x < x0 + s.width * k - 1; x++) {
+          const i = 4 * (y * c.width + x), l = (d[i] + d[i + 1] + d[i + 2]) / 3;
+          if (l >= 220) bright++; else if (l <= 45) shade++;
+        }
+      }
+      return { bright, shade };
+    })`;
+    await until(`(() => { const m = ${bandBoxes}(0.35, 0.65), b = ${bandBoxes}(0.78, 0.96); return !!m && !!b && m.bright > 30 && b.shade > 200 && b.bright > 20; })()`, 20000, what + ': preview shows BOTH Title (middle) and Subtitle (bottom) simultaneously');
+    const prevMid = await ev(`${bandBoxes}(0.35, 0.65)`);
+    const prevBot = await ev(`${bandBoxes}(0.78, 0.96)`);
+
+    // Export MP4 with Burn in captions ON -> BOTH Title (middle) and Subtitle (bottom) are rendered!
+    const bothMp4 = await exportFilm(seen, 'title + caption burned in', { burnCaptions: true });
+    await setFiles('#smoke-film', [bothMp4]);
+    const filmBand = `(async (t) => {
+      const file = document.getElementById('smoke-film').files[0];
+      const v = document.createElement('video'); v.muted = true; v.preload = 'auto'; v.src = URL.createObjectURL(file);
+      await new Promise((res, rej) => { v.onloadeddata = res; v.onerror = () => rej(new Error('video load failed')); setTimeout(() => rej(new Error('timeout')), 20000); });
+      await new Promise((res, rej) => { v.onseeked = res; setTimeout(() => rej(new Error('seek timeout')), 20000); v.currentTime = t; });
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      const W = 400, H = 225, c = document.createElement('canvas'); c.width = W; c.height = H;
+      const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(v, 0, 0, W, H);
+      const d = x.getImageData(0, 0, W, H).data;
+      const count = (y0, y1) => { let bright = 0, shade = 0; for (let yy = Math.floor(y0 * H); yy < Math.floor(y1 * H); yy++) for (let xx = 1; xx < W - 1; xx++) { const i = 4 * (yy * W + xx), l = (d[i] + d[i + 1] + d[i + 2]) / 3; if (l >= 220) bright++; else if (l <= 45) shade++; } return { bright, shade }; };
+      URL.revokeObjectURL(v.src);
+      return { mid: count(0.35, 0.65), bot: count(0.78, 0.96) };
+    })`;
+    const burnedBoth = await ev(`${filmBand}(1.5)`);
+    check(burnedBoth.mid.bright > 20 && burnedBoth.bot.shade > 150 && burnedBoth.bot.bright > 15, what + ': burned MP4 missing Title or Subtitle: ' + JSON.stringify(burnedBoth));
+
+    // Export MP4 with Burn in captions OFF -> hides ONLY Captions (bottom gone!), keeps Title on T1 visible (middle still bright)!
+    const titleOnlyMp4 = await exportFilm(seen, 'burn-in OFF keeps Title', { burnCaptions: false });
+    await setFiles('#smoke-film', [titleOnlyMp4]);
+    const titleOnly = await ev(`${filmBand}(1.5)`);
+    check(titleOnly.mid.bright > 20 && titleOnly.bot.shade === 0 && titleOnly.bot.bright === 0, what + ': burn-in OFF should hide ONLY captions while keeping Title: ' + JSON.stringify(titleOnly));
+
+    // 20d. Eye visibility toggle on Captions track hides captions in preview while keeping Title visible!
+    await clickAt(await onHeader(capId, true));
+    await did(`s.tracks[0].muted === true && s.status === 'Captions is hidden.'`, what + ': eye toggle hides Captions track');
+    await until(`(() => { const m = ${bandBoxes}(0.35, 0.65), b = ${bandBoxes}(0.78, 0.96); return !!m && !!b && m.bright > 30 && b.shade === 0 && b.bright === 0; })()`, 20000, what + ': hidden Captions track omitted from preview while Title stays');
+    await clickAt(await onHeader(capId, true));
+    await did(`s.tracks[0].muted === false && s.status === 'Captions is visible.'`, what + ': eye toggle shows Captions track again');
+
+    // 20e. Legacy Format 2 project with Caption-preset clip on Text track loads cleanly without error or data loss!
+    const legacyProj = {
+      version: 2,
+      name: 'LegacyCaptionsV2',
+      width: 1280,
+      height: 720,
+      fpsNum: 30,
+      fpsDen: 1,
+      nextId: 5,
+      assets: [],
+      tracks: [
+        {
+          id: 'text-1', name: 'Text', kind: 'text', volume: 1, muted: false,
+          clips: [
+            { id: 't1', start: 0, in: 0, duration: 2000000, overlay: { text: 'Legacy caption on Text', fadeIn: 0, fadeOut: 0, x: 0.5, y: 0.93, size: 0.05, color: '#ffffff', backdrop: true, valign: 'bottom', style: 'caption', subtitle: true } },
+          ],
+        },
+        { id: 'video-1', name: 'Video', kind: 'video', volume: 1, muted: false, clips: [] },
+        { id: 'audio-1', name: 'Audio', kind: 'audio', volume: 1, muted: false, clips: [] },
+        { id: 'music-1', name: 'Music', kind: 'music', volume: 1, muted: false, clips: [] },
+      ],
+    };
+    const legacyFile = path.join(profile, 'legacy-v2-captions.ssve.json');
+    fs.writeFileSync(legacyFile, JSON.stringify(legacyProj, null, 2));
+    await setFiles('#project-input', [legacyFile]);
+    await did(`s.clips === 1 && s.tracks[0].kind === 'text' && s.tracks[0].clips[0].overlay.text === 'Legacy caption on Text' && s.tracks[0].clips[0].overlay.style === 'caption'`, what + ': legacy Format 2 caption-on-Text loads cleanly');
+    check(await ev(`document.getElementById('fatal').hidden`), what + ': legacy project caused fatal error');
+
+    results[what] = { t2Id, prevMid, prevBot, burnedBoth, titleOnly, legacyLoaded: true };
   }
 }
 

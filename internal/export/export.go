@@ -71,8 +71,9 @@ type Audio struct {
 
 // Options configures an export session. The zero value burns in all captions.
 type Options struct {
-	// HideCaptions omits caption overlays (Overlay.IsCaption) from composed
-	// video frames so the exported MP4 stays clean for sidecar .srt/.vtt files.
+	// HideCaptions omits caption overlays on the Captions track from composed
+	// video frames so the exported MP4/GIF stays clean for sidecar .srt/.vtt
+	// files while keeping titles and lower-thirds on Text tracks visible.
 	HideCaptions bool
 }
 
@@ -150,7 +151,7 @@ func (s *Session) Size() (width, height int) { return s.width, s.height }
 func (s *Session) Compose(t timeline.Us) timeline.Frame {
 	f := s.comp.Frame(max(0, min(t, s.duration-1)))
 	if s.hideCaptions && len(f.Texts) > 0 {
-		f.Texts = slices.DeleteFunc(f.Texts, func(tl timeline.TextLayer) bool { return tl.IsCaption() })
+		f.Texts = slices.DeleteFunc(f.Texts, func(tl timeline.TextLayer) bool { return tl.Caption })
 		if f.Texts == nil {
 			f.Texts = []timeline.TextLayer{}
 		}

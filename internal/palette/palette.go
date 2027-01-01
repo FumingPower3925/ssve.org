@@ -78,11 +78,12 @@ var (
 // voice, plum for music, sand for a title. The playhead is a pair of its
 // own, and what the blade marks is drawn in it too.
 const (
-	ClipVideo = "#48596b"
-	ClipAudio = "#3d6b63"
-	ClipMusic = "#6b4e71"
-	ClipText  = "#8a6a3b"
-	OnClip    = "#ffffff"
+	ClipVideo   = "#48596b"
+	ClipAudio   = "#3d6b63"
+	ClipMusic   = "#6b4e71"
+	ClipText    = "#8a6a3b"
+	ClipCaption = "#2c6478"
+	OnClip      = "#ffffff"
 
 	PlayheadLight = "#d94826"
 	PlayheadDark  = "#ef5a34"
