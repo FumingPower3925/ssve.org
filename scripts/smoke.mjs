@@ -61,7 +61,14 @@
 //      both live preview and WebCodecs MP4 export, and splits cleanly with
 //      the Blade; Freeze frame inserts a 2.0s frozen segment holding the
 //      exact frozen pixel color across its full duration in preview and
-//      exported MP4, and reverses atomically with Undo.
+//      exported MP4, and reverses atomically with Undo;
+//  14. transitions between adjacent clips of a video track: a cross-dissolve
+//      between a red and a blue picture blends them half and half at the cut,
+//      and a dip to black is black at the cut, with a half-red picture before
+//      it and a half-blue one after; a video that ends on blue dissolves into
+//      a red picture the same way; the inspector's TRANSITION section and the
+//      menu of the clip set and take them off, and undo and redo bring them
+//      back; the preview and the film that is exported show the same blends.
 //
 // Any error on a page fails the check: an exception, console.error, a failed
 // or refused request, a crash of the Go program.
@@ -1894,6 +1901,105 @@ async function run() {
     };
   }
 
+  /* 14. Transitions between adjacent clips: cross-dissolve and dip to black, in the preview and in the film. */
+  {
+    const what = 'transition';
+    const RED = [224, 0, 0], BLUE = [0, 0, 224], BLEND = [112, 0, 112], BLACK = [0, 0, 0];
+    const track = (s) => s.tracks.find((t) => t.id === 'video-1');
+    const second = async () => track(await state()).clips[1];
+    // A red and a blue picture, side by side for five seconds each.
+    await editor(base);
+    await ev(`(async () => {
+      const file = (name, color) => { const c = document.createElement('canvas'); c.width = 640; c.height = 360; const x = c.getContext('2d'); x.fillStyle = color; x.fillRect(0, 0, 640, 360);
+        return new Promise((r) => c.toBlob((b) => r(new File([b], name, { type: 'image/png' })), 'image/png')); };
+      ${inPage.choose}('file-input', [await file('red.png', '#e00000'), await file('blue.png', '#0000e0')]);
+    })()`);
+    await did(`s.clips === 2 && s.duration === ${10 * SECOND}`, what + ': the red and blue pictures to be added', 30000);
+    const blueId = (await second()).id;
+    const shows = async (us, want, name, reach = 30) => {
+      await seekTo(us, what + ': seek to ' + name);
+      await until(`(() => { const p = ${inPage.pixel}; return !!p && ${JSON.stringify(want)}.every((v, i) => Math.abs(p[i] - v) <= ${reach}); })()`, 20000, what + ': the preview to show ' + name);
+      return ev(inPage.pixel);
+    };
+
+    // A clip that touches the one before it has a TRANSITION section; the first has none.
+    await clickAt(await spot('video-1', SECOND));
+    await did(`!!s.selected && !('transition-dissolve' in s.places) && 'transform-fit' in s.places`, what + ': the first clip to have no TRANSITION section');
+    await clickAt(await spot('video-1', 7 * SECOND));
+    await did(`s.selected === ${JSON.stringify(blueId)} && 'transition-none' in s.places && 'transition-dissolve' in s.places && 'transition-dip' in s.places && 'transition-1' in s.places`, what + ': the second clip to have a TRANSITION section');
+
+    // A cross-dissolve of a second: half red and half blue at the cut; plain pictures away from it.
+    await clickAt(await named('transition-dissolve'));
+    await did(`s.tracks.find((t) => t.id === 'video-1').clips[1].transition?.kind === 'dissolve' && s.tracks.find((t) => t.id === 'video-1').clips[1].transition.duration === 500000`, what + ': a cross-dissolve of half a second');
+    await clickAt(await named('transition-1'));
+    await did(`s.tracks.find((t) => t.id === 'video-1').clips[1].transition?.duration === ${SECOND} && s.duration === ${10 * SECOND}`, what + ': a cross-dissolve of a second, and a film as long as before');
+    const dissolve = [];
+    dissolve.push(await shows(4 * SECOND, RED, 'red before the dissolve'));
+    dissolve.push(await shows(5 * SECOND, BLEND, 'the blend of red and blue at the cut'));
+    dissolve.push(await shows(6 * SECOND, BLUE, 'blue after the dissolve'));
+    const quarter = await shows(4750000, [168, 0, 56], 'three quarters red, a quarter blue before the cut', 40);
+    const dissolveMp4 = await exportFilm(seen, 'cross-dissolve');
+    const dissolveDesc = describe(dissolveMp4);
+    await setFiles('#smoke-film', [dissolveMp4]);
+    const dw = await ev(`${inPage.watch}([4.0, 5.0, 6.0])`);
+    check(!!dissolveDesc.tracks.vide && Math.abs(dissolveDesc.tracks.vide.seconds - 10) < 0.1, what + ': the exported dissolve is 10 s: ' + JSON.stringify(dissolveDesc.tracks.vide));
+    check(near(dw.colors[0], RED) && about(dw.colors[1], BLEND, 30) && near(dw.colors[2], BLUE), what + ': exported dissolve frames: ' + JSON.stringify(dw.colors));
+    check(dw.colors[1][0] > 60 && dw.colors[1][2] > 60 && dw.colors[1][1] < 20, what + ': the exported blend is not a mix of both: ' + JSON.stringify(dw.colors[1]));
+
+    // A dip to black: black at the cut, and a half-dimmed picture either side of it.
+    await toEditor();
+    await clickAt(await spot('video-1', 7 * SECOND));
+    await did(`s.selected === ${JSON.stringify(blueId)} && 'transition-dip' in s.places`, what + ': the second clip to be selected again');
+    await clickAt(await named('transition-dip'));
+    await did(`s.tracks.find((t) => t.id === 'video-1').clips[1].transition?.kind === 'dip' && s.tracks.find((t) => t.id === 'video-1').clips[1].transition.duration === ${SECOND}`, what + ': a dip to black of a second');
+    const dip = [];
+    dip.push(await shows(4 * SECOND, RED, 'red before the dip'));
+    dip.push(await shows(5 * SECOND, BLACK, 'black at the cut', 16));
+    dip.push(await shows(6 * SECOND, BLUE, 'blue after the dip'));
+    const dimRed = await shows(4750000, [112, 0, 0], 'half-dimmed red before the cut', 40);
+    const dimBlue = await shows(5250000, [0, 0, 112], 'half-dimmed blue after the cut', 40);
+    const dipMp4 = await exportFilm(seen, 'dip to black');
+    await setFiles('#smoke-film', [dipMp4]);
+    const pw = await ev(`${inPage.watch}([4.0, 5.0, 6.0, 4.75, 5.25])`);
+    check(near(pw.colors[0], RED) && about(pw.colors[1], BLACK, 16) && near(pw.colors[2], BLUE), what + ': exported dip frames: ' + JSON.stringify(pw.colors));
+    check(about(pw.colors[3], [112, 0, 0], 40) && about(pw.colors[4], [0, 0, 112], 40), what + ': exported half-dimmed frames: ' + JSON.stringify(pw.colors.slice(3)));
+
+    // None takes it off, the menu of the clip puts a dissolve back and takes it off again, and undo and redo follow.
+    await toEditor();
+    await clickAt(await named('transition-none'));
+    await did(`!s.tracks.find((t) => t.id === 'video-1').clips[1].transition`, what + ': None to take the transition off');
+    await key('z', CTRL, `s.tracks.find((t) => t.id === 'video-1').clips[1].transition?.kind === 'dip'`, what + ': Ctrl+Z to bring the dip back');
+    await key('y', CTRL, `!s.tracks.find((t) => t.id === 'video-1').clips[1].transition`, what + ': Ctrl+Y to take it off again');
+    await menu(await spot('video-1', 7 * SECOND), 0, 2);
+    await did(`s.tracks.find((t) => t.id === 'video-1').clips[1].transition?.kind === 'dissolve' && s.tracks.find((t) => t.id === 'video-1').clips[1].transition.duration === 500000`, what + ': the menu to add a cross-dissolve');
+    await menu(await spot('video-1', 7 * SECOND), 0, 2);
+    await did(`!s.tracks.find((t) => t.id === 'video-1').clips[1].transition`, what + ': the menu to take the transition off');
+
+    // A video that ends on blue dissolves into a red picture: the last frame is held through the window.
+    const clipFile = path.join(profile, 'transition-clip.mp4');
+    fs.copyFileSync(withSound, clipFile);
+    await editor(base);
+    await setFiles('#file-input', [clipFile]);
+    await did('s.clips === 1 && s.duration >= 14900000 && s.duration <= 15200000', what + ': the 15 s video to be added', 60000);
+    const videoEnd = clipsOn(await state(), 'video-1')[0].duration;
+    await ev(`(async () => {
+      const c = document.createElement('canvas'); c.width = 640; c.height = 360; const x = c.getContext('2d'); x.fillStyle = '#e00000'; x.fillRect(0, 0, 640, 360);
+      ${inPage.choose}('file-input', [new File([await new Promise((r) => c.toBlob(r, 'image/png'))], 'red.png', { type: 'image/png' })]);
+    })()`);
+    await did(`s.clips === 2 && s.duration === ${videoEnd + 5 * SECOND}`, what + ': the red picture to follow the video', 30000);
+    await clickAt(await spot('video-1', videoEnd + 2 * SECOND));
+    await did(`'transition-dissolve' in s.places`, what + ': the picture after the video to offer a transition');
+    await clickAt(await named('transition-dissolve'));
+    await clickAt(await named('transition-1'));
+    await did(`s.tracks.find((t) => t.id === 'video-1').clips[1].transition?.duration === ${SECOND}`, what + ': a cross-dissolve of a second after the video');
+    const atEnd = await shows(videoEnd, BLEND, 'the last blue frame of the video blended with the red picture', 40);
+    const videoMp4 = await exportFilm(seen, 'video into picture');
+    await setFiles('#smoke-film', [videoMp4]);
+    const vw = await ev(`${inPage.watch}([${(videoEnd - 1.5 * SECOND) / SECOND}, ${videoEnd / SECOND}, ${(videoEnd + 1.5 * SECOND) / SECOND}])`);
+    check(near(vw.colors[0], BLUE) && about(vw.colors[1], BLEND, 40) && near(vw.colors[2], RED), what + ': exported video into picture: ' + JSON.stringify(vw.colors));
+    results.transition = { dissolve, quarter, dip, dimRed, dimBlue, atEnd, exported: { dissolve: dw.colors, dip: pw.colors, videoIntoPicture: vw.colors } };
+  }
+
   check(await ev(`document.getElementById('fatal').hidden`), 'the editor says it stopped');
 }
 
@@ -1945,5 +2051,5 @@ console.log(JSON.stringify(results, null, 2));
 if (process.env.SMOKE_LOGS) console.log(consoleLines.join('\n'));
 if (problems.length) console.log('ERRORS ON THE PAGES:\n  ' + [...new Set(problems)].join('\n  '));
 if (failures.length) console.log('FAILED:\n  ' + failures.join('\n  '));
-if (!problems.length && !failures.length) console.log('ok: headers, start, look, hand-over, bar, keys, malformed calls, exports that play (with sound, square with text, cut by hand, lower third, title, 2x speed, and freeze frame), cancel, save, open and relink, a project of the first format, the media list, the blade, snapping, the menus, tracks, fades, a silent playhead, speed control, freeze frames, texts with looks, fades and backdrops, and eleven languages');
+if (!problems.length && !failures.length) console.log('ok: headers, start, look, hand-over, bar, keys, malformed calls, exports that play (with sound, square with text, cut by hand, lower third, title, 2x speed, freeze frame, cross-dissolve, dip to black, and video into picture), cancel, save, open and relink, a project of the first format, the media list, the blade, snapping, the menus, tracks, fades, a silent playhead, speed control, freeze frames, transitions (cross-dissolve and dip to black), texts with looks, fades and backdrops, and eleven languages');
 process.exitCode = problems.length || failures.length ? 1 : 0;

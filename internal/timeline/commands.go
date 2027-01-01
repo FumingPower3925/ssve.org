@@ -72,6 +72,7 @@ func (p Project) RemoveAsset(id string) (Project, error) {
 	for i := range q.Tracks {
 		q.Tracks[i].Clips = slices.DeleteFunc(q.Tracks[i].Clips, func(c Clip) bool { return c.AssetID == id })
 	}
+	q.tidy()
 	return q, nil
 }
 
@@ -183,6 +184,7 @@ func (p Project) MoveClip(id string, start Us) (Project, error) {
 	q := p.Clone()
 	q.Tracks[ti].Clips[ci].Start = start
 	sortClips(&q.Tracks[ti])
+	q.tidy()
 	return q, nil
 }
 
@@ -218,6 +220,7 @@ func (p Project) MoveClipToTrack(id, trackID string, start Us) (Project, error) 
 	q.Tracks[ti].Clips = slices.Delete(q.Tracks[ti].Clips, ci, ci+1)
 	q.Tracks[di].Clips = append(q.Tracks[di].Clips, moved)
 	sortClips(&q.Tracks[di])
+	q.tidy()
 	return q, nil
 }
 
@@ -280,6 +283,7 @@ func (p Project) TrimClip(id string, e Edge, delta Us) (Project, error) {
 	// A head trim moves Start: text clips may pass one another, so the track
 	// is put back in start order (c is not used after this).
 	sortClips(t)
+	q.tidy()
 	return q, nil
 }
 
@@ -371,6 +375,7 @@ func (p Project) SplitClip(id string, at Us) (Project, string, error) {
 	left, right := c, c
 	left.Duration = at - c.Start
 	right.Start, right.Duration = at, c.End()-at
+	right.Transition = Transition{} // the cut of a split is a hard one
 	prefix := "c"
 	if c.Overlay != nil {
 		prefix = "t"
@@ -394,6 +399,7 @@ func (p Project) SplitClip(id string, at Us) (Project, string, error) {
 	q.Tracks[ti].Clips[ci] = left
 	q.Tracks[ti].Clips = slices.Insert(q.Tracks[ti].Clips, ci+1, right)
 	sortClips(&q.Tracks[ti])
+	q.tidy()
 	return q, right.ID, nil
 }
 
@@ -405,6 +411,7 @@ func (p Project) DeleteClip(id string) (Project, error) {
 	}
 	q := p.Clone()
 	q.Tracks[ti].Clips = slices.Delete(q.Tracks[ti].Clips, ci, ci+1)
+	q.tidy()
 	return q, nil
 }
 
@@ -526,8 +533,10 @@ func (p Project) DuplicateClip(id string) (Project, string, error) {
 		twin.Overlay = &o
 	}
 	twin.ID, twin.Start = q.newID(prefix), start
+	twin.Transition = Transition{} // a copy is joined to nothing
 	q.Tracks[ti].Clips = append(q.Tracks[ti].Clips, twin)
 	sortClips(&q.Tracks[ti])
+	q.tidy()
 	return q, twin.ID, nil
 }
 

@@ -36,6 +36,7 @@ const (
 	MenuMuteClip      = "mute-clip"
 	MenuDuplicate     = "duplicate"
 	MenuFreezeFrame   = "freeze-frame"
+	MenuTransition    = "transition"
 	MenuResetFades    = "reset-fades"
 	MenuDelete        = "delete"
 	MenuAddText       = "add-text"
@@ -129,6 +130,15 @@ func (c *Controller) clipMenu(p timeline.Project, id string, at timeline.Us) []M
 			freezeAt = cl.Start + cl.Duration/2
 		}
 		items = append(items, MenuItem{ID: MenuFreezeFrame, Label: c.T("Freeze frame"), run: func() { c.FreezeFrameAt(id, freezeAt) }})
+	}
+	if c.CanTransition(cl) {
+		if cl.Transition.IsZero() {
+			items = append(items, MenuItem{ID: MenuTransition, Label: c.T("Add cross-dissolve"),
+				run: func() { c.SetTransition(id, timeline.Transition{Kind: timeline.TransitionDissolve}) }})
+		} else {
+			items = append(items, MenuItem{ID: MenuTransition, Label: c.T("Remove transition"),
+				run: func() { c.SetTransition(id, timeline.Transition{}) }})
+		}
 	}
 	if in, out := cl.Fades(); in > 0 || out > 0 {
 		items = append(items, MenuItem{ID: MenuResetFades, Label: c.T("Reset fades"), run: func() { c.ResetFades(id) }})

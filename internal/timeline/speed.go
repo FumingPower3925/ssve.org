@@ -143,6 +143,7 @@ func (p Project) SetClipSpeed(id string, speed float64) (Project, error) {
 			qt.Clips[j].Start += shift
 		}
 	}
+	q.tidy()
 	return q, nil
 }
 
@@ -209,6 +210,7 @@ func (p Project) FreezeFrameAt(clipID string, at, freezeDur Us) (Project, string
 		right.Start = at + freezeDur
 		right.Duration = c.End() - at
 		right.FadeIn, right.FadeOut = 0, min(c.FadeOut, right.Duration)
+		right.Transition = Transition{}
 		right.In = c.SourceTime(left.Duration)
 		if over := right.In + right.SourceSpan() - a.Duration; over > 0 {
 			right.In = max(c.In, right.In-over)
@@ -229,6 +231,7 @@ func (p Project) FreezeFrameAt(clipID string, at, freezeDur Us) (Project, string
 		}
 		qt.Clips[ci] = left
 		qt.Clips = slices.Insert(qt.Clips, ci+1, freeze, right)
+		q.tidy()
 		return q, freeze.ID, nil
 	}
 
@@ -254,10 +257,13 @@ func (p Project) FreezeFrameAt(clipID string, at, freezeDur Us) (Project, string
 			Freeze:    true,
 			Transform: c.Transform,
 		}
+		// The still is now what the clip before is joined to.
+		freeze.Transition, qt.Clips[ci].Transition = qt.Clips[ci].Transition, Transition{}
 		for j := ci; j < len(qt.Clips); j++ {
 			qt.Clips[j].Start += freezeDur
 		}
 		qt.Clips = slices.Insert(qt.Clips, ci, freeze)
+		q.tidy()
 		return q, freeze.ID, nil
 	}
 
@@ -285,5 +291,6 @@ func (p Project) FreezeFrameAt(clipID string, at, freezeDur Us) (Project, string
 		qt.Clips[j].Start += freezeDur
 	}
 	qt.Clips = slices.Insert(qt.Clips, ci+1, freeze)
+	q.tidy()
 	return q, freeze.ID, nil
 }

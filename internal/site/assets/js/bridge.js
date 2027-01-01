@@ -537,6 +537,11 @@
     return p;
   }
 
+  // slot is the lane of a layer among the players of a track. The incoming
+  // picture of a cross-dissolve (layer.aux) has a lane of its own, so that
+  // it is played beside the outgoing one even where both are one file.
+  const slot = (layer) => layer.trackId + (layer.aux ? '|aux' : '');
+
   // trim lets go of the elements used longest ago, beyond those in use.
   function trim(active) {
     if (pool.size <= POOL) return;
@@ -640,9 +645,9 @@
     const f = picture.frame, active = new Set();
     const play = (layer, gain, heard) => {
       const key = bound.get(layer.assetId);
-      const p = key ? element(key, layer.trackId, heard) : null;
+      const p = key ? element(key, slot(layer), heard) : null;
       if (!p) return;
-      active.add(key + '|' + layer.trackId);
+      active.add(key + '|' + slot(layer));
       drive(p, layer.sourceTime / US, picture.playing, gain, layer.speed || 1, !!layer.freeze);
     };
     // A video clip that is heard is one element, for its picture and sound.
@@ -899,7 +904,7 @@
     ctx.rect(0, 0, W, H);
     ctx.clip();
     drawFrame(ctx, W, H, picture.frame, (v) => {
-      const key = bound.get(v.assetId), p = key && pool.get(key + '|' + v.trackId);
+      const key = bound.get(v.assetId), p = key && pool.get(key + '|' + slot(v));
       return p ? p.el : null;
     }, true);
     ctx.restore();
@@ -1424,7 +1429,7 @@
       const source = (layer, i) => {
         const key = bound.get(layer.assetId), m = key && media.get(key);
         if (!m || m.kind === 'audio') return null;
-        const k = key + '|' + layer.trackId;
+        const k = key + '|' + slot(layer);
         let e = elements.get(k);
         if (!e) {
           const el = m.kind === 'image' ? Object.assign(new Image(), { src: m.url }) : opened(m.url);

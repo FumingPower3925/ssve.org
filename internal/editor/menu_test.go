@@ -86,7 +86,7 @@ func TestClipMenu(t *testing.T) {
 
 	// A picture has no sound: nothing to detach or to mute.
 	items = c.Menu(g.X(12*sec)+30, laneMid(1))
-	if want := []string{MenuSplitHere, MenuSplitPlayhead, "", MenuDuplicate, "", MenuDelete}; !reflect.DeepEqual(ids(items), want) || c.Selected() != "c6" {
+	if want := []string{MenuSplitHere, MenuSplitPlayhead, "", MenuDuplicate, MenuTransition, "", MenuDelete}; !reflect.DeepEqual(ids(items), want) || c.Selected() != "c6" {
 		t.Fatalf("menu of an image: %q", ids(items))
 	}
 	if !Choose(items, MenuDuplicate) {
@@ -167,7 +167,7 @@ func TestClipMenu(t *testing.T) {
 	if !frz.Freeze || frz.Start != 4*sec || frz.Duration != 2*sec {
 		t.Fatalf("freeze from menu: %+v", frz)
 	}
-	if got, want := ids(c.Menu(g.X(5*sec), laneMid(1))), []string{MenuSplitHere, "", MenuDuplicate, "", MenuDelete}; !reflect.DeepEqual(got, want) {
+	if got, want := ids(c.Menu(g.X(5*sec), laneMid(1))), []string{MenuSplitHere, "", MenuDuplicate, MenuTransition, "", MenuDelete}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("menu of a freeze clip: %q", got)
 	}
 	c.Undo()

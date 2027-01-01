@@ -173,9 +173,15 @@ func (p Project) Validate() error {
 				return fmt.Errorf("track %q: clip %q: %w", t.ID, c.ID, err)
 			}
 			if i == 0 {
+				if !c.Transition.IsZero() {
+					return fmt.Errorf("track %q: clip %q: %w: a transition needs a clip right before it", t.ID, c.ID, ErrInvalidValue)
+				}
 				continue
 			}
 			prev := t.Clips[i-1]
+			if !c.Transition.IsZero() && prev.End() != c.Start {
+				return fmt.Errorf("track %q: clip %q: %w: a transition needs a clip right before it", t.ID, c.ID, ErrInvalidValue)
+			}
 			if prev.Start > c.Start {
 				return fmt.Errorf("track %q: clip %q: %w: not in start order", t.ID, c.ID, ErrInvalidValue)
 			}
@@ -212,6 +218,9 @@ func (p Project) checkClip(t Track, c Clip, assets map[string]Asset) error {
 		if !c.Transform.IsZero() {
 			return fmt.Errorf("%w: only a video or image clip can be transformed", ErrInvalidValue)
 		}
+		if !c.Transition.IsZero() {
+			return fmt.Errorf("%w: only a clip of a video track has a transition", ErrInvalidValue)
+		}
 		return validOverlay(*c.Overlay, c.Duration)
 	}
 	if c.Overlay != nil {
@@ -222,6 +231,14 @@ func (p Project) checkClip(t Track, c Clip, assets map[string]Asset) error {
 	}
 	if t.Kind == TrackVideo && !c.Transform.Valid() {
 		return fmt.Errorf("%w: clip transform", ErrInvalidValue)
+	}
+	if !c.Transition.IsZero() {
+		if t.Kind != TrackVideo {
+			return fmt.Errorf("%w: only a clip of a video track has a transition", ErrInvalidValue)
+		}
+		if !c.Transition.Valid() {
+			return fmt.Errorf("%w: transition %q of %s", ErrInvalidValue, c.Transition.Kind, c.Transition.Duration)
+		}
 	}
 	if c.FadeIn < 0 || c.FadeOut < 0 || c.FadeIn > c.Duration || c.FadeOut > c.Duration || c.FadeIn+c.FadeOut > c.Duration {
 		return fmt.Errorf("%w: fades longer than the clip", ErrInvalidValue)

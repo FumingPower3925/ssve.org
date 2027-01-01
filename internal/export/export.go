@@ -138,7 +138,10 @@ func (s *Session) Compose(t timeline.Us) timeline.Frame {
 
 // AudioPlan lists every stretch of sound in the film, in track order: the
 // clips of unmuted video, audio and music tracks that have sound and are
-// not muted themselves.
+// not muted themselves. Where a cross-dissolve joins two clips of a video
+// track each stretch runs on past its end, or in before its start, as far
+// as its source goes, and its fade is the ramp of the transition, as
+// timeline.Track.AudioSpan has it: the preview sounds the same.
 func (s *Session) AudioPlan() []AudioClip {
 	p := s.comp.Project()
 	plan := []AudioClip{}
@@ -146,11 +149,13 @@ func (s *Session) AudioPlan() []AudioClip {
 		if t.Kind == timeline.TrackText || t.Muted || t.Volume <= 0 {
 			continue
 		}
-		for _, c := range t.Clips {
-			if a, ok := p.Asset(c.AssetID); !ok || a.Kind == timeline.AssetImage || c.Muted || c.Freeze {
+		for i, c := range t.Clips {
+			a, ok := p.Asset(c.AssetID)
+			if !ok || a.Kind == timeline.AssetImage || c.Muted || c.Freeze {
 				continue
 			}
-			plan = append(plan, AudioClip{AssetID: c.AssetID, Start: c.Start, In: c.In, Duration: c.Duration, Gain: t.Volume, FadeIn: c.FadeIn, FadeOut: c.FadeOut, Speed: c.Speed})
+			span := t.AudioSpan(i, a)
+			plan = append(plan, AudioClip{AssetID: c.AssetID, Start: span.Start, In: span.In, Duration: span.Duration, Gain: t.Volume, FadeIn: span.FadeIn, FadeOut: span.FadeOut, Speed: c.Speed})
 		}
 	}
 	return plan

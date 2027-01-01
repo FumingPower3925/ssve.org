@@ -354,3 +354,44 @@ func (c *Controller) freezeFrameAt(id string, at timeline.Us) {
 		c.say("Freeze frame inserted (%s).", c.Length(timeline.DefaultFreezeDuration))
 	}
 }
+
+// CanTransition reports whether a clip can have a transition: it is on a
+// video track and touches the clip before it.
+func (c *Controller) CanTransition(cl timeline.Clip) bool {
+	return c.Project().CanTransition(cl.ID)
+}
+
+// SetTransition gives the clip the transition tr from the clip before it:
+// a cross-dissolve or a dip to black, or a hard cut for the zero value. A
+// transition without a length has the default one.
+func (c *Controller) SetTransition(id string, tr timeline.Transition) {
+	defer c.flush()
+	if !c.editable() {
+		return
+	}
+	_, cl, ok := c.ed.Project().FindClip(id)
+	if !ok {
+		c.tell(c.friendly(timeline.ErrNotFound))
+		return
+	}
+	if !c.ed.Project().CanTransition(id) {
+		c.say("A transition needs a clip right before this one.")
+		return
+	}
+	tr = tr.Normalized()
+	if tr == cl.Transition {
+		return
+	}
+	if !c.apply(func(p timeline.Project) (timeline.Project, error) { return p.SetClipTransition(id, tr) }) {
+		return
+	}
+	c.seek(c.playhead)
+	switch tr.Kind {
+	case timeline.TransitionDissolve:
+		c.say("Cross-dissolve added (%s).", c.Length(tr.Duration))
+	case timeline.TransitionDip:
+		c.say("Dip to black added (%s).", c.Length(tr.Duration))
+	default:
+		c.say("Transition removed.")
+	}
+}

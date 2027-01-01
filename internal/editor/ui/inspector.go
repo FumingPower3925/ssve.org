@@ -43,6 +43,11 @@ func (v *view) subject() string {
 	case cl.Overlay != nil:
 		return "text\x00" + cl.ID
 	}
+	// A clip that touches the one before it has a transition to set: the
+	// inspector is made anew when that changes.
+	if v.c.Project().CanTransition(cl.ID) {
+		return "clip\x00" + cl.ID + "\x00joined"
+	}
 	return "clip\x00" + cl.ID
 }
 
@@ -62,6 +67,7 @@ func (v *view) inspector(place s.Attr) {
 			v.unname("format-")
 			v.unname("transform-")
 			v.unname("speed-")
+			v.unname("transition-")
 			v.unname("text-")
 			v.nameW = v.nameColumn()
 			gui.Column().Style(s.Of(s.Width(s.Fill), s.Padding(panelPad), s.Gap(6))).Children(func() {
@@ -94,7 +100,7 @@ const (
 func (v *view) nameColumn() float32 {
 	w := float32(nameMin)
 	for _, name := range []string{v.t("Track"), v.t("Start"), v.t("In"), v.t("Out"),
-		v.t("Scale"), v.t("Rotate"), v.t("Flip"),
+		v.t("Scale"), v.t("Rotate"), v.t("Flip"), v.t("Type"),
 		v.t("Size"), v.t("Position"), v.t("Align"), v.t("Color"), v.t("Backdrop")} {
 		w = max(w, v.wide(name, 12, s.Regular)+2)
 	}
@@ -388,6 +394,70 @@ func (v *view) transform() {
 	})
 }
 
+// transition shows the kind (none, cross-dissolve, dip to black) and the
+// length of the transition into the selected clip from the clip before it.
+// Its lengths are presets, as the speeds are: a length a file brought that
+// is none of them shows none pressed.
+func (v *view) transition() {
+	c := v.c
+	now := func() timeline.Transition {
+		_, cl, _ := c.SelectedClip()
+		return cl.Transition
+	}
+	follow := func() timeline.Transition { v.projectRev.Get(); return now() }
+	kinds := timeline.TransitionKinds()
+	indexOf := func(k timeline.TransitionKind) int {
+		for i, kind := range kinds {
+			if kind == k {
+				return i
+			}
+		}
+		return 0
+	}
+	legendWith(v.t("Transition"), func() string {
+		v.projectRev.Get()
+		if l := c.Project().TransitionLength(c.Selected()); l > 0 {
+			return c.Length(l)
+		}
+		return ""
+	})
+	kind := gui.NewSignal(indexOf(now().Kind))
+	gui.Watch(func() int { return indexOf(follow().Kind) }, func(i, _ int) { kind.Set(i) })
+	labels := []string{v.t("None"), v.t("Dissolve"), v.t("Dip to black")}
+	ch := v.choice(v.t("Type"), v.t("Transition type"), kind, labels, func() {
+		c.SetTransition(c.Selected(), timeline.Transition{Kind: kinds[kind.Peek()], Duration: now().Duration})
+		kind.Set(indexOf(now().Kind))
+	})
+	for i, name := range []string{"none", "dissolve", "dip"} {
+		v.name("transition-"+name, ch.Choice(i))
+	}
+
+	presets := timeline.TransitionPresets()
+	names := make([]string, len(presets))
+	for i, d := range presets {
+		names[i] = c.Length(d)
+	}
+	each, _ := v.needs(10.5, names)
+	gui.Row().Style(s.Of(s.Width(s.Fill), s.Gap(3))).Children(func() {
+		for i, d := range presets {
+			length := d
+			on := gui.NewSignal(now().Duration == length)
+			gui.Watch(func() bool { return follow().Duration == length }, func(active, _ bool) { on.Set(active) })
+			v.name("transition-"+strconv.FormatFloat(float64(length)/float64(timeline.Second), 'f', -1, 64),
+				gui.Toggle(on, "").Label(names[i]).Tooltip(v.t("Transition length")).
+					Style(s.Of(tiny, s.Padding(3, 2), s.Width(0), s.Grow(each[i]), pressedOn)).
+					Disabled(func() bool { return follow().Kind == timeline.TransitionNone }).
+					OnChange(func() {
+						c.SetTransition(c.Selected(), timeline.Transition{Kind: now().Kind, Duration: length})
+						on.Set(now().Duration == length)
+					}).
+					Children(func() {
+						gui.Text(names[i]).Style(s.Of(mono, s.FontSize(10.5), s.SingleLine(true)))
+					}))
+		}
+	})
+}
+
 // speed shows playback rate presets (0.25x..4x), a clip mute toggle (when the
 // clip has sound), and a Freeze frame action button (for video clips).
 func (v *view) speed(cl timeline.Clip) {
@@ -501,6 +571,9 @@ func (v *view) inspectClip() {
 	v.when()
 	if tr.Kind == timeline.TrackVideo {
 		v.transform()
+	}
+	if tr.Kind == timeline.TrackVideo && c.CanTransition(cl) {
+		v.transition()
 	}
 	if c.Speedable(cl) {
 		v.speed(cl)

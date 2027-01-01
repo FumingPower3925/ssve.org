@@ -29,7 +29,10 @@ const (
 // and OldestVersion the oldest one whose files are still read: a file of
 // version 1 is a project of version 2 that uses none of what version 2 added
 // (fades and mutes of clips, the sound of a video on an audio track, a film
-// without an audio or a music track).
+// without an audio or a music track). The optional members of a clip that
+// later commits added (speed, freeze, transform, transition) are omitted when
+// unused, so they do not change the format: a file without them is the same
+// project in either version.
 const (
 	SchemaVersion = 2
 	OldestVersion = 1
@@ -196,7 +199,12 @@ type Clip struct {
 	// quarter-turn rotation, horizontal/vertical flip). It is omitted when
 	// left at the default.
 	Transform Transform `json:"transform,omitzero"`
-	Overlay   *Overlay  `json:"overlay,omitempty"`
+	// Transition is how a clip of a video track is reached from the clip
+	// before it, when they touch: a cross-dissolve or a dip to black
+	// centred on the cut. It is omitted when there is none, as in every
+	// file written before there were transitions.
+	Transition Transition `json:"transition,omitzero"`
+	Overlay    *Overlay   `json:"overlay,omitempty"`
 }
 
 // End is where the clip stops on the timeline.
@@ -215,6 +223,12 @@ func (c Clip) Fades() (in, out Us) {
 // 0 where a fade starts, 1 between the fades, along the curve of Ease.
 func (c Clip) Level(t Us) float64 {
 	in, out := c.Fades()
+	return c.levelWith(t, in, out)
+}
+
+// levelWith is Level for fades of lengths in and out, which are not always
+// the clip's own: a transition takes the place of the fade at its edge.
+func (c Clip) levelWith(t, in, out Us) float64 {
 	a := 1.0
 	if in > 0 && t-c.Start < in {
 		a = float64(t-c.Start) / float64(in)
@@ -324,6 +338,7 @@ func (p *Project) Normalize() {
 		for j := range p.Tracks[i].Clips {
 			p.Tracks[i].Clips[j].Transform = p.Tracks[i].Clips[j].Transform.Normalized()
 			p.Tracks[i].Clips[j].Speed = NormalizeSpeed(p.Tracks[i].Clips[j].Speed)
+			p.Tracks[i].Clips[j].Transition = p.Tracks[i].Clips[j].Transition.Normalized()
 		}
 		sortClips(&p.Tracks[i])
 	}

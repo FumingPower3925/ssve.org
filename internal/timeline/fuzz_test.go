@@ -35,6 +35,7 @@ const (
 	opSetTransform
 	opSetClipSpeed
 	opFreezeFrame
+	opSetClipTransition
 	opCount
 )
 
@@ -139,6 +140,9 @@ func run(p timeline.Project, op, a, b, c byte) (timeline.Project, error) {
 	case opFreezeFrame:
 		q, _, err := p.FreezeFrameAt(pick(clips, a), timeline.Us(b)*quarter, timeline.Us(c%25)*tenth)
 		return q, err
+	case opSetClipTransition:
+		kind := []timeline.TransitionKind{timeline.TransitionNone, timeline.TransitionDissolve, timeline.TransitionDip, "bogus"}[b%4]
+		return p.SetClipTransition(pick(clips, a), timeline.Transition{Kind: kind, Duration: timeline.Us(c) * tenth})
 	}
 	return p, nil
 }
@@ -211,6 +215,15 @@ func FuzzCommandsKeepInvariants(f *testing.F) {
 		opDetachAudio, 2, 0, 0, opUndo, 0, 0, 0, opUndo, 0, 0, 0, opRedo, 0, 0, 0,
 	})
 
+	// Transitions between adjacent clips of a video track, then the clips
+	// moved, trimmed, split, copied, frozen, sped up and deleted, and undone.
+	f.Add([]byte{
+		opAddAsset, 1, 0, 0, opAddAsset, 0, 100, 1, opAddClip, 1, 0, 0, opAddClip, 1, 1, 20, opAddClip, 1, 0, 40,
+		opSetClipTransition, 1, 1, 5, opSetClipTransition, 2, 2, 40, opSplitClip, 1, 24, 0, opSetFades, 1, 3, 3,
+		opFreezeFrame, 1, 25, 10, opSetClipSpeed, 1, 4, 0, opDuplicateClip, 2, 0, 0, opTrimClip, 0, 1, 0xf6,
+		opMoveClip, 2, 30, 0, opUndo, 0, 0, 0, opSetClipTransition, 1, 0, 0, opUndo, 0, 0, 0, opRedo, 0, 0, 0, opDeleteClip, 1, 0, 0,
+	})
+
 	f.Fuzz(func(t *testing.T, program []byte) {
 		ed := timeline.NewEditor(timeline.New("fuzz"))
 		for i := 0; i+4 <= len(program) && i < 4*maxSteps; i += 4 {
@@ -269,7 +282,18 @@ func FuzzCommandsKeepInvariants(f *testing.F) {
 			if p.FrameMidpointUs(i) < p.FrameTimeUs(i) || p.FrameTimeUs(i+1) <= p.FrameTimeUs(i) {
 				t.Fatalf("frame %d: start %d, midpoint %d, next %d", i, p.FrameTimeUs(i), p.FrameMidpointUs(i), p.FrameTimeUs(i+1))
 			}
-			c.Frame(p.FrameMidpointUs(i))
+			checkFrame(t, p, c.Frame(p.FrameMidpointUs(i)))
+		}
+		for _, tr := range p.Tracks {
+			for i, cl := range tr.Clips {
+				// The instants around every transition compose, and what they
+				// show is in range.
+				if j, ok := tr.JoinInto(i); ok {
+					for _, at := range []timeline.Us{j.Start() - 1, j.Start(), j.Cut - 1, j.Cut, j.Cut + 1, j.End() - 1, j.End(), cl.Start} {
+						checkFrame(t, p, c.Frame(max(0, at)))
+					}
+				}
+			}
 		}
 		// What TrimRange says can be trimmed can be, and not a microsecond more.
 		_, _, every := ids(p)
@@ -298,4 +322,28 @@ func FuzzCommandsKeepInvariants(f *testing.F) {
 			}
 		}
 	})
+}
+
+// checkFrame holds a composed frame to what every consumer of it relies on:
+// alphas and gains in range, no source time before the start of a file, and
+// at most the two pictures of a transition from one video track.
+func checkFrame(t *testing.T, p timeline.Project, f timeline.Frame) {
+	t.Helper()
+	perTrack := map[string]int{}
+	for _, v := range f.Videos {
+		perTrack[v.TrackID]++
+		if !(v.Alpha >= 0 && v.Alpha <= 1) || v.SourceTime < 0 {
+			t.Fatalf("t=%d: video layer out of range: %+v", f.T, v)
+		}
+	}
+	for id, n := range perTrack {
+		if n > 2 {
+			t.Fatalf("t=%d: %d pictures from track %s", f.T, n, id)
+		}
+	}
+	for _, a := range f.Audio {
+		if !(a.Gain >= 0 && a.Gain <= 2) || a.SourceTime < 0 {
+			t.Fatalf("t=%d: audio layer out of range: %+v", f.T, a)
+		}
+	}
 }

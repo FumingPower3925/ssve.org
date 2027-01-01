@@ -13,11 +13,15 @@ type VideoLayer struct {
 	AssetID string `json:"assetId"`
 	Image   bool   `json:"image"`
 	// SourceTime is the position in the source asset (0 for images).
-	SourceTime Us        `json:"sourceTime"`
-	Alpha      float64   `json:"alpha"`
-	Speed      float64   `json:"speed,omitzero"`
-	Freeze     bool      `json:"freeze,omitzero"`
-	Transform  Transform `json:"transform,omitzero"`
+	SourceTime Us      `json:"sourceTime"`
+	Alpha      float64 `json:"alpha"`
+	// Aux marks the incoming picture of a cross-dissolve: it is played by
+	// a player of its own, even where its file is the outgoing clip's, so
+	// that each goes on from where it was.
+	Aux       bool      `json:"aux,omitzero"`
+	Speed     float64   `json:"speed,omitzero"`
+	Freeze    bool      `json:"freeze,omitzero"`
+	Transform Transform `json:"transform,omitzero"`
 	// SrcWidth, SrcHeight and Matrix hold the affine placement computed by
 	// Place when the source asset's dimensions are known.
 	SrcWidth  int         `json:"srcWidth,omitzero"`
@@ -101,41 +105,105 @@ func (c *Composer) Frame(t Us) Frame {
 			}
 			continue
 		}
-		cl, ok := clipAt(tr.Clips, t)
+		i, ok := clipIndexAt(tr.Clips, t)
 		if !ok {
 			continue
 		}
-		src, level := cl.SourceTime(t-cl.Start), cl.Level(t)
-		asset := c.assets[cl.AssetID]
-		image := asset.Kind == AssetImage
 		if tr.Kind == TrackVideo {
-			if image {
-				src = 0
-			}
-			vl := VideoLayer{
-				TrackID: tr.ID, ClipID: cl.ID, AssetID: cl.AssetID, Image: image,
-				SourceTime: src, Alpha: level, Speed: cl.Speed, Freeze: cl.Freeze, Transform: cl.Transform,
-			}
-			if asset.Width > 0 && asset.Height > 0 && c.dstW > 0 && c.dstH > 0 {
-				m := Place(float64(asset.Width), float64(asset.Height), float64(c.dstW), float64(c.dstH), cl.Transform).Matrix
-				vl.SrcWidth, vl.SrcHeight, vl.Matrix = asset.Width, asset.Height, &m
-			}
-			f.Videos = append(f.Videos, vl)
+			c.composeVideo(&f, tr, i, t)
+			continue
 		}
-		if audible && !image && !cl.Muted && !cl.Freeze {
-			f.Audio = append(f.Audio, AudioLayer{TrackID: tr.ID, ClipID: cl.ID, AssetID: cl.AssetID, SourceTime: src, Gain: tr.Volume * level, Speed: cl.Speed})
+		cl := tr.Clips[i]
+		if audible && !cl.Muted {
+			a := c.assets[cl.AssetID]
+			if a.Kind != AssetImage {
+				s := tr.AudioSpan(i, a)
+				f.Audio = append(f.Audio, AudioLayer{TrackID: tr.ID, ClipID: cl.ID, AssetID: cl.AssetID, SourceTime: cl.SourceTime(t - cl.Start), Gain: tr.Volume * s.Level(t), Speed: cl.Speed})
+			}
 		}
 	}
 	return f
 }
 
-// clipAt finds the clip covering t among clips in start order that do not
-// overlap, as those of every track but text.
-func clipAt(clips []Clip, t Us) (Clip, bool) {
+// composeVideo adds to f what the video track tr shows and sounds at t,
+// where its clip at index i covers t: that clip alone, or, in the window of
+// a transition at either of its ends, the two clips the transition joins.
+func (c *Composer) composeVideo(f *Frame, tr Track, i int, t Us) {
+	audible := !tr.Muted && tr.Volume > 0
+	var join Join
+	out, in := i, -1 // the outgoing and the incoming clip of a transition, when one plays
+	if j, ok := tr.JoinInto(i); ok && t < j.End() {
+		join, out, in = j, i-1, i
+	} else if j, ok := tr.JoinInto(i + 1); ok && t >= j.Start() {
+		join, out, in = j, i, i+1
+	}
+	layer := func(k int, alpha float64, aux bool) {
+		cl := tr.Clips[k]
+		asset := c.assets[cl.AssetID]
+		image := asset.Kind == AssetImage
+		// A clip outside its own time is still played where a transition
+		// runs it on or in early: from its source as far as there is any.
+		src := cl.SourceTime(t - cl.Start)
+		if t < cl.Start || t >= cl.End() {
+			src = cl.sourceAt(asset, t)
+		}
+		if image {
+			src = 0
+		}
+		vl := VideoLayer{
+			TrackID: tr.ID, ClipID: cl.ID, AssetID: cl.AssetID, Image: image, Aux: aux,
+			SourceTime: src, Alpha: alpha, Speed: cl.Speed, Freeze: cl.Freeze, Transform: cl.Transform,
+		}
+		if asset.Width > 0 && asset.Height > 0 && c.dstW > 0 && c.dstH > 0 {
+			m := Place(float64(asset.Width), float64(asset.Height), float64(c.dstW), float64(c.dstH), cl.Transform).Matrix
+			vl.SrcWidth, vl.SrcHeight, vl.Matrix = asset.Width, asset.Height, &m
+		}
+		f.Videos = append(f.Videos, vl)
+	}
+	// own is the clip's own fades, less any at an edge a transition has.
+	own := func(k int) float64 {
+		fin, fout := tr.EffectiveFades(k)
+		return tr.Clips[k].levelWith(t, fin, fout)
+	}
+	if in < 0 {
+		layer(i, own(i), false)
+	} else {
+		p := join.Progress(t)
+		aOut, aIn := join.Alphas(p)
+		switch {
+		case join.Kind == TransitionDip && t < join.Cut:
+			layer(out, own(out)*aOut, false)
+		case join.Kind == TransitionDip:
+			layer(in, own(in)*aIn, false)
+		default: // a dissolve: the outgoing picture whole, the incoming over it
+			layer(out, own(out)*aOut, false)
+			layer(in, own(in)*aIn, true)
+		}
+	}
+	if !audible {
+		return
+	}
+	// The sound of the clips near t whose stretch of it covers t: the
+	// clip itself and, in a dissolve, the neighbour it runs into or out of.
+	for k := max(0, i-1); k <= min(len(tr.Clips)-1, i+1); k++ {
+		cl := tr.Clips[k]
+		a := c.assets[cl.AssetID]
+		if cl.Muted || cl.Freeze || a.Kind == AssetImage {
+			continue
+		}
+		s := tr.AudioSpan(k, a)
+		if !s.Contains(t) {
+			continue
+		}
+		src := s.In + scaleUs(t-s.Start, cl.EffectiveSpeed())
+		f.Audio = append(f.Audio, AudioLayer{TrackID: tr.ID, ClipID: cl.ID, AssetID: cl.AssetID, SourceTime: src, Gain: tr.Volume * s.Level(t), Speed: cl.Speed})
+	}
+}
+
+// clipIndexAt finds the index of the clip covering t among clips in start
+// order that do not overlap, as those of every track but text.
+func clipIndexAt(clips []Clip, t Us) (int, bool) {
 	// The first clip ending after t is the only one that can cover it.
 	i := sort.Search(len(clips), func(i int) bool { return clips[i].End() > t })
-	if i < len(clips) && clips[i].Start <= t {
-		return clips[i], true
-	}
-	return Clip{}, false
+	return i, i < len(clips) && clips[i].Start <= t
 }
