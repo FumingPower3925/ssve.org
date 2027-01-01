@@ -2912,8 +2912,7 @@
     const badge = $('asr-badge');
     badge.dataset.state = ready ? 'ready' : available ? 'none' : 'off';
     badge.textContent = ready ? t('Ready on this device') : available ? t('Not downloaded') : t('Not available yet');
-    $('asr-unavailable').hidden = available || lang !== 'ca';
-    if (!available && lang !== 'ca' && st.failure) asrMessage(t('Download failed: {0}.', st.failure), true);
+    if (!available && st.failure) asrMessage(t('Download failed: {0}.', st.failure), true);
     const need = (st.pack && !st.have ? st.pack.bytes : 0) + (!st.vad && st.man ? st.man.vad.bytes : 0);
     $('asr-size').textContent = ready ? megabytes(st.have.bytes) : available && need ? megabytes(need) : '';
     $('asr-download').disabled = ready || !st.man || !available;

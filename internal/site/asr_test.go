@@ -53,11 +53,16 @@ func TestTinyASRIsTheOneThatWasVendored(t *testing.T) {
 // file is a file of the list of packs: whole, or in parts, at the addresses
 // that have it.
 type speechFile struct {
-	ID     string   `json:"id"`
-	Langs  []string `json:"langs"`
-	Bytes  int64    `json:"bytes"`
-	SHA256 string   `json:"sha256"`
-	URLs   []struct {
+	ID    string   `json:"id"`
+	Langs []string `json:"langs"`
+	Bytes int64    `json:"bytes"`
+	// Unpacked is the size of the file once unzipped, given for some;
+	// Revision the commit of the repository of a pack that is not the
+	// one of the list.
+	Unpacked int64  `json:"unpackedBytes"`
+	Revision string `json:"revision"`
+	SHA256   string `json:"sha256"`
+	URLs     []struct {
 		Base  string   `json:"base"`
 		File  string   `json:"file"`
 		Parts []string `json:"parts"`
@@ -99,8 +104,15 @@ func TestSpeechModelList(t *testing.T) {
 			if err != nil || base.Scheme != "https" || !strings.HasSuffix(u.Base, "/") || (base.Host != "huggingface.co" && !strings.HasSuffix(base.Host, ".hf.co")) {
 				t.Errorf("%s: base %q is not an address the policy lets the page connect to", f.ID, u.Base)
 			}
-			if !strings.Contains(u.Base, list.Revision) {
-				t.Errorf("%s: base %q is not pinned to the revision", f.ID, u.Base)
+			rev := list.Revision
+			if f.Revision != "" {
+				rev = f.Revision
+				if !regexp.MustCompile(`^[0-9a-f]{40}$`).MatchString(rev) || rev == list.Revision {
+					t.Errorf("%s: revision %q is not a commit of its own", f.ID, rev)
+				}
+			}
+			if !strings.Contains(u.Base, "/resolve/"+rev+"/") {
+				t.Errorf("%s: base %q is not pinned to the revision %s", f.ID, u.Base, rev)
 			}
 			if (u.File == "") == (len(u.Parts) == 0) || strings.Contains(u.File, "/") {
 				t.Errorf("%s: an address must have a file, or parts, not both: %+v", f.ID, u)
@@ -110,15 +122,34 @@ func TestSpeechModelList(t *testing.T) {
 			covered[l] = true
 		}
 	}
-	want := []string{"silero-vad", "en-ru-uk", "en-es-it-pt", "fr-de", "ja", "ko", "zh"}
+	want := []string{"silero-vad", "en-ru-uk", "en-es-it-pt", "fr-de", "ja", "ko", "zh", "ca"}
 	if !slices.Equal(ids, want) {
 		t.Errorf("files %v, want %v", ids, want)
 	}
-	// Every language of the site has a pack but Catalan, which the
-	// recognizer cannot hear (and the page says so).
+	// Every language of the site has a pack, Catalan's being the one of
+	// Softcatalà, pinned as it was checked: to its commit, its size and sum.
 	for _, l := range i18n.Langs() {
-		if got := covered[string(l)]; got == (l == i18n.CA) {
-			t.Errorf("language %s: has a pack %v", l, got)
+		if !covered[string(l)] {
+			t.Errorf("language %s: has no pack", l)
+		}
+	}
+	for _, f := range list.Packs {
+		if f.ID != "ca" {
+			continue
+		}
+		if f.Bytes != 29186299 || f.Unpacked != 33649104 || f.SHA256 != "341896451eef262948cc688e17505fa584a1b09991416f9c2f25f3b642190dcd" ||
+			f.Revision != "703297aa591b9ff05cb60c72e0e20129f648a5c7" || !slices.Equal(f.Langs, []string{"ca"}) ||
+			len(f.URLs) != 1 || f.URLs[0].Base != "https://huggingface.co/softcatala/tinyasr-ca/resolve/703297aa591b9ff05cb60c72e0e20129f648a5c7/models/" || f.URLs[0].File != "ca.tzf.gz" {
+			t.Errorf("the Catalan pack is not the one of softcatala/tinyasr-ca that was checked: %+v", f)
+		}
+	}
+	notice, err := asset("asr/NOTICE")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"softcatala/tinyasr-ca", "Softcatalà", "Apache License 2.0", "ParlamentParla v3", "CC BY 4.0", "Common Voice Catalan 28"} {
+		if !strings.Contains(string(notice), want) {
+			t.Errorf("asr/NOTICE does not say %s", want)
 		}
 	}
 }
