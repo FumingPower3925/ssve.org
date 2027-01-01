@@ -156,10 +156,21 @@ const editorRules = `html,body{height:100%;overflow:hidden}body{display:flex;fle
 #bar .sep{width:1px;height:18px;margin:0 4px;background:var(--line)}
 @media(max-width:1099px){#bar{padding:7px 10px}.grp{gap:4px}#bar button{padding:0 6px}#bar .sep{margin:0 2px}}
 #narrow{display:none;margin:8px 8px 0;font-size:12px;border:1px solid var(--line);border-radius:var(--rp)}@media(max-width:759px){#narrow{display:block}}
+#recovery{position:fixed;top:58px;left:50%;transform:translateX(-50%);z-index:10;display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;max-width:calc(100vw - 2rem);padding:8px 14px;background:var(--card);border:1px solid var(--acc);border-radius:var(--rp);box-shadow:0 12px 32px -8px rgba(0,0,0,.45);font-size:12px}
+#recovery-text{min-width:0}
+.recovery-actions{display:flex;align-items:center;gap:6px}
+#recovery button{height:26px;padding:0 10px;font-size:12px;white-space:nowrap}
 #mygo{flex:1;min-height:0;position:relative}#loading{position:absolute;inset:0;display:grid;place-items:center;font:12px/1.4 MONO;color:var(--mut);pointer-events:none}
 #preview{position:fixed;display:none;pointer-events:none;z-index:2}
 #foot{display:flex;flex:none;align-items:center;gap:16px;min-height:26px;padding:0 20px 8px;font-size:12px;color:var(--mut)}
 #status{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#autosave{display:inline-flex;align-items:center;gap:6px;white-space:nowrap;font:12px/1.4 MONO;color:var(--mut)}
+#autosave-dot{width:6px;height:6px;border-radius:50%;background:var(--strong);flex:none}
+#autosave[data-state=saved] #autosave-dot{background:var(--ok)}
+#autosave[data-state=saving] #autosave-dot{background:var(--acc)}
+#autosave[data-state=off] #autosave-dot{display:none}
+.link-btn{height:auto;padding:0 2px;font:12px/1.4 FONT;color:var(--mut);background:transparent;border:0;border-radius:2px;text-decoration:underline;text-underline-offset:.15em}
+.link-btn:hover,.link-btn:active{color:var(--fg);background:transparent;border:0}
 #foot nav{white-space:nowrap}#foot a{color:inherit}#foot a:hover{color:var(--fg)}
 dialog{width:min(27rem,calc(100vw - 2rem));max-height:calc(100vh - 2rem);padding:20px;overflow:auto;color:var(--fg);background:var(--card);border:1px solid var(--strong);border-radius:var(--rp);box-shadow:0 24px 64px -12px rgba(0,0,0,.55)}
 dialog::backdrop{background:rgba(8,9,12,.6)}

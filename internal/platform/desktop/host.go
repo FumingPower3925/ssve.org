@@ -88,6 +88,9 @@ func (h *Host) Toolbar(editor.Toolbar) {}
 // shortcuts, so the editor names the main ones in its status line.
 func (h *Host) Help() bool { return false }
 
+// ProjectChanged implements editor.Host.
+func (h *Host) ProjectChanged() {}
+
 // PickMedia implements editor.Host.
 func (h *Host) PickMedia() error { return ErrNoMedia }
 

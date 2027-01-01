@@ -61,6 +61,7 @@ func (h *host) Export() error            { h.exports++; return nil }
 func (h *host) Status(msg string)        { h.status = msg }
 func (h *host) Toolbar(t editor.Toolbar) { h.toolbar = t }
 func (h *host) Help() bool               { h.helps++; return true }
+func (h *host) ProjectChanged()          {}
 func (h *host) SaveFile(_, _ string, data []byte) error {
 	h.saved = data
 	return nil

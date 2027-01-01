@@ -50,7 +50,10 @@
   let depth = 0; // calls from the editor that have not returned
   let exporting = null; // what stops the export under way
   let toEditor = false; // the keyboard goes to the editor when the list of shortcuts closes
+  let returnFocus = null; // the bar control to return focus to when shortcuts close
+  let openedFrom = null; // active element when shortcuts opened, to avoid stealing focus moved after close
   let sound = null; // the AudioContext of the preview; false where there is none
+  let pendingDone = Promise.resolve(0); // resolves with count of files handed over from landing page
 
   /* ---------- talking to the editor ---------- */
 
@@ -121,6 +124,7 @@
     later(() => {
       if (!$('status').textContent) say(t('Ready. Press ? for the keyboard shortcuts.'));
       const waiting = queued; queued = []; waiting.forEach(offer);
+      pendingDone.then(checkRecovery);
     });
   });
 
@@ -131,6 +135,8 @@
     SSVE.lang = lang;
     try { if (goReady && !dead) go('setLanguage', lang, true); } catch (e) { /* the editor is busy: it keeps its language until the next change */ }
     playLabel();
+    renderAutosaveUI();
+    renderRecovery();
     const l = $('loading');
     if (l && !l.hasAttribute('data-t')) l.textContent = t('Starting the editor…');
     if ($('export-dialog').open && !exporting) summarize();
@@ -376,6 +382,8 @@
     for (const key of Array.from(media.keys())) forget(key);
     bound.clear();
     studied.clear();
+    autosaveCached.clear();
+    autosaveMediaSynced = false;
     epoch++;
     picture = null;
     place();
@@ -434,11 +442,463 @@
     try {
       if (go('state').dirty && !window.confirm(t('Open “{0}”? The changes to this project that were not saved will be lost.', file.name))) return;
       if (file.size > PROJECT_MAX) go('refuseProject', new Uint8Array(await file.slice(0, 65536).arrayBuffer()), file.size);
-      else go('loadProject', new Uint8Array(await file.arrayBuffer()));
+      else {
+        go('loadProject', new Uint8Array(await file.arrayBuffer()));
+        hideRecovery();
+      }
     } catch (e) {
       if (dead || !goReady) showStatus(reason(e)); // otherwise the editor has said why
     }
   }
+
+  /* ---------- local autosave & session recovery (IndexedDB) ---------- */
+
+  const AUTOSAVE_DB = 'ssve-autosave';
+  const AUTOSAVE_VER = 1;
+  const AUTOSAVE_DELAY = 1500;
+  const AUTOSAVE_FILE_MAX = 32 * MIB;
+  const AUTOSAVE_MEDIA_MAX = 64 * MIB;
+
+  let autosaveAvailable = typeof indexedDB !== 'undefined';
+  let autosaveState = autosaveAvailable ? 'ready' : 'off'; // 'ready' | 'saving' | 'saved' | 'off'
+  let autosaveSavedAt = 0;
+  let autosaveTimer = 0;
+  let autosaveDirty = false;
+  let autosaveBusy = false;
+  let autosaveSeq = 0;
+  let autosaveQueue = Promise.resolve();
+  let autosaveMediaSynced = false;
+  const autosaveCached = new Map(); // assetId -> media key cached in IDB
+  let recoveryOffer = null; // { savedAt, clips, assets }
+
+  function formatSavedTime(ms) {
+    const d = new Date(ms);
+    if (!Number.isFinite(d.getTime())) return '';
+    try {
+      const now = new Date();
+      const sameDay = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+      const opts = sameDay
+        ? { hour: '2-digit', minute: '2-digit' }
+        : { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' };
+      return new Intl.DateTimeFormat(L.lang, opts).format(d);
+    } catch (e) {
+      return d.toLocaleTimeString();
+    }
+  }
+
+  function renderAutosaveUI() {
+    const box = $('autosave'), text = $('autosave-text'), clearBtn = $('autosave-clear');
+    if (!box || !text) return;
+    box.dataset.state = autosaveState;
+    if (autosaveState === 'off') {
+      text.textContent = t('Autosave unavailable');
+      text.title = '';
+    } else if (autosaveState === 'saving') {
+      text.textContent = t('Saving locally…');
+      text.title = '';
+    } else if (autosaveState === 'saved') {
+      text.textContent = t('Saved locally');
+      text.title = autosaveSavedAt ? t('Saved locally at {0}', formatSavedTime(autosaveSavedAt)) : '';
+    } else {
+      text.textContent = t('Autosave ready');
+      text.title = '';
+    }
+    if (clearBtn) clearBtn.hidden = !(autosaveSavedAt > 0 && autosaveAvailable);
+  }
+
+  function setAutosaveUI(state, savedAt) {
+    autosaveState = state;
+    if (savedAt !== undefined) autosaveSavedAt = savedAt;
+    renderAutosaveUI();
+  }
+
+  function renderRecovery() {
+    const bar = $('recovery'), text = $('recovery-text');
+    if (!bar || !text) return;
+    if (!recoveryOffer) {
+      bar.hidden = true;
+      text.textContent = '';
+      return;
+    }
+    const when = formatSavedTime(recoveryOffer.savedAt);
+    text.textContent = recoveryOffer.clips > 0
+      ? t('Local autosave from {0} ({1} clip(s)).', when, recoveryOffer.clips)
+      : t('Local autosave from {0} ({1} media file(s)).', when, recoveryOffer.assets);
+    bar.hidden = false;
+  }
+
+  function hideRecovery() {
+    if (!recoveryOffer) return;
+    recoveryOffer = null;
+    renderRecovery();
+  }
+
+  function openAutosaveDB() {
+    return new Promise((resolve) => {
+      if (typeof indexedDB === 'undefined') { autosaveAvailable = false; resolve(null); return; }
+      let rq;
+      try { rq = indexedDB.open(AUTOSAVE_DB, AUTOSAVE_VER); } catch (e) { autosaveAvailable = false; resolve(null); return; }
+      rq.onupgradeneeded = () => {
+        const db = rq.result;
+        if (!db.objectStoreNames.contains('session')) db.createObjectStore('session');
+        if (!db.objectStoreNames.contains('media')) db.createObjectStore('media');
+      };
+      rq.onerror = rq.onblocked = () => { autosaveAvailable = false; resolve(null); };
+      rq.onsuccess = () => resolve(rq.result);
+    });
+  }
+
+  function readAutosave(withMedia) {
+    return openAutosaveDB().then((db) => {
+      if (!db) return { available: false, session: null, media: [] };
+      return new Promise((resolve) => {
+        try {
+          const stores = withMedia ? ['session', 'media'] : ['session'];
+          const tx = db.transaction(stores, 'readonly');
+          let session = null, blobs = [];
+          const getS = tx.objectStore('session').get('current');
+          getS.onsuccess = () => { session = getS.result ?? null; };
+          if (withMedia) {
+            const getM = tx.objectStore('media').getAll();
+            getM.onsuccess = () => { blobs = Array.isArray(getM.result) ? getM.result : []; };
+          }
+          tx.oncomplete = () => { db.close(); resolve({ available: true, session, media: blobs }); };
+          tx.onerror = tx.onabort = () => { db.close(); resolve({ available: true, session: null, media: [] }); };
+        } catch (e) {
+          db.close();
+          resolve({ available: false, session: null, media: [] });
+        }
+      });
+    });
+  }
+
+  function clearAutosaveDB() {
+    clearTimeout(autosaveTimer);
+    autosaveTimer = 0;
+    autosaveDirty = false;
+    autosaveSeq++;
+    autosaveCached.clear();
+    autosaveMediaSynced = false;
+    const job = () => openAutosaveDB().then((db) => {
+      if (!db) return false;
+      return new Promise((resolve) => {
+        try {
+          const tx = db.transaction(['session', 'media'], 'readwrite');
+          tx.objectStore('session').delete('current');
+          tx.objectStore('media').clear();
+          tx.oncomplete = () => { db.close(); resolve(true); };
+          tx.onerror = tx.onabort = () => { db.close(); resolve(false); };
+        } catch (e) {
+          db.close();
+          resolve(false);
+        }
+      });
+    });
+    autosaveQueue = autosaveQueue.then(job, job);
+    return autosaveQueue;
+  }
+
+  async function writeAutosave(record, wantMedia, seq) {
+    const db = await openAutosaveDB();
+    if (!db) {
+      if (seq === autosaveSeq) setAutosaveUI('off', 0);
+      return false;
+    }
+    try {
+      // Save the project JSON first in its own transaction so media quota limits never block it.
+      const savedSession = await new Promise((resolve) => {
+        try {
+          const tx = db.transaction('session', 'readwrite');
+          tx.objectStore('session').put(record, 'current');
+          tx.oncomplete = () => resolve(true);
+          tx.onerror = tx.onabort = () => resolve(false);
+        } catch (e) {
+          resolve(false);
+        }
+      });
+      if (!savedSession) {
+        if (seq === autosaveSeq) setAutosaveUI(autosaveSavedAt ? 'saved' : 'ready');
+        return false;
+      }
+
+      // Opportunistically cache eligible media blobs; ignore QuotaExceededError silently.
+      let needSync = !autosaveMediaSynced;
+      if (!needSync) {
+        for (const [id, entry] of wantMedia) {
+          if (autosaveCached.get(id) !== entry.key) { needSync = true; break; }
+        }
+      }
+      if (!needSync) {
+        for (const id of autosaveCached.keys()) {
+          if (!wantMedia.has(id)) { needSync = true; break; }
+        }
+      }
+      if (needSync) {
+        await new Promise((resolve) => {
+          try {
+            const tx = db.transaction('media', 'readwrite');
+            const store = tx.objectStore('media');
+            const keysReq = store.getAllKeys();
+            keysReq.onsuccess = () => {
+              const existing = Array.isArray(keysReq.result) ? keysReq.result : [];
+              for (const oldId of existing) {
+                if (!wantMedia.has(oldId)) store.delete(oldId);
+              }
+              for (const [id, item] of wantMedia) {
+                if (autosaveCached.get(id) === item.key && existing.includes(id)) continue;
+                const f = item.file;
+                store.put({ assetId: id, name: f.name || '', type: f.type || '', size: f.size || 0, lastModified: f.lastModified || 0, blob: f }, id);
+              }
+            };
+            tx.oncomplete = () => {
+              autosaveCached.clear();
+              for (const [id, item] of wantMedia) autosaveCached.set(id, item.key);
+              autosaveMediaSynced = true;
+              resolve(true);
+            };
+            tx.onerror = tx.onabort = () => resolve(false);
+          } catch (e) {
+            resolve(false);
+          }
+        });
+      }
+
+      if (seq === autosaveSeq) setAutosaveUI('saved', record.savedAt);
+      return true;
+    } finally {
+      db.close();
+    }
+  }
+
+  function flushAutosave() {
+    clearTimeout(autosaveTimer);
+    autosaveTimer = 0;
+    if (autosaveBusy || !autosaveAvailable || !goReady || dead) return autosaveQueue;
+    let s, jsonText;
+    try {
+      s = go('state');
+      if (!s.dirty || (s.assets === 0 && s.clips === 0)) {
+        autosaveDirty = false;
+        return autosaveQueue;
+      }
+      jsonText = go('projectJSON');
+    } catch (e) {
+      return autosaveQueue;
+    }
+    autosaveDirty = false;
+    const seq = ++autosaveSeq;
+    const savedAt = Date.now();
+    let assetIds = [];
+    try {
+      const parsed = JSON.parse(jsonText);
+      if (Array.isArray(parsed.assets)) assetIds = parsed.assets.map((a) => a && a.id).filter(Boolean);
+    } catch (e) { /* projectJSON comes from Go */ }
+
+    const wantMedia = new Map();
+    let totalBytes = 0;
+    for (const id of assetIds) {
+      const key = bound.get(id);
+      const m = key && media.get(key);
+      if (!m || !m.file) continue;
+      const sz = m.file.size || 0;
+      if (sz > AUTOSAVE_FILE_MAX || totalBytes + sz > AUTOSAVE_MEDIA_MAX) continue;
+      totalBytes += sz;
+      wantMedia.set(id, { key, file: m.file });
+    }
+    const record = {
+      version: AUTOSAVE_VER,
+      savedAt,
+      projectJson: jsonText,
+      clips: s.clips,
+      assets: s.assets,
+      duration: s.duration,
+      mediaIds: Array.from(wantMedia.keys()),
+    };
+    setAutosaveUI('saving');
+    const job = () => writeAutosave(record, wantMedia, seq);
+    autosaveQueue = autosaveQueue.then(job, job);
+    return autosaveQueue;
+  }
+
+  SSVE.projectChanged = entry(() => {
+    if (autosaveBusy) return;
+    later(() => {
+      if (autosaveBusy || !goReady || dead) return;
+      let s;
+      try { s = go('state'); } catch (e) { return; }
+      if (recoveryOffer && (s.assets > 0 || s.clips > 0)) hideRecovery();
+      if (!autosaveAvailable) return;
+      if (!s.dirty || (s.assets === 0 && s.clips === 0)) {
+        clearTimeout(autosaveTimer);
+        autosaveTimer = 0;
+        autosaveDirty = false;
+        return;
+      }
+      autosaveDirty = true;
+      clearTimeout(autosaveTimer);
+      autosaveTimer = setTimeout(() => {
+        autosaveTimer = 0;
+        flushAutosave();
+      }, AUTOSAVE_DELAY);
+    });
+  });
+
+  async function checkRecovery(pendingCount) {
+    if (!goReady || dead) return;
+    if (!autosaveAvailable) { setAutosaveUI('off', 0); return; }
+    const got = await readAutosave(false);
+    if (!got.available) { setAutosaveUI('off', 0); return; }
+    if (got.session === null) { setAutosaveUI('ready', 0); return; }
+
+    // Validate the stored record and project JSON via Go without mutating state.
+    const rec = got.session;
+    let summary = null;
+    if (rec && typeof rec === 'object' && typeof rec.projectJson === 'string' && rec.projectJson.length > 0) {
+      try {
+        summary = go('inspectProject', new TextEncoder().encode(rec.projectJson));
+      } catch (e) {
+        summary = null;
+      }
+    }
+    if (!summary) {
+      await clearAutosaveDB();
+      setAutosaveUI('ready', 0);
+      say(t('The local autosave was damaged and has been cleared.'));
+      return;
+    }
+    if (summary.assets === 0 && summary.clips === 0) {
+      await clearAutosaveDB();
+      setAutosaveUI('ready', 0);
+      return;
+    }
+
+    const savedAt = typeof rec.savedAt === 'number' && rec.savedAt > 0 ? rec.savedAt : Date.now();
+    setAutosaveUI('saved', savedAt);
+    if (pendingCount > 0) return;
+    let cur;
+    try { cur = go('state'); } catch (e) { return; }
+    if (cur.assets > 0 || cur.clips > 0) return;
+
+    recoveryOffer = { savedAt, clips: summary.clips, assets: summary.assets };
+    renderRecovery();
+  }
+
+  async function relinkRestoredFiles(items) {
+    const found = [];
+    for (const { file } of items) {
+      try {
+        const [info, hash] = await Promise.all([probe(file), fingerprint(file)]);
+        const key = 'f' + nextKey++;
+        const m = { file, url: info.url, kind: info.kind, seconds: info.duration / US, sound: undefined };
+        if (info.kind === 'audio') m.sound = await listen(file, m.seconds).catch(() => null);
+        media.set(key, m);
+        const entryItem = { key, name: file.name || t('untitled'), kind: info.kind, duration: info.duration, width: info.width, height: info.height, size: file.size, hash };
+        if (m.sound && m.sound.channels > 0) entryItem.channels = m.sound.channels;
+        found.push(entryItem);
+      } catch (e) {
+        /* uncached or unreadable blob stays missing for manual relink */
+      }
+    }
+    if (!found.length) return;
+    try {
+      for (const taken of go('addAssets', JSON.stringify(found))) {
+        if (!taken.id) forget(taken.key);
+        else autosaveCached.set(taken.id, taken.key);
+      }
+    } catch (e) {
+      const used = new Set(bound.values());
+      for (const f of found) if (!used.has(f.key)) forget(f.key);
+    }
+  }
+
+  async function restoreAutosave() {
+    if (!recoveryOffer || autosaveBusy || !goReady || dead) return false;
+    autosaveBusy = true;
+    const btn = $('recovery-restore');
+    if (btn) btn.disabled = true;
+    try {
+      const got = await readAutosave(true);
+      const rec = got.session;
+      if (!rec || typeof rec !== 'object' || typeof rec.projectJson !== 'string' || !rec.projectJson.length) {
+        await clearAutosaveDB();
+        hideRecovery();
+        setAutosaveUI('ready', 0);
+        say(t('The local autosave was damaged and has been cleared.'));
+        return false;
+      }
+      try {
+        go('restoreProject', new TextEncoder().encode(rec.projectJson));
+      } catch (e) {
+        await clearAutosaveDB();
+        hideRecovery();
+        setAutosaveUI('ready', 0);
+        say(t('The local autosave was damaged and has been cleared.'));
+        return false;
+      }
+      hideRecovery();
+
+      let wantedIds = new Set();
+      try {
+        const parsed = JSON.parse(rec.projectJson);
+        if (Array.isArray(parsed.assets)) wantedIds = new Set(parsed.assets.map((a) => a && a.id).filter(Boolean));
+      } catch (e) { /* validated by Go */ }
+
+      const items = [];
+      for (const item of got.media || []) {
+        if (!item || !item.blob || !wantedIds.has(item.assetId)) continue;
+        const name = item.name || t('untitled');
+        const file = item.blob instanceof File && item.blob.name === name
+          ? item.blob
+          : new File([item.blob], name, { type: item.type || item.blob.type || '', lastModified: item.lastModified || 0 });
+        items.push({ assetId: item.assetId, file });
+      }
+      if (items.length) await relinkRestoredFiles(items);
+
+      const st = go('state');
+      const savedAt = typeof rec.savedAt === 'number' && rec.savedAt > 0 ? rec.savedAt : Date.now();
+      autosaveDirty = false;
+      setAutosaveUI('saved', savedAt);
+      if (st.missing && st.missing.length > 0) {
+        say(t('Session restored. {0} media file(s) need to be relinked (Open media).', st.missing.length));
+      } else {
+        say(t('Session restored.'));
+      }
+      return true;
+    } finally {
+      autosaveBusy = false;
+      if (btn) btn.disabled = false;
+      focusEditor();
+    }
+  }
+
+  async function clearAutosave(announceMsg) {
+    if (autosaveBusy) return false;
+    autosaveBusy = true;
+    try {
+      await clearAutosaveDB();
+      hideRecovery();
+      setAutosaveUI(autosaveAvailable ? 'ready' : 'off', 0);
+      if (announceMsg) say(announceMsg);
+      return true;
+    } finally {
+      autosaveBusy = false;
+    }
+  }
+
+  // Test and diagnostic hook matching SSVE.probe.
+  SSVE.autosave = {
+    status: () => ({
+      available: autosaveAvailable,
+      state: autosaveState,
+      savedAt: autosaveSavedAt,
+      dirty: autosaveDirty,
+      pending: !!autosaveTimer,
+      recovery: !!recoveryOffer,
+      cachedMedia: autosaveCached.size,
+    }),
+    flush: () => flushAutosave(),
+    clear: () => clearAutosave(''),
+  };
 
   // take sorts out what was dropped or pasted: one project file, or media.
   function take(files) {
@@ -1529,6 +1989,8 @@
   function openShortcuts(back) {
     if (document.querySelector('dialog[open]')) return;
     toEditor = back;
+    openedFrom = document.activeElement;
+    returnFocus = back ? null : openedFrom;
     $('shortcuts').showModal();
   }
 
@@ -1569,12 +2031,33 @@
     // is, and a click on the status line gives it back, unless it selected
     // some of the words there.
     $('bar').addEventListener('mousedown', (e) => { if (!e.target.closest('button, a, select')) e.preventDefault(); });
-    $('foot').addEventListener('click', (e) => { if (!e.target.closest('a') && String(getSelection()) === '') focusEditor(); });
+    $('foot').addEventListener('click', (e) => { if (!e.target.closest('a, button') && String(getSelection()) === '') focusEditor(); });
+
+    const restoreBtn = $('recovery-restore'), discardBtn = $('recovery-discard'), clearBtn = $('autosave-clear');
+    if (restoreBtn) restoreBtn.addEventListener('click', () => { restoreAutosave(); });
+    if (discardBtn) discardBtn.addEventListener('click', (e) => {
+      clearAutosave(t('Local autosave discarded.')).then(() => { if (e.detail > 0) focusEditor(); });
+    });
+    if (clearBtn) clearBtn.addEventListener('click', (e) => {
+      clearAutosave(t('Local autosave cleared.')).then(() => { if (e.detail > 0) focusEditor(); });
+    });
 
     const shortcuts = $('shortcuts');
     $('btn-shortcuts').addEventListener('click', (e) => openShortcuts(e.detail > 0));
     $('btn-shortcuts-close').addEventListener('click', () => shortcuts.close());
-    shortcuts.addEventListener('close', () => { if (toEditor) focusEditor(); });
+    shortcuts.addEventListener('close', () => {
+      if (shortcuts.open) return;
+      const back = toEditor, target = returnFocus, from = openedFrom;
+      toEditor = false;
+      returnFocus = null;
+      openedFrom = null;
+      const cur = document.activeElement;
+      if (back) {
+        if (!cur || cur === document.body || cur === from || shortcuts.contains(cur)) focusEditor();
+      } else if (target && target.isConnected && target.focus) {
+        if (!cur || cur === document.body || shortcuts.contains(cur)) target.focus({ preventScroll: true });
+      }
+    });
     $('fatal-reload').addEventListener('click', () => location.reload());
 
     // The export dialog: a choice of format changes the size of the film in
@@ -1659,6 +2142,11 @@
       e.preventDefault();
       e.returnValue = '';
     });
+    addEventListener('pagehide', () => { if (autosaveDirty) flushAutosave(); });
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden' && autosaveDirty) flushAutosave();
+    });
+    renderAutosaveUI();
 
     addEventListener('resize', place);
     if (typeof ResizeObserver !== 'undefined') new ResizeObserver(place).observe($('mygo'));
@@ -1670,7 +2158,10 @@
   // arrives where the server names its type, and run until the page goes.
   async function boot() {
     wire();
-    takePending().then((files) => { if (files.length) importFiles(files); });
+    pendingDone = takePending().then((files) => {
+      if (files.length) importFiles(files);
+      return files.length;
+    });
     try {
       if (typeof WebAssembly !== 'object' || typeof Go !== 'function') throw new Error(t('this browser does not run WebAssembly'));
       const program = new Go();

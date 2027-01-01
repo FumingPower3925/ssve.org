@@ -208,6 +208,11 @@ func TestEditorPage(t *testing.T) {
 		`<link rel="canonical" href="https://ssve.org/editor/">`, `<meta property="og:url" content="https://ssve.org/editor/">`,
 		`id="mygo"`, `<div id="loading" data-t>Loading the editor…</div>`, `<canvas id="preview"`,
 		`<div id="status" role="status" aria-live="polite">`,
+		`<div id="recovery" role="region" aria-label="Session recovery" data-ta="aria-label" hidden>`,
+		`<span id="recovery-text"></span>`,
+		`<button id="recovery-restore" type="button" class="primary" data-t>Restore session</button>`,
+		`<button id="recovery-discard" type="button" data-t>Discard</button>`,
+		`<div id="autosave"><span id="autosave-dot" aria-hidden="true"></span><span id="autosave-text"></span><button id="autosave-clear" type="button" class="link-btn" hidden title="Remove the locally saved session from this browser" data-ta="title" data-t>Clear local autosave</button></div>`,
 		`<input id="file-input" type="file" multiple accept="video/*,audio/*,image/*" hidden`,
 		`<input id="project-input" type="file" accept=".json,.ssve,application/json" hidden`,
 		`<dialog id="shortcuts"`, `<th scope="row">`, `<kbd data-t>Ctrl</kbd> <kbd>Y</kbd>`, `<kbd>?</kbd>`,
@@ -570,7 +575,7 @@ func TestExportChoicesMatchTheEditor(t *testing.T) {
 		t.Errorf("bridge.js does not keep the text inside %s", inset)
 	}
 	// What the editor calls on the page, the page has.
-	for _, name := range []string{"status", "ready", "toolbar", "help", "bind", "reset", "pickMedia", "pickProject", "saveFile", "placePreview", "present", "startExport"} {
+	for _, name := range []string{"status", "ready", "toolbar", "help", "bind", "reset", "pickMedia", "pickProject", "saveFile", "placePreview", "present", "startExport", "projectChanged"} {
 		if !strings.Contains(bridge, "SSVE."+name+" = entry(") {
 			t.Errorf("bridge.js has no SSVE.%s", name)
 		}
@@ -888,7 +893,7 @@ func TestThePagesSayWhatTheCatalogHas(t *testing.T) {
 	// What a script writes itself, it does not also leave for lang.js to
 	// write over.
 	editorPage := string(files["editor/index.html"])
-	for _, id := range []string{"btn-play", "status", "theme-name", "export-step", "export-summary", "export-plan", "fatal-text"} {
+	for _, id := range []string{"btn-play", "status", "autosave-text", "recovery-text", "theme-name", "export-step", "export-summary", "export-plan", "fatal-text"} {
 		m := regexp.MustCompile(`<[a-z]+\b[^<>]*\sid="` + id + `"[^<>]*>`).FindString(editorPage)
 		if m == "" || marked(strings.TrimSuffix(m, ">"), "data-t") {
 			t.Errorf("the editor page's #%s is %q: a script writes it, and lang.js must not", id, m)

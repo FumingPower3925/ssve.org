@@ -95,6 +95,8 @@ type Controller struct {
 	bound map[string]bool
 	// saved is the revision of the project that was last saved or opened.
 	saved uint64
+	// notifiedRev is the revision last reported to Host.ProjectChanged.
+	notifiedRev uint64
 
 	session  *export.Session // the export under way, if any
 	sessions int             // how many were begun, to name the next
@@ -114,6 +116,7 @@ func NewController(h Host, clock Clock, p timeline.Project) *Controller {
 	c := &Controller{host: h, clock: clock, ed: timeline.NewEditor(p), lang: i18n.EN, geo: Geometry{PxPerSec: DefaultZoom},
 		bound: map[string]bool{}, extras: map[string]*Extra{}, places: map[string]Rect{}}
 	c.saved = c.ed.Revision()
+	c.notifiedRev = c.saved
 	return c
 }
 
@@ -403,6 +406,12 @@ func (c *Controller) flush() {
 		if now := c.Toolbar(); now != c.toolbar {
 			c.toolbar = now
 			c.host.Toolbar(now)
+		}
+	}
+	if what&ChangedProject != 0 && c.drag == nil {
+		if rev := c.ed.Revision(); rev != c.notifiedRev {
+			c.notifiedRev = rev
+			c.host.ProjectChanged()
 		}
 	}
 	if c.listener != nil {
@@ -824,6 +833,35 @@ func (c *Controller) Save() {
 	c.say("Project saved as %s. It holds the edit, not the media: keep your media files.", project.FileName)
 }
 
+// ProjectJSON returns the current project encoded in the project file format
+// without marking it saved or ending a coalesced undo run.
+func (c *Controller) ProjectJSON() ([]byte, error) {
+	return project.Save(c.ed.Project())
+}
+
+// ProjectSummary describes a serialized project without opening it.
+type ProjectSummary struct {
+	Name     string      `json:"name"`
+	Assets   int         `json:"assets"`
+	Clips    int         `json:"clips"`
+	Duration timeline.Us `json:"duration"`
+}
+
+// InspectProject validates a serialized project and summarizes it without
+// changing the editor.
+func InspectProject(data []byte) (ProjectSummary, error) {
+	p, err := project.Load(data)
+	if err != nil {
+		return ProjectSummary{}, err
+	}
+	return ProjectSummary{
+		Name:     p.Name,
+		Assets:   len(p.Assets),
+		Clips:    p.ClipCount(),
+		Duration: p.Duration(),
+	}, nil
+}
+
 // sentence shows an error as a sentence in the editor's language: those the
 // editor knows by what they are, any other by what it says.
 func (c *Controller) sentence(err error) string {
@@ -899,6 +937,32 @@ func (c *Controller) LoadProject(data []byte) error {
 	} else {
 		c.say("Opened “%s”.", name)
 	}
+	return nil
+}
+
+// RestoreProject replaces the project with a locally autosaved one. Unlike
+// LoadProject, it leaves the project dirty until saved to a file, does not
+// fire ProjectChanged for the restore itself, and emits no file-open status
+// so the host can relink cached media first.
+func (c *Controller) RestoreProject(data []byte) error {
+	defer c.flush()
+	if !c.editable() {
+		return errors.New(c.status)
+	}
+	p, err := project.Load(data)
+	if err != nil {
+		return err
+	}
+	c.pause()
+	c.endScrub()
+	c.ed.Replace(p)
+	c.notifiedRev = c.ed.Revision()
+	c.selected, c.playhead, c.geo.Scroll = "", 0, 0
+	clear(c.bound)
+	clear(c.extras)
+	c.host.Reset()
+	c.touch(ChangedProject | ChangedPlayhead | ChangedSelection | ChangedView | ChangedMedia)
+	c.fit(true)
 	return nil
 }
 

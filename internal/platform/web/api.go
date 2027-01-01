@@ -316,6 +316,34 @@ func (h *Host) register() {
 		}
 		return nil, c.LoadProject(data)
 	})
+	// projectJSON() returns the current project encoded in the project file format.
+	on("projectJSON", func([]js.Value) (any, error) {
+		data, err := c.ProjectJSON()
+		if err != nil {
+			return nil, err
+		}
+		return string(data), nil
+	})
+	// inspectProject(bytes) validates a serialized project without loading it.
+	on("inspectProject", func(a []js.Value) (any, error) {
+		data, err := argBytes(a, 0, project.MaxSize)
+		if err != nil {
+			return nil, err
+		}
+		summary, err := editor.InspectProject(data)
+		if err != nil {
+			return nil, err
+		}
+		return toJS(summary)
+	})
+	// restoreProject(bytes) loads a locally autosaved project.
+	on("restoreProject", func(a []js.Value) (any, error) {
+		data, err := argBytes(a, 0, project.MaxSize)
+		if err != nil {
+			return nil, err
+		}
+		return nil, c.RestoreProject(data)
+	})
 	// refuseProject(head, size) explains why a file too large to be a
 	// project was not opened, from its first bytes. It always fails.
 	on("refuseProject", func(a []js.Value) (any, error) {

@@ -68,7 +68,14 @@
 //      it and a half-blue one after; a video that ends on blue dissolves into
 //      a red picture the same way; the inspector's TRANSITION section and the
 //      menu of the clip set and take them off, and undo and redo bring them
-//      back; the preview and the film that is exported show the same blends.
+//      back; the preview and the film that is exported show the same blends;
+//  15. local autosave and session recovery (IndexedDB): editing a project
+//      triggers debounced autosave and updates the footer indicator; reloading
+//      surfaces the recovery banner; Restore session restores clips, text,
+//      aspect ratio, transforms, speed, transitions and cached media (and
+//      exports cleanly), and prompts relink when media is uncached; Clear
+//      local autosave and Discard wipe IndexedDB cleanly; corrupted JSON in
+//      IndexedDB is handled without crashing and cleared automatically.
 //
 // Any error on a page fails the check: an exception, console.error, a failed
 // or refused request, a crash of the Go program.
@@ -2000,6 +2007,104 @@ async function run() {
     results.transition = { dissolve, quarter, dip, dimRed, dimBlue, atEnd, exported: { dissolve: dw.colors, dip: pw.colors, videoIntoPicture: vw.colors } };
   }
 
+  /* 15. Local autosave and session recovery (IndexedDB). */
+  {
+    const what = 'autosave';
+    // Start clean with no prior autosave from earlier sections.
+    await ev(`SSVE.autosave.clear()`);
+    await editor(base);
+    await until(`SSVE.autosave.status().state === 'ready' && document.getElementById('recovery').hidden && document.getElementById('autosave-clear').hidden && document.getElementById('autosave-text').textContent === 'Autosave ready'`, 10000, what + ': clean autosave ready state');
+
+    // Build a project with video, image, 4:5 format, transform, 2x speed, cross-dissolve, and text.
+    await clickAt(await named('format-4:5'));
+    await did(`s.width === 1080 && s.height === 1350`, what + ': 4:5 aspect ratio');
+    const vidFile = path.join(profile, 'autosave-vid.mp4');
+    fs.copyFileSync(pictures, vidFile);
+    await setFiles('#file-input', [vidFile]);
+    await did(`s.clips === 1 && s.assets === 1`, what + ': video added', 60000);
+    await clickAt(await spot('video-1', 2 * SECOND));
+    await did(`'transform-fill' in s.places && 'speed-2' in s.places`, what + ': video selected');
+    await clickAt(await named('transform-fill'));
+    await clickAt(await named('transform-rot-cw'));
+    await clickAt(await named('transform-flip-h'));
+    await clickAt(await named('speed-2'));
+    await did(`s.tracks.find((t) => t.id === 'video-1').clips[0].speed === 2 && s.duration >= 7400000 && s.duration <= 7600000`, what + ': 2x speed applied');
+    const vidEnd = clipsOn(await state(), 'video-1')[0].duration;
+    await ev(`(async () => { ${inPage.choose}('file-input', [await ${inPage.png}('green.png', '#00c000')]); })()`);
+    await did(`s.clips === 2 && s.assets === 2`, what + ': image added', 30000);
+    await clickAt(await spot('video-1', vidEnd + 2 * SECOND));
+    await did(`'transition-dissolve' in s.places`, what + ': image selected for transition');
+    await clickAt(await named('transition-dissolve'));
+    await clickAt(await named('transition-1'));
+    await did(`s.tracks.find((t) => t.id === 'video-1').clips[1].transition?.kind === 'dissolve' && s.tracks.find((t) => t.id === 'video-1').clips[1].transition.duration === ${SECOND}`, what + ': 1s cross-dissolve applied');
+    await click('button[data-cmd="text"]');
+    await did(`s.clips === 3`, what + ': text overlay added');
+
+    // Wait for debounced autosave (~1.5s) to persist project JSON + cached media.
+    await until(`SSVE.autosave.status().state === 'saved' && document.getElementById('autosave-text').textContent === 'Saved locally' && !document.getElementById('autosave-clear').hidden && SSVE.autosave.status().cachedMedia === 2`, 15000, what + ': debounced autosave to complete');
+    const savedStatus = await ev(`SSVE.autosave.status()`);
+
+    // Reload /editor/ and verify the recovery banner appears and restores everything intact.
+    await editor(base);
+    await until(`!document.getElementById('recovery').hidden && /3 clip\\(s\\)/.test(document.getElementById('recovery-text').textContent)`, 10000, what + ': recovery banner to appear after reload');
+    const banner = await ev(`({ text: document.getElementById('recovery-text').textContent, restore: document.getElementById('recovery-restore').textContent, discard: document.getElementById('recovery-discard').textContent })`);
+    check(banner.restore === 'Restore session' && banner.discard === 'Discard', what + ': recovery banner actions: ' + JSON.stringify(banner));
+
+    await click('#recovery-restore');
+    await until(`document.getElementById('recovery').hidden && ${inPage.state}.clips === 3 && ${inPage.state}.missing.length === 0 && ${inPage.status} === 'Session restored.'`, 30000, what + ': Restore session to restore project and cached media');
+    const restored = await state();
+    const rv = clipsOn(restored, 'video-1');
+    const rt = clipsOn(restored, 'text-1');
+    check(restored.width === 1080 && restored.height === 1350 && restored.assets === 2 && restored.clips === 3 && restored.dirty, what + ': restored dimensions/counts: ' + JSON.stringify({ w: restored.width, h: restored.height, assets: restored.assets, clips: restored.clips, dirty: restored.dirty }));
+    check(rv.length === 2 && rv[0].speed === 2 && rv[0].transform?.scale === 'fill' && rv[0].transform?.rotation === 90 && rv[0].transform?.flipH === true, what + ': restored clip 0 transform/speed: ' + JSON.stringify(rv[0]));
+    check(rv[1].transition?.kind === 'dissolve' && rv[1].transition?.duration === SECOND && rt.length === 1, what + ': restored transition/text: ' + JSON.stringify({ t: rv[1].transition, text: rt.length }));
+    // Export the restored session cleanly to verify cached media renders & encodes end-to-end.
+    const restoredMp4 = await exportFilm(seen, 'restored autosave');
+    const restoredDesc = describe(restoredMp4);
+    check(!!restoredDesc.tracks.vide && Math.abs(restoredDesc.tracks.vide.seconds - (vidEnd + 5 * SECOND) / SECOND) < 0.2, what + ': exported restored session: ' + JSON.stringify(restoredDesc.tracks.vide));
+
+    // Uncached media fallback: drop only cached media blobs, reload, restore -> clean relink prompt.
+    await ev(`new Promise((res, rej) => { const rq = indexedDB.open('ssve-autosave', 1); rq.onerror = rej; rq.onsuccess = () => { const db = rq.result, tx = db.transaction('media', 'readwrite'); tx.objectStore('media').clear(); tx.oncomplete = () => { db.close(); res(true); }; tx.onerror = rej; }; })`);
+    await editor(base);
+    await until(`!document.getElementById('recovery').hidden`, 10000, what + ': recovery banner for uncached media test');
+    await click('#recovery-restore');
+    await until(`document.getElementById('recovery').hidden && ${inPage.state}.clips === 3 && ${inPage.state}.missing.length === 2 && ${inPage.status} === 'Session restored. 2 media file(s) need to be relinked (Open media).'`, 15000, what + ': uncached restore to prompt relink');
+
+    // Clear local autosave wipes IndexedDB and reloads clean with no recovery banner.
+    await click('#autosave-clear');
+    await until(`document.getElementById('autosave-clear').hidden && document.getElementById('autosave-text').textContent === 'Autosave ready' && ${inPage.status} === 'Local autosave cleared.'`, 10000, what + ': Clear local autosave');
+    await editor(base);
+    await sleep(400);
+    check(await ev(`document.getElementById('recovery').hidden && document.getElementById('autosave-clear').hidden && SSVE.autosave.status().savedAt === 0`), what + ': recovery banner appeared after Clear local autosave');
+
+    // Discard wipes IndexedDB and reloads clean with no recovery banner.
+    await click('button[data-cmd="text"]');
+    await did(`s.clips === 1`, what + ': add text before discard test');
+    await until(`SSVE.autosave.status().state === 'saved'`, 15000, what + ': autosave before discard test');
+    await editor(base);
+    await until(`!document.getElementById('recovery').hidden`, 10000, what + ': recovery banner before discard');
+    await click('#recovery-discard');
+    await until(`document.getElementById('recovery').hidden && document.getElementById('autosave-clear').hidden && ${inPage.status} === 'Local autosave discarded.'`, 10000, what + ': Discard action');
+    await editor(base);
+    await sleep(400);
+    check(await ev(`document.getElementById('recovery').hidden && document.getElementById('autosave-clear').hidden && SSVE.autosave.status().savedAt === 0`), what + ': recovery banner appeared after Discard');
+
+    // Error path: corrupted JSON in IndexedDB is cleared gracefully without crashing.
+    await ev(`new Promise((res, rej) => { const rq = indexedDB.open('ssve-autosave', 1); rq.onerror = rej; rq.onsuccess = () => { const db = rq.result, tx = db.transaction('session', 'readwrite'); tx.objectStore('session').put({ version: 1, savedAt: Date.now(), projectJson: '{corrupted json!!!', clips: 2, assets: 1 }, 'current'); tx.oncomplete = () => { db.close(); res(true); }; tx.onerror = rej; }; })`);
+    await navigate(base + '/editor/');
+    await until(`!!window.SSVEGo && getComputedStyle(document.getElementById('loading')).display === 'none'`, 120000, what + ': editor to start with corrupted autosave');
+    await until(`${inPage.status} === 'The local autosave was damaged and has been cleared.'`, 10000, what + ': corrupted autosave status message');
+    const afterCorrupt = await ev(`({ fatal: document.getElementById('fatal').hidden, recovery: document.getElementById('recovery').hidden, clearHidden: document.getElementById('autosave-clear').hidden, auto: SSVE.autosave.status() })`);
+    check(afterCorrupt.fatal && afterCorrupt.recovery && afterCorrupt.clearHidden && afterCorrupt.auto.state === 'ready' && afterCorrupt.auto.savedAt === 0, what + ': state after corrupted autosave: ' + JSON.stringify(afterCorrupt));
+    // Verify corrupt entry was removed from IndexedDB and the editor stays completely functional.
+    const dbEntry = await ev(`new Promise((res, rej) => { const rq = indexedDB.open('ssve-autosave', 1); rq.onerror = rej; rq.onsuccess = () => { const db = rq.result, tx = db.transaction('session', 'readonly'), g = tx.objectStore('session').get('current'); g.onsuccess = () => { const v = g.result; db.close(); res(v === undefined ? null : v); }; tx.onerror = rej; }; })`);
+    check(dbEntry === null, what + ': corrupted entry was not cleared from IndexedDB: ' + JSON.stringify(dbEntry));
+    await click('button[data-cmd="text"]');
+    await did(`s.clips === 1`, what + ': editor still works after corrupted autosave');
+    await ev(`SSVE.autosave.clear()`);
+    results.autosave = { savedAt: savedStatus.savedAt, cachedMedia: savedStatus.cachedMedia, banner, restoredClips: restored.clips, exportedSeconds: restoredDesc.tracks.vide?.seconds, afterCorrupt };
+  }
+
   check(await ev(`document.getElementById('fatal').hidden`), 'the editor says it stopped');
 }
 
@@ -2051,5 +2156,5 @@ console.log(JSON.stringify(results, null, 2));
 if (process.env.SMOKE_LOGS) console.log(consoleLines.join('\n'));
 if (problems.length) console.log('ERRORS ON THE PAGES:\n  ' + [...new Set(problems)].join('\n  '));
 if (failures.length) console.log('FAILED:\n  ' + failures.join('\n  '));
-if (!problems.length && !failures.length) console.log('ok: headers, start, look, hand-over, bar, keys, malformed calls, exports that play (with sound, square with text, cut by hand, lower third, title, 2x speed, freeze frame, cross-dissolve, dip to black, and video into picture), cancel, save, open and relink, a project of the first format, the media list, the blade, snapping, the menus, tracks, fades, a silent playhead, speed control, freeze frames, transitions (cross-dissolve and dip to black), texts with looks, fades and backdrops, and eleven languages');
+if (!problems.length && !failures.length) console.log('ok: headers, start, look, hand-over, bar, keys, malformed calls, exports that play (with sound, square with text, cut by hand, lower third, title, 2x speed, freeze frame, cross-dissolve, dip to black, video into picture, and restored autosave), cancel, save, open and relink, a project of the first format, the media list, the blade, snapping, the menus, tracks, fades, a silent playhead, speed control, freeze frames, transitions (cross-dissolve and dip to black), local autosave and session recovery, texts with looks, fades and backdrops, and eleven languages');
 process.exitCode = problems.length || failures.length ? 1 : 0;

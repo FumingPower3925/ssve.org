@@ -147,3 +147,6 @@ func (h *Host) Toolbar(t editor.Toolbar) { h.call("toolbar", t.CanUndo, t.CanRed
 // Help implements editor.Host: the page has a dialog that lists the
 // shortcuts, and answers true when it opens it.
 func (h *Host) Help() bool { return h.call("help").Truthy() }
+
+// ProjectChanged implements editor.Host: the page schedules a local autosave.
+func (h *Host) ProjectChanged() { h.call("projectChanged") }

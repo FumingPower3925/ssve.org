@@ -32,6 +32,7 @@ type fakeHost struct {
 	rect         [4]float32
 	toolbars     []Toolbar
 	helps        int
+	changed      int
 	hasHelp      bool  // whether the host has a list of the shortcuts
 	fail         error // returned by the methods that can fail
 }
@@ -48,6 +49,7 @@ func (f *fakeHost) Export() error                   { f.exports++; return f.fail
 func (f *fakeHost) Status(msg string)               { f.statuses = append(f.statuses, msg) }
 func (f *fakeHost) Toolbar(t Toolbar)               { f.toolbars = append(f.toolbars, t) }
 func (f *fakeHost) Help() bool                      { f.helps++; return f.hasHelp }
+func (f *fakeHost) ProjectChanged()                 { f.changed++ }
 func (f *fakeHost) SaveFile(name, _ string, data []byte) error {
 	if f.fail != nil {
 		return f.fail

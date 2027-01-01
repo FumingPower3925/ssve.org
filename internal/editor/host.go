@@ -42,6 +42,9 @@ type Host interface {
 	// Help shows the keyboard shortcuts, and reports whether the host has
 	// a list of them to show.
 	Help() bool
+	// ProjectChanged tells the host that the project was edited, so a host
+	// that keeps a local autosave can persist it.
+	ProjectChanged()
 }
 
 // Picture is what the preview shows: one frame of a project of a size.
