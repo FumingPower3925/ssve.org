@@ -308,6 +308,60 @@ func (h *Host) register() {
 		}
 		return toJS(c.ImportAssets(list))
 	})
+	// voiceState(on, microseconds) tells that a voice-over is being recorded,
+	// and for how long it has lasted.
+	on("voiceState", func(a []js.Value) (any, error) {
+		us, err := argNumber(a, 1, 0, float64(timeline.MaxTime))
+		if err != nil {
+			return nil, err
+		}
+		c.SetVoice(len(a) > 0 && a[0].Truthy(), timeline.Us(math.Round(us)))
+		return nil, nil
+	})
+	// voiceFailed(why, detail) tells that no voice-over was made: why is
+	// "denied", "missing", "unsupported", "empty", "busy" or anything else
+	// for a fault, which detail describes.
+	on("voiceFailed", func(a []js.Value) (any, error) {
+		why, err := argString(a, 0, 32)
+		if err != nil {
+			return nil, err
+		}
+		detail := ""
+		if len(a) > 1 && a[1].Type() == js.TypeString && short(a[1], maxMessage) {
+			detail = a[1].String()
+		}
+		c.VoiceFailed(why, detail)
+		return nil, nil
+	})
+	// importVoice(json) takes the file of a finished voice-over, as
+	// addAssets takes one file: {key, name, duration, size, hash}. It puts
+	// the sound on an audio track at the playhead of the moment the
+	// recording began, and answers {key, id, error}.
+	on("importVoice", func(a []js.Value) (any, error) {
+		str, err := argString(a, 0, maxListJSON)
+		if err != nil {
+			return nil, err
+		}
+		var m editor.Media
+		if err := json.Unmarshal([]byte(str), &m, json.RejectUnknownMembers(true)); err != nil {
+			return nil, fmt.Errorf("%w: %w", errArgs, err)
+		}
+		return toJS(c.ImportVoice(m))
+	})
+	// setPeak(clipId, peak) answers measurePeak: the loudest sample of the
+	// sound of a clip, of 1, or 0 when it is silent.
+	on("setPeak", func(a []js.Value) (any, error) {
+		id, err := argString(a, 0, 64)
+		if err != nil {
+			return nil, err
+		}
+		peak, err := argNumber(a, 1, 0, 1e6)
+		if err != nil {
+			return nil, err
+		}
+		c.SetPeak(id, peak)
+		return nil, nil
+	})
 	// loadProject(bytes) opens a project file.
 	on("loadProject", func(a []js.Value) (any, error) {
 		data, err := argBytes(a, 0, project.MaxSize)

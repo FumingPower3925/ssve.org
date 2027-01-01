@@ -10,7 +10,7 @@ import (
 // The timeline's measures, in window units. It has a header column, a ruler
 // along the top and one lane for each track, in the project's track order.
 const (
-	HeaderW   = 124
+	HeaderW   = 140
 	RulerH    = 28
 	LaneH     = 44
 	LaneGap   = 4
@@ -32,6 +32,8 @@ const (
 	// MuteW is the width, at the end of a lane's header, of the mark that
 	// mutes its track.
 	MuteW = 26
+	// SoloW is the width of the mark that solos it, just before the mute.
+	SoloW = 22
 
 	MinZoom     = 8 // window units to the second
 	MaxZoom     = 600
@@ -106,6 +108,7 @@ const (
 	HitFadeOut                // the handle of a clip's fade out
 	HitHeader                 // the header of a lane: the name of its track
 	HitMute                   // the mark in a lane's header that mutes its track
+	HitSolo                   // the mark in a lane's header that solos its track
 )
 
 // Hit is what lies under a point of the timeline.
@@ -127,8 +130,13 @@ func (g Geometry) Hit(p timeline.Project, x, y float32) Hit {
 	if x < HeaderW {
 		if i >= 0 {
 			h.Lane, h.Track, h.Kind = i, p.Tracks[i].ID, HitHeader
-			if x >= HeaderW-MuteW && p.Tracks[i].Kind != timeline.TrackText {
-				h.Kind = HitMute
+			if p.Tracks[i].Kind != timeline.TrackText {
+				switch {
+				case x >= HeaderW-MuteW:
+					h.Kind = HitMute
+				case x >= HeaderW-MuteW-SoloW:
+					h.Kind = HitSolo
+				}
 			}
 		}
 		return h

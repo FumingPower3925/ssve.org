@@ -349,6 +349,10 @@ func (c *Controller) Export() {
 		c.say("An export is already running.")
 		return
 	}
+	if c.recording {
+		c.say("Stop the recording before exporting.")
+		return
+	}
 	if msg := c.exportable(); msg != "" {
 		c.tell(msg)
 		return

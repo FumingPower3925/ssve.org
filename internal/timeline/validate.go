@@ -165,6 +165,9 @@ func (p Project) Validate() error {
 		if !finite(t.Volume) || t.Volume < 0 || t.Volume > maxVolume {
 			return fmt.Errorf("track %q: %w: volume %v", t.ID, ErrInvalidValue, t.Volume)
 		}
+		if t.Solo && t.Kind == TrackText {
+			return fmt.Errorf("track %q: %w: a text track has no sound to solo", t.ID, ErrInvalidValue)
+		}
 		for i, c := range t.Clips {
 			if err := claim("clip", c.ID); err != nil {
 				return err
@@ -212,7 +215,7 @@ func (p Project) checkClip(t Track, c Clip, assets map[string]Asset) error {
 		if c.Overlay == nil || c.AssetID != "" || c.In != 0 {
 			return fmt.Errorf("%w: a text clip has an overlay and no media", ErrInvalidValue)
 		}
-		if c.FadeIn != 0 || c.FadeOut != 0 || c.Muted || c.Speed != 0 || c.Freeze {
+		if c.FadeIn != 0 || c.FadeOut != 0 || c.Muted || c.Speed != 0 || c.Freeze || c.Gain != 0 {
 			return fmt.Errorf("%w: a text clip keeps its fades in its overlay, and has no sound, speed or freeze", ErrInvalidValue)
 		}
 		if !c.Transform.IsZero() {
@@ -243,6 +246,9 @@ func (p Project) checkClip(t Track, c Clip, assets map[string]Asset) error {
 	if c.FadeIn < 0 || c.FadeOut < 0 || c.FadeIn > c.Duration || c.FadeOut > c.Duration || c.FadeIn+c.FadeOut > c.Duration {
 		return fmt.Errorf("%w: fades longer than the clip", ErrInvalidValue)
 	}
+	if c.Gain != 0 && !ValidGain(c.Gain) {
+		return fmt.Errorf("%w: clip gain %v", ErrInvalidValue, c.Gain)
+	}
 	a, ok := assets[c.AssetID]
 	if !ok {
 		return notFound("asset", c.AssetID)
@@ -257,13 +263,16 @@ func (p Project) checkClip(t Track, c Clip, assets map[string]Asset) error {
 		if c.Speed != 0 {
 			return fmt.Errorf("%w: a frozen clip has no playback speed", ErrInvalidValue)
 		}
-		if c.Muted {
-			return fmt.Errorf("%w: a frozen clip has no sound to mute", ErrInvalidValue)
+		if c.Muted || c.Gain != 0 {
+			return fmt.Errorf("%w: a frozen clip has no sound to mute or to gain", ErrInvalidValue)
 		}
 		if c.In > a.Duration {
 			return fmt.Errorf("%w: freeze frame runs past the end of its source", ErrOutOfRange)
 		}
 		return nil
+	}
+	if c.Gain != 0 && a.Kind == AssetImage {
+		return fmt.Errorf("%w: a picture has no sound to gain", ErrInvalidValue)
 	}
 	if c.Speed != 0 {
 		if !sourceBound(t.Kind, a) || !ValidSpeed(c.Speed) {

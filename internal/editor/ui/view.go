@@ -213,7 +213,7 @@ func (v *view) build() {
 			// The panels are laid out anew when the window gets room for
 			// another shape, and only then.
 			gui.DynamicOn(func() shape { return shapeOf(size.Get().Width) }, func(sh shape) { v.panels(sh, size) })
-			v.timelinePanel()
+			v.timelinePanel(size)
 			if v.o.Chrome {
 				gui.Text(func() string { v.statusSig.Get(); return c.Status() }).Style(s.Of(muted, s.SingleLine(true), s.Width(s.Fill)))
 			}
@@ -838,10 +838,10 @@ func (v *view) clock() {
 const maxLanes = 6
 
 // timelinePanel is the timeline under its row of tools, in one frame.
-func (v *view) timelinePanel() {
+func (v *view) timelinePanel(size gui.Reader[gui.Size]) {
 	gui.Column().Style(s.Of(s.Width(s.Fill), s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border),
 		s.Radius(palette.Panel), s.NoShrink(true))).Children(func() {
-		v.rail()
+		v.rail(size)
 		gui.Box().Style(hairline)
 		v.timelineView()
 	})
@@ -874,7 +874,7 @@ func keycap(key string) {
 // edges snap, the one place a clip is deleted from, and a button to add a
 // track of each kind that takes media. A tool in hand, and snapping while
 // it is on, show lit.
-func (v *view) rail() {
+func (v *view) rail(size gui.Reader[gui.Size]) {
 	c := v.c
 	// lamp is a button that is lit while is holds: a click runs do, and
 	// the lamp then shows what the editor made of it.
@@ -918,7 +918,49 @@ func (v *view) rail() {
 			Style(s.Of(compact, s.NoShrink(true))).OnClick(func() { c.AddTrack(timeline.TrackVideo) }))
 		v.name("add-audio", gui.Button(v.t("+ Audio")).Label(v.t("Add audio track")).Tooltip(v.t("Add an audio track")).
 			Style(s.Of(compact, s.NoShrink(true))).OnClick(func() { c.AddTrack(timeline.TrackAudio) }))
+		// The word of the button that records is left out of a window too
+		// narrow to give the rail room for it: its red mark says as much.
+		gui.DynamicOn(func() bool { return size.Get().Width >= recordWordFrom }, v.recordButton)
 	})
+}
+
+// recordWordFrom is the width of window from which the button that records
+// a voice-over has its word beside its mark.
+const recordWordFrom = 940
+
+// recordButton is the button that records a voice-over from the microphone
+// and, while one is recorded, stops it: its mark is red, and it says Stop
+// with the time of the recording.
+func (v *view) recordButton(word bool) {
+	c := v.c
+	on := func() bool { v.transportSig.Get(); v.statusSig.Get(); return c.Recording() }
+	v.name("record-voice", gui.Button("").Label(v.t("Record voice")).
+		Tooltip(v.t("Record a voice-over from the microphone, at the playhead")).
+		Style(s.Of(compact, s.Padding(4, 8), s.Gap(6), s.NoShrink(true))).
+		OnClick(c.RecordVoice).
+		Children(func() {
+			gui.Box().Style(s.Of(s.Width(9), s.Height(9), s.Radius(4.5), s.NoShrink(true), s.Dynamic(func() s.Attr {
+				if on() {
+					return s.Background(s.Palette.Danger)
+				}
+				return s.Background(s.Palette.Danger.Alpha(0.6))
+			})))
+			if !word {
+				gui.Text(func() string {
+					if on() {
+						return editor.FormatRuler(c.VoiceElapsed(), timeline.Second)
+					}
+					return ""
+				}).Style(s.Of(mono, s.FontSize(11), s.SingleLine(true)))
+				return
+			}
+			gui.Text(func() string {
+				if on() {
+					return v.t("Stop") + " " + editor.FormatRuler(c.VoiceElapsed(), timeline.Second)
+				}
+				return v.t("Record voice")
+			}).Style(s.SingleLine(true))
+		}))
 }
 
 func (v *view) timelineView() {
@@ -1070,7 +1112,7 @@ func cursorOver(k editor.HitKind) s.CursorShape {
 		return s.CursorResizeEW
 	case editor.HitClip:
 		return s.CursorGrab
-	case editor.HitRuler, editor.HitMute:
+	case editor.HitRuler, editor.HitMute, editor.HitSolo:
 		return s.CursorPointer
 	}
 	return s.CursorDefault

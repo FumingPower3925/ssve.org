@@ -36,6 +36,9 @@ const (
 	opSetClipSpeed
 	opFreezeFrame
 	opSetClipTransition
+	opSetSolo
+	opSetClipGain
+	opNormalizeClip
 	opCount
 )
 
@@ -143,6 +146,13 @@ func run(p timeline.Project, op, a, b, c byte) (timeline.Project, error) {
 	case opSetClipTransition:
 		kind := []timeline.TransitionKind{timeline.TransitionNone, timeline.TransitionDissolve, timeline.TransitionDip, "bogus"}[b%4]
 		return p.SetClipTransition(pick(clips, a), timeline.Transition{Kind: kind, Duration: timeline.Us(c) * tenth})
+	case opSetSolo:
+		return p.SetSolo(pick(tracks, a), b&1 == 1)
+	case opSetClipGain:
+		return p.SetClipGain(pick(clips, a), float64(b)/100) // 0 to 2.55: some are refused
+	case opNormalizeClip:
+		q, _, err := p.NormalizeClip(pick(clips, a), float64(b)/200)
+		return q, err
 	}
 	return p, nil
 }
@@ -222,6 +232,15 @@ func FuzzCommandsKeepInvariants(f *testing.F) {
 		opSetClipTransition, 1, 1, 5, opSetClipTransition, 2, 2, 40, opSplitClip, 1, 24, 0, opSetFades, 1, 3, 3,
 		opFreezeFrame, 1, 25, 10, opSetClipSpeed, 1, 4, 0, opDuplicateClip, 2, 0, 0, opTrimClip, 0, 1, 0xf6,
 		opMoveClip, 2, 30, 0, opUndo, 0, 0, 0, opSetClipTransition, 1, 0, 0, opUndo, 0, 0, 0, opRedo, 0, 0, 0, opDeleteClip, 1, 0, 0,
+	})
+
+	// Solo and gain on tracks and clips of sound, then split, detached,
+	// copied, removed and undone.
+	f.Add([]byte{
+		opAddAsset, 0, 100, 1, opAddAsset, 2, 60, 2, opAddClip, 1, 0, 0, opAddClip, 2, 1, 0,
+		opSetSolo, 2, 1, 0, opSetSolo, 3, 1, 0, opSetClipGain, 0, 150, 0, opSetClipGain, 1, 200, 0,
+		opNormalizeClip, 1, 90, 0, opNormalizeClip, 0, 0, 0, opSplitClip, 1, 6, 0, opDetachAudio, 0, 0, 0,
+		opDuplicateClip, 1, 0, 0, opSetClipGain, 1, 100, 0, opSetSolo, 2, 0, 0, opRemoveTrack, 2, 0, 0, opUndo, 0, 0, 0, opRedo, 0, 0, 0,
 	})
 
 	f.Fuzz(func(t *testing.T, program []byte) {
@@ -342,7 +361,7 @@ func checkFrame(t *testing.T, p timeline.Project, f timeline.Frame) {
 		}
 	}
 	for _, a := range f.Audio {
-		if !(a.Gain >= 0 && a.Gain <= 2) || a.SourceTime < 0 {
+		if !(a.Gain >= 0 && a.Gain <= 2*timeline.MaxGain) || a.SourceTime < 0 {
 			t.Fatalf("t=%d: audio layer out of range: %+v", f.T, a)
 		}
 	}

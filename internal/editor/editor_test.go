@@ -33,6 +33,8 @@ type fakeHost struct {
 	toolbars     []Toolbar
 	helps        int
 	changed      int
+	voice        []bool // what the editor asked of the microphone: on or off
+	peaks        []string
 	hasHelp      bool  // whether the host has a list of the shortcuts
 	fail         error // returned by the methods that can fail
 }
@@ -50,6 +52,11 @@ func (f *fakeHost) Status(msg string)               { f.statuses = append(f.stat
 func (f *fakeHost) Toolbar(t Toolbar)               { f.toolbars = append(f.toolbars, t) }
 func (f *fakeHost) Help() bool                      { f.helps++; return f.hasHelp }
 func (f *fakeHost) ProjectChanged()                 { f.changed++ }
+func (f *fakeHost) RecordVoice(on bool) error       { f.voice = append(f.voice, on); return f.fail }
+func (f *fakeHost) MeasurePeak(clip, asset string, _, _ timeline.Us) error {
+	f.peaks = append(f.peaks, clip+"/"+asset)
+	return f.fail
+}
 func (f *fakeHost) SaveFile(name, _ string, data []byte) error {
 	if f.fail != nil {
 		return f.fail
@@ -1461,6 +1468,8 @@ func TestGeometry(t *testing.T) {
 		{"ruler", g.X(3 * sec), 5, Hit{Kind: HitRuler, T: 3 * sec, Lane: -1}},
 		{"header", 10, laneMid(1), Hit{Kind: HitHeader, Track: "video-1", Lane: 1}},
 		{"mute mark", HeaderW - 4, laneMid(2), Hit{Kind: HitMute, Track: "audio-1", Lane: 2}},
+		{"solo mark", HeaderW - MuteW - 4, laneMid(2), Hit{Kind: HitSolo, Track: "audio-1", Lane: 2}},
+		{"name beside the marks", HeaderW - MuteW - SoloW - 2, laneMid(2), Hit{Kind: HitHeader, Track: "audio-1", Lane: 2}},
 		{"a text track has no sound to mute", HeaderW - 4, laneMid(0), Hit{Kind: HitHeader, Track: "text-1"}},
 		{"the corner above the headers", 10, 5, Hit{Lane: -1}},
 		{"above", g.X(sec), -3, Hit{T: sec, Lane: -1}},

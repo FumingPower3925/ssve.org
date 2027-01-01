@@ -44,6 +44,7 @@ const (
 	MenuAddAudio      = "add-audio-track"
 	MenuAddMusic      = "add-music-track"
 	MenuMuteTrack     = "mute-track"
+	MenuSoloTrack     = "solo-track"
 	MenuDeleteTrack   = "delete-track"
 )
 
@@ -177,6 +178,11 @@ func (c *Controller) trackMenu(p timeline.Project, id string, at timeline.Us) []
 			label = c.T("Unmute track")
 		}
 		items = append(items, MenuItem{ID: MenuMuteTrack, Label: label, run: func() { c.SetMute(id, !tr.Muted) }})
+		solo := c.T("Solo track")
+		if tr.Solo {
+			solo = c.T("Unsolo track")
+		}
+		items = append(items, MenuItem{ID: MenuSoloTrack, Label: solo, run: func() { c.SetSolo(id, !tr.Solo) }})
 	}
 	_, err := p.RemoveTrack(id)
 	return append(items, MenuItem{ID: MenuDeleteTrack, Label: c.T("Delete track"), Danger: true, Disabled: err != nil,

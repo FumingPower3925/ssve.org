@@ -67,6 +67,7 @@ func (v *view) inspector(place s.Attr) {
 			v.unname("format-")
 			v.unname("transform-")
 			v.unname("speed-")
+			v.unname("gain-")
 			v.unname("transition-")
 			v.unname("text-")
 			v.nameW = v.nameColumn()
@@ -311,6 +312,46 @@ func (v *view) fades() {
 	legend(v.t("Fades"))
 	fade(v.t("In"), v.t("Fade in time"), fadeIn)
 	fade(v.t("Out"), v.t("Fade out time"), fadeOut)
+}
+
+// maxGain and gainStep are what the gain slider reaches, as a factor, and
+// the step it moves in: 0% to 200%, by whole percents.
+const (
+	maxGain  = timeline.MaxGain
+	gainStep = 0.01
+)
+
+// gain shows the gain of the selected clip's sound, 0% to 200% of the sound
+// as it was recorded, with a button that sets it so that the clip's
+// loudest peak reaches -1 dBFS.
+func (v *view) gain() {
+	c := v.c
+	now := func() float64 {
+		_, cl, _ := c.SelectedClip()
+		return cl.EffectiveGain()
+	}
+	level := gui.NewSignal(now())
+	gui.Watch(func() float64 { v.projectRev.Get(); return now() }, func(g, _ float64) { level.Set(g) })
+	legend(v.t("Gain"))
+	gui.Row().Style(s.Of(rowStyle, s.Width(s.Fill), s.MinHeight(24))).Children(func() {
+		v.name("gain-slider", slider(level, 0, maxGain, gainStep).Label(v.t("Gain of the clip")).Style(s.Of(s.Width(0), s.Grow(1))).
+			OnChange(func() {
+				c.SetClipGain(c.Selected(), math.Round(level.Peek()*100)/100)
+				level.Set(now()) // what the project took
+			}).
+			OnPress(v.hold).
+			OnFocus(func(in bool) {
+				if !in {
+					c.EndEdit()
+				}
+			}))
+		gui.Text(func() string { return fmt.Sprintf("%d%%", editor.GainPercent(level.Get())) }).
+			Style(s.Of(small, mono, s.Width(38), s.TextAlign(s.End), s.NoShrink(true)))
+		v.name("gain-normalize", gui.Button(v.t("Normalize")).Label(v.t("Normalize")).
+			Tooltip(v.t("Set the gain so that the loudest peak of the clip reaches -1 dBFS")).
+			Style(s.Of(tiny, s.Padding(4, 7), s.NoShrink(true))).
+			OnClick(func() { c.NormalizeClip(c.Selected()) }))
+	})
 }
 
 // transform shows the scale (Fit/Fill), 90° rotation, horizontal/vertical
@@ -579,6 +620,9 @@ func (v *view) inspectClip() {
 		v.speed(cl)
 	}
 	v.fades()
+	if c.Sounds(cl) {
+		v.gain()
+	}
 	gui.Box().Style(hairline)
 	gui.Text(v.t("Drag the clip to move it, an end to trim it, a top corner to fade it. Right-click it to split, duplicate or delete it.")).Style(s.Of(small, s.LineHeight(1.5)))
 }
@@ -747,7 +791,7 @@ func (v *view) mixerKey() string {
 	return b.String()
 }
 
-// mixerPanel has the volume and the mute of every track that sounds: the
+// mixerPanel has the volume, the solo and the mute of every track that sounds: the
 // video tracks, for the sound of their clips, and the audio and music
 // tracks. More tracks than it has room for scroll.
 func (v *view) mixerPanel() {
@@ -780,7 +824,7 @@ func (v *view) mixerPanel() {
 	})
 }
 
-// mixerRow is the volume and the mute of one track, its name in a column
+// mixerRow is the volume, the solo and the mute of one track, its name in a column
 // names wide. The slider and the toggle change the project as the user
 // moves them, and follow the project when undo, redo or another project
 // change it underneath.
@@ -792,7 +836,9 @@ func (v *view) mixerRow(t timeline.Track, height, names float32) {
 	}
 	vol := gui.NewSignal(t.Volume)
 	mute := gui.NewSignal(t.Muted)
+	solo := gui.NewSignal(t.Solo)
 	gui.Watch(func() float64 { v.projectRev.Get(); return now().Volume }, func(x, _ float64) { vol.Set(x) })
+	gui.Watch(func() bool { v.projectRev.Get(); return now().Solo }, func(on, _ bool) { solo.Set(on) })
 	gui.Watch(func() bool { v.projectRev.Get(); return now().Muted }, func(m, _ bool) { mute.Set(m) })
 	name := c.TrackLabel(c.Project(), id)
 	gui.Row().Style(s.Of(rowStyle, s.Width(s.Fill), s.Height(height), s.Gap(6))).Children(func() {
@@ -816,7 +862,16 @@ func (v *view) mixerRow(t timeline.Track, height, names float32) {
 				}
 			})
 		gui.Text(func() string { return fmt.Sprintf("%d%%", int(math.Round(vol.Get()*100))) }).
-			Style(s.Of(small, mono, s.Width(38), s.TextAlign(s.End), s.NoShrink(true)))
+			Style(s.Of(small, mono, s.Width(34), s.TextAlign(s.End), s.NoShrink(true)))
+		v.name("solo:"+id, gui.Toggle(solo, "").Label(v.t("Solo %s", name)).Tooltip(v.t("Solo %s", name)).
+			Style(s.Of(tiny, s.Padding(4, 0), s.Width(20), s.NoShrink(true), s.FontWeight(s.Semibold), soloOn)).
+			OnChange(func() {
+				c.SetSolo(id, solo.Peek())
+				solo.Set(now().Solo)
+			}).
+			Children(func() {
+				gui.Text("S").Style(s.Of(s.FontSize(11), s.FontWeight(s.Semibold), s.SingleLine(true), s.Width(s.Fill), s.TextAlign(s.Center)))
+			}))
 		gui.Toggle(mute, "").Label(v.t("Mute %s", name)).Tooltip(v.t("Mute %s", name)).Style(s.Of(tiny, s.Padding(4, 5), pressedOn)).
 			OnChange(func() {
 				c.SetMute(id, mute.Peek())

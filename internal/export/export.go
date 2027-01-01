@@ -32,7 +32,8 @@ var (
 )
 
 // AudioClip is one stretch of sound in the film's mix: Duration of an
-// asset's sound from In, heard at Start, at Gain. It rises to that over
+// asset's sound from In, heard at Start, at Gain (its track's volume times
+// its clip's gain). It rises to that over
 // FadeIn and falls from it over FadeOut, along the curve of timeline.Ease.
 type AudioClip struct {
 	AssetID  string      `json:"assetId"`
@@ -146,7 +147,7 @@ func (s *Session) AudioPlan() []AudioClip {
 	p := s.comp.Project()
 	plan := []AudioClip{}
 	for _, t := range p.Tracks {
-		if t.Kind == timeline.TrackText || t.Muted || t.Volume <= 0 {
+		if !p.Audible(t) {
 			continue
 		}
 		for i, c := range t.Clips {
@@ -155,7 +156,7 @@ func (s *Session) AudioPlan() []AudioClip {
 				continue
 			}
 			span := t.AudioSpan(i, a)
-			plan = append(plan, AudioClip{AssetID: c.AssetID, Start: span.Start, In: span.In, Duration: span.Duration, Gain: t.Volume, FadeIn: span.FadeIn, FadeOut: span.FadeOut, Speed: c.Speed})
+			plan = append(plan, AudioClip{AssetID: c.AssetID, Start: span.Start, In: span.In, Duration: span.Duration, Gain: t.Volume * c.EffectiveGain(), FadeIn: span.FadeIn, FadeOut: span.FadeOut, Speed: c.Speed})
 		}
 	}
 	return plan

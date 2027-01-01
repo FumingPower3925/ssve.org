@@ -186,7 +186,7 @@ func TestTrackMenu(t *testing.T) {
 	g := c.Geometry()
 	c.Select("c2")
 	items := c.Menu(10, laneMid(2)) // the header of the audio track
-	want := []string{MenuAddVideo, MenuAddAudio, MenuAddMusic, "", MenuMuteTrack, MenuDeleteTrack}
+	want := []string{MenuAddVideo, MenuAddAudio, MenuAddMusic, "", MenuMuteTrack, MenuSoloTrack, MenuDeleteTrack}
 	if !reflect.DeepEqual(ids(items), want) || c.Selected() != "c2" {
 		t.Fatalf("menu of a track: %q", ids(items))
 	}

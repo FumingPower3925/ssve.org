@@ -42,6 +42,16 @@ type Host interface {
 	// Help shows the keyboard shortcuts, and reports whether the host has
 	// a list of them to show.
 	Help() bool
+	// RecordVoice starts recording the microphone (on) or stops it, as a
+	// voice-over. The host reports how it goes later, through
+	// Controller.SetVoice (recording, and for how long), Controller.VoiceFailed
+	// and, when it stops, Controller.ImportVoice with the file it made. A host
+	// with no microphone answers with why.
+	RecordVoice(on bool) error
+	// MeasurePeak asks for the loudest sample, of 1, in the span of the
+	// sound of an asset that a clip plays from in. The host answers later,
+	// through Controller.SetPeak.
+	MeasurePeak(clipID, assetID string, in, span timeline.Us) error
 	// ProjectChanged tells the host that the project was edited, so a host
 	// that keeps a local autosave can persist it.
 	ProjectChanged()

@@ -74,6 +74,13 @@ type Controller struct {
 	tool    Tool
 	snapOff bool // edges do not snap
 
+	// recording is set while a voice-over is recorded; voiceAt is the
+	// playhead it began at, where its clip goes, and voiceFor how long it
+	// has lasted.
+	recording bool
+	voiceAt   timeline.Us
+	voiceFor  timeline.Us
+
 	playing bool
 	stop    func() // stops the clock while playing
 
@@ -271,18 +278,21 @@ func (c *Controller) Missing() []timeline.Asset {
 
 // State is a summary of the editor for the page around it.
 type State struct {
-	Dirty     bool        `json:"dirty"`
-	Exporting bool        `json:"exporting"`
-	Playing   bool        `json:"playing"`
-	CanUndo   bool        `json:"canUndo"`
-	CanRedo   bool        `json:"canRedo"`
-	CanSplit  bool        `json:"canSplit"`
-	CanDelete bool        `json:"canDelete"`
-	Playhead  timeline.Us `json:"playhead"`
-	Duration  timeline.Us `json:"duration"`
-	Selected  string      `json:"selected"`
-	Assets    int         `json:"assets"`
-	Clips     int         `json:"clips"`
+	Dirty     bool `json:"dirty"`
+	Exporting bool `json:"exporting"`
+	// Recording says that a voice-over is being recorded, for VoiceSeconds.
+	Recording    bool        `json:"recording"`
+	VoiceSeconds float64     `json:"voiceSeconds"`
+	Playing      bool        `json:"playing"`
+	CanUndo      bool        `json:"canUndo"`
+	CanRedo      bool        `json:"canRedo"`
+	CanSplit     bool        `json:"canSplit"`
+	CanDelete    bool        `json:"canDelete"`
+	Playhead     timeline.Us `json:"playhead"`
+	Duration     timeline.Us `json:"duration"`
+	Selected     string      `json:"selected"`
+	Assets       int         `json:"assets"`
+	Clips        int         `json:"clips"`
 	// Width and Height are the size of the film, in pixels, and FPS how
 	// many frames of it show in a second.
 	Width  int     `json:"width"`
@@ -322,6 +332,7 @@ type TrackState struct {
 	Kind   string          `json:"kind"`
 	Label  string          `json:"label"`
 	Muted  bool            `json:"muted"`
+	Solo   bool            `json:"solo"`
 	Volume float64         `json:"volume"`
 	Clips  []timeline.Clip `json:"clips"`
 }
@@ -330,7 +341,7 @@ type TrackState struct {
 func (c *Controller) State() State {
 	p := c.ed.Project()
 	s := State{
-		Dirty: c.Dirty(), Exporting: c.Exporting(), Playing: c.playing, CanUndo: c.CanUndo(), CanRedo: c.CanRedo(),
+		Dirty: c.Dirty(), Exporting: c.Exporting(), Recording: c.recording, VoiceSeconds: float64(c.voiceFor) / float64(timeline.Second), Playing: c.playing, CanUndo: c.CanUndo(), CanRedo: c.CanRedo(),
 		CanSplit: c.CanSplit(), CanDelete: c.CanDelete(),
 		Playhead: c.playhead, Duration: p.Duration(), Selected: c.selected,
 		Assets: len(p.Assets), Clips: p.ClipCount(), Width: p.Width, Height: p.Height, Missing: []string{}, Status: c.status,
@@ -347,7 +358,7 @@ func (c *Controller) State() State {
 		s.Missing = append(s.Missing, a.Name)
 	}
 	for _, t := range p.Tracks {
-		s.Tracks = append(s.Tracks, TrackState{ID: t.ID, Kind: string(t.Kind), Label: c.TrackLabel(p, t.ID), Muted: t.Muted, Volume: t.Volume, Clips: t.Clips})
+		s.Tracks = append(s.Tracks, TrackState{ID: t.ID, Kind: string(t.Kind), Label: c.TrackLabel(p, t.ID), Muted: t.Muted, Solo: t.Solo, Volume: t.Volume, Clips: t.Clips})
 	}
 	for _, a := range p.Assets {
 		if x := c.extras[a.ID]; x != nil {

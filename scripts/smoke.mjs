@@ -75,7 +75,16 @@
 //      aspect ratio, transforms, speed, transitions and cached media (and
 //      exports cleanly), and prompts relink when media is uncached; Clear
 //      local autosave and Discard wipe IndexedDB cleanly; corrupted JSON in
-//      IndexedDB is handled without crashing and cleared automatically.
+//      IndexedDB is handled without crashing and cleared automatically;
+//  16. audio: a track soloed, from the mark in its header or the S of the
+//      mixer, leaves only its sound in the preview and in the film that is
+//      exported; a clip's gain (its slider, and Normalize, which measures the
+//      peak of its decoded sound) raises the sound of the film measurably,
+//      and undo and redo bring it back; a voice-over recorded from a
+//      (synthetic) microphone becomes a voiceover-N.wav asset with a waveform
+//      and a clip on A1 at the playhead, is heard in the film that is
+//      exported, and lets go of the microphone; a microphone that is refused
+//      is told in words, and the editor lives on.
 //
 // Any error on a page fails the check: an exception, console.error, a failed
 // or refused request, a crash of the Go program.
@@ -509,7 +518,7 @@ async function dragTo(from, to, steps = 12) {
 // the gap under it, the mark at the end of a header that mutes its track,
 // and where the handle of a fade of no length is: so far inside the end of
 // its clip, so far below the top of its lane.
-const HEADER = 124, RULER = 28, LANE = 44, LANE_GAP = 4, MUTE = 26, FADE_INSET = 15, FADE_TOP = 10;
+const HEADER = 140, RULER = 28, LANE = 44, LANE_GAP = 4, MUTE = 26, SOLO = 22, FADE_INSET = 15, FADE_TOP = 10;
 const SECOND = 1000000; // the editor counts time in microseconds
 
 // drawn is the editor's account of itself, with where the timeline is on
@@ -553,6 +562,18 @@ async function spot(track, us, dy = LANE / 2) {
 async function onRuler(us) {
   const { s, left, top } = await drawn();
   return { x: Math.round(left + HEADER + ((us - s.scroll) / SECOND) * s.zoom), y: top + RULER / 2 };
+}
+// onSolo is the mark in the header of a track that solos it, before the mark
+// that mutes it.
+async function onSolo(track) {
+  const { s, left, top } = await drawn();
+  return { x: left + HEADER - MUTE - SOLO / 2, y: top + RULER + laneOf(s, track) * (LANE + LANE_GAP) + LANE / 2 };
+}
+// rectOf is where a part of the editor that has a name is, as a rectangle of the page.
+async function rectOf(name) {
+  await named(name);
+  const { s, at } = await drawn(), r = s.places[name];
+  return { x: at.x + r.x, y: at.y + r.y, w: r.w, h: r.h };
 }
 async function onHeader(track, mark = false) {
   const { s, left, top } = await drawn();
@@ -1193,7 +1214,7 @@ async function run() {
     check(labels(s) === 'Text V1 A1 A2 Music Music 2', what + ': the tracks, with a second one for music: ' + labels(s));
     await menu(await onHeader(s.tracks[5].id), 0, 1);
     await did(`s.tracks.length === 5 && s.status === 'Removed track Music 2. Undo brings it back.'`, what + ': Delete track, in the menu of a track, to delete it');
-    await menu(await onHeader(spare), 5);
+    await menu(await onHeader(spare), 6);
     await did(`s.tracks.length === 4 && s.status === 'Removed track A2. Undo brings it back.'`, what + ': Delete track, in the menu of a track, to delete it');
 
     // The menu of a clip. Closed with Escape, or with a click beside it,
@@ -2106,6 +2127,229 @@ async function run() {
   }
 
   check(await ev(`document.getElementById('fatal').hidden`), 'the editor says it stopped');
+
+  /* 16. Track solo, clip gain and normalize, and a voice-over recorded from the microphone. */
+  {
+    const what = 'audio';
+    const A1 = 'audio-1', MUSIC = 'music-1';
+    const solos = (s) => s.tracks.filter((t) => t.solo).map((t) => t.id).join(' ');
+    const gainOf = (s, track) => clipsOn(s, track)[0].gain || 0;
+    // Each sound is a tone of a pitch of its own, and the mix is told apart by them:
+    // the voice is 660 Hz at -12 dB, the music 990 Hz at about -6 dB.
+    const voiceFile = wave(path.join(profile, 'voice-over.wav'), { seconds: 3, hertz: 660, level: 8192 });
+    const musicFile = wave(path.join(profile, 'soundtrack.wav'), { seconds: 3, hertz: 990, channels: 2, level: 16000 });
+    await editor(base);
+    await ev(`(async () => { ${inPage.choose}('file-input', [await ${inPage.png}('blue.png', '#0000e0')]); })()`);
+    await did('s.clips === 1', what + ': the picture to be added', 30000);
+    await setFiles('#file-input', [voiceFile, musicFile]);
+    await did(`s.clips === 3 && s.tracks.find((t) => t.id === ${JSON.stringify(MUSIC)}).clips.length === 1 && s.tracks.find((t) => t.id === ${JSON.stringify(A1)}).clips.length === 1`, what + ': the voice and the music to be added', 60000);
+    const voiceId = clipsOn(await state(), A1)[0].id, musicId = clipsOn(await state(), MUSIC)[0].id;
+
+    // What sounds while the film plays: the number of sounds, and how loud each is.
+    const sounding = async () => {
+      await seekTo(0.6 * SECOND, what);
+      await key(' ', 0, 's.playing', 'Space to play');
+      let most = 0, loud = [];
+      for (let i = 0; i < 12; i++) {
+        const p = await ev(`SSVE.probe()`);
+        if (p.sounding >= most) { most = p.sounding; loud = p.levels; }
+        await sleep(100);
+      }
+      await key(' ', 0, '!s.playing', 'Space to pause');
+      return { most, loud };
+    };
+    const hear = async (label, want) => {
+      const film = await exportFilm(seen, label);
+      await setFiles('#smoke-film', [film]);
+      const w = await ev(`${inPage.watch}([1], null, null, [[660, 0.5, 2.5], [990, 0.5, 2.5]])`);
+      check(!!w.sound && !w.sound.error && Math.abs(w.seconds - 5) < 0.2, what + ': the film of ' + label + ' plays as ' + JSON.stringify(w));
+      const [voice, music] = (w.sound && w.sound.tones) || [];
+      results.audio[label] = { voice, music };
+      return { voice, music, film: describe(film) };
+    };
+    results.audio = {};
+
+    // The whole mix: everything sounds, the voice (-12 dB) and the music.
+    results.audio.before = await sounding();
+    check(results.audio.before.most === 2, what + ': before any solo ' + results.audio.before.most + ' sounds are heard, not 2');
+    const mixed = await hear('the whole mix');
+    check(mixed.voice > 0.12 && mixed.music > 0.25, what + ': the whole mix has the voice at ' + mixed.voice + ' and the music at ' + mixed.music);
+
+    // The mark in the header of the audio track solos it: only the voice is heard, live and in the film.
+    await toEditor();
+    await clickAt(await onSolo(A1));
+    await did(`${inPage.state}.status === 'A1 is soloed.' && s.tracks.find((t) => t.id === ${JSON.stringify(A1)}).solo`, what + ': the mark in the header to solo A1');
+    check(solos(await state()) === A1, what + ': the soloed tracks are ' + solos(await state()));
+    results.audio.solo = await sounding();
+    check(results.audio.solo.most === 1, what + ': with A1 soloed ' + results.audio.solo.most + ' sounds are heard, not 1');
+    const alone = await hear('the voice soloed');
+    check(alone.voice > 0.7 * mixed.voice && alone.music < 0.08 * mixed.music, what + ': the voice soloed is ' + alone.voice + ' beside ' + mixed.voice + ' and the music ' + alone.music + ' beside ' + mixed.music);
+    check(!!alone.film.tracks.soun && !!alone.film.tracks.vide, what + ': the film of the solo is ' + JSON.stringify(alone.film.tracks));
+
+    // More than one track may be soloed, from the S of the mixer; a soloed track that is muted is silent, and
+    // so are the tracks that are not soloed; and undo and redo follow each of them.
+    await clickAt(await named('solo:' + MUSIC));
+    await did(`s.tracks.find((t) => t.id === ${JSON.stringify(MUSIC)}).solo && s.tracks.filter((t) => t.solo).length === 2`, what + ': the S of the mixer to solo the music too');
+    results.audio.both = await sounding();
+    check(results.audio.both.most === 2, what + ': with two soloed ' + results.audio.both.most + ' sounds are heard, not 2');
+    await clickAt(await onHeader(A1, true));
+    await did(`s.tracks.find((t) => t.id === ${JSON.stringify(A1)}).muted`, what + ': the mark in the header to mute the soloed A1');
+    results.audio.muted = await sounding();
+    check(results.audio.muted.most === 1, what + ': with A1 soloed and muted ' + results.audio.muted.most + ' sounds are heard, not 1 (the music)');
+    await toEditor();
+    await key('z', CTRL, `!s.tracks.find((t) => t.id === ${JSON.stringify(A1)}).muted`, what + ': Ctrl+Z to unmute A1');
+    await key('z', CTRL, `s.tracks.filter((t) => t.solo).map((t) => t.id).join(' ') === ${JSON.stringify(A1)}`, what + ': Ctrl+Z to unsolo the music');
+    await key('y', CTRL, `s.tracks.filter((t) => t.solo).length === 2`, what + ': Ctrl+Y to solo the music again');
+    await key('z', CTRL, `s.tracks.filter((t) => t.solo).length === 1`, what + ': Ctrl+Z once more');
+
+    // The menu of a track has it too.
+    await menu(await onHeader(MUSIC), 5);
+    await did(`s.tracks.find((t) => t.id === ${JSON.stringify(MUSIC)}).solo`, what + ': the menu of the music track to solo it');
+    await clickAt(await named('solo:' + MUSIC));
+    await did(`!s.tracks.find((t) => t.id === ${JSON.stringify(MUSIC)}).solo`, what + ': the S of the mixer to unsolo the music');
+
+    // Gain of the voice: 200% from the end of its slider, and the film is louder by as much.
+    await clickAt(await spot(A1, 1.5 * SECOND));
+    await did(`s.selected === ${JSON.stringify(voiceId)} && 'gain-slider' in s.places && 'gain-normalize' in s.places`, what + ': the GAIN of the voice in the inspector');
+    {
+      const r = await rectOf('gain-slider');
+      await clickAt({ x: r.x + r.w - 2, y: r.y + r.h / 2 });
+    }
+    await did(`s.tracks.find((t) => t.id === ${JSON.stringify(A1)}).clips[0].gain >= 1.9`, what + ': the end of the gain slider to give 200%');
+    check(gainOf(await state(), A1) <= 2, what + ': the gain is ' + gainOf(await state(), A1));
+    results.audio.gained = await sounding();
+    check(results.audio.gained.loud.length > 0 && Math.max(...results.audio.gained.loud) <= 2.0001, what + ': the preview plays the voice at ' + JSON.stringify(results.audio.gained.loud));
+    const doubled = await hear('the voice at 200%');
+    check(alone.voice > 0.1 && doubled.voice > 1.7 * alone.voice && doubled.voice < 2.3 * alone.voice && doubled.music < 0.08 * mixed.music,
+      what + ': the voice at 200% is ' + doubled.voice + ' beside ' + alone.voice + ' at 100%, and the music is ' + doubled.music);
+    await toEditor();
+    await key('z', CTRL, `!s.tracks.find((t) => t.id === ${JSON.stringify(A1)}).clips[0].gain`, what + ': Ctrl+Z to take the gain back');
+    await key('y', CTRL, `s.tracks.find((t) => t.id === ${JSON.stringify(A1)}).clips[0].gain >= 1.9`, what + ': Ctrl+Y to give it again');
+
+    // Normalize the music (-6 dB: its peak is 0.49 of the most there is): its gain is 0.891 / 0.488, and the film has it at -1 dBFS.
+    await clickAt(await spot(MUSIC, 1.5 * SECOND));
+    await did(`s.selected === ${JSON.stringify(musicId)} && 'gain-normalize' in s.places`, what + ': the GAIN of the music in the inspector');
+    await clickAt(await named('gain-normalize'));
+    await did(`(() => { const g = s.tracks.find((t) => t.id === ${JSON.stringify(MUSIC)}).clips[0].gain; return g > 1.78 && g < 1.87; })()`, what + ': Normalize to set the gain of the music to about 182%', 30000);
+    check(/^Normalized: the gain of the clip is 18\d%\.$/.test(await ev(inPage.status)), what + ': the status says: ' + (await ev(inPage.status)));
+    const musicGain = gainOf(await state(), MUSIC);
+    // Only the music is heard: the voice's track is unsoloed and the music's soloed.
+    await clickAt(await named('solo:' + A1));
+    await did(`s.tracks.filter((t) => t.solo).length === 0`, what + ': the S of the mixer to unsolo A1');
+    await clickAt(await named('solo:' + MUSIC));
+    await did(`s.tracks.find((t) => t.id === ${JSON.stringify(MUSIC)}).solo`, what + ': the S of the mixer to solo the music');
+    const normal = await hear('the music normalized');
+    check(normal.music > 0.78 && normal.music < 0.95 && normal.voice < 0.02, what + ': the music normalized is ' + normal.music + ' (its gain is ' + musicGain + '), not about 0.89 at -1 dBFS; the voice is ' + normal.voice);
+    await toEditor();
+    await key('z', CTRL, `s.tracks.filter((t) => t.solo).length === 0`, what + ': Ctrl+Z to unsolo the music');
+    await key('z', CTRL, `s.tracks.filter((t) => t.solo).map((t) => t.id).join(' ') === ${JSON.stringify(A1)}`, what + ': Ctrl+Z to solo A1 again');
+    await key('z', CTRL, `!s.tracks.find((t) => t.id === ${JSON.stringify(MUSIC)}).clips[0].gain`, what + ': Ctrl+Z to take the normalize back');
+    await clickAt(await named('solo:' + A1));
+    await did(`s.tracks.filter((t) => t.solo).length === 0`, what + ': the S of the mixer to unsolo A1 for good');
+
+    // What is saved keeps both, and only what is used.
+    await press('s', CTRL);
+    {
+      const saved = JSON.parse(fs.readFileSync(await download(seen, 'project.ssve.json', 20000), 'utf8'));
+      const voiced = saved.tracks.find((t) => t.id === A1), musical = saved.tracks.find((t) => t.id === MUSIC);
+      check(voiced.clips[0].gain >= 1.9 && !('gain' in musical.clips[0]) && !saved.tracks.some((t) => t.solo) && saved.tracks.every((t) => !('solo' in t)) && saved.version === 2,
+        what + ': the saved project has ' + JSON.stringify({ voice: voiced.clips[0], music: musical.clips[0], version: saved.version }));
+    }
+
+    /* The microphone: a voice-over recorded from a synthetic one. */
+    await editor(base);
+    await ev(`(async () => { ${inPage.choose}('file-input', [await ${inPage.png}('blue.png', '#0000e0')]); })()`);
+    await did('s.clips === 1', what + ': a picture to be added to the project of the voice-over', 30000);
+    // The microphone of the test: a tone of 523 Hz, from the browser's own audio nodes, whose tracks are counted.
+    await ev(`(() => {
+      window.__mic = { asked: 0, live: 0, released: 0, mode: 'tone' };
+      navigator.mediaDevices.getUserMedia = async (constraints) => {
+        window.__mic.asked++;
+        if (window.__mic.mode === 'denied') throw new DOMException('Permission denied', 'NotAllowedError');
+        if (window.__mic.mode === 'missing') throw new DOMException('Requested device not found', 'NotFoundError');
+        const ctx = new AudioContext(), osc = ctx.createOscillator(), gain = ctx.createGain(), sink = ctx.createMediaStreamDestination();
+        osc.frequency.value = 523; gain.gain.value = 0.3;
+        osc.connect(gain).connect(sink); osc.start();
+        for (const track of sink.stream.getAudioTracks()) {
+          window.__mic.live++;
+          const stop = track.stop.bind(track);
+          track.stop = () => { window.__mic.live--; window.__mic.released++; stop(); ctx.close().catch(() => {}); };
+        }
+        return sink.stream;
+      };
+      return true;
+    })()`);
+    const start = await seekTo(1 * SECOND, what);
+    await clickAt(await named('record-voice'));
+    await did(`s.recording`, what + ': the button to start recording', 30000);
+    await did(`s.voiceSeconds >= 1.5 && /^Recording 0:0[1-9]… Press Stop to finish\\.$/.test(${inPage.status})`, what + ': the recording to run and tell for how long', 30000);
+    check(await ev(`window.__mic.asked === 1 && window.__mic.live === 1`), what + ': the microphone was asked for ' + (await ev(`JSON.stringify(window.__mic)`)));
+    await clickAt(await named('record-voice'));
+    await did(`!s.recording && s.assets === 2 && s.clips === 2`, what + ': Stop to put the recording in the project', 30000);
+    results.audio.voiceover = await ev(`(() => { const p = JSON.parse(SSVEGo.projectJSON().value), s = SSVEGo.state().value; return { assets: p.assets, audio: p.tracks.find((t) => t.id === 'audio-1').clips, waveforms: s.waveforms, mic: window.__mic, status: document.getElementById('status').textContent }; })()`);
+    {
+      const r = results.audio.voiceover, asset = r.assets.find((a) => a.kind === 'audio'), clip = r.audio[0];
+      check(!!asset && /^voiceover-\d+\.wav$/.test(asset.name) && !asset.music && asset.size > 90000, what + ': the recording is the asset ' + JSON.stringify(asset));
+      check(r.audio.length === 1 && clip.assetId === asset.id && clip.start === start && clip.duration === asset.duration && clip.duration >= 1.5 * SECOND && clip.duration < 6 * SECOND,
+        what + ': the recording is placed on A1 at the playhead (' + start + '): ' + JSON.stringify(r.audio));
+      check(r.mic.live === 0 && r.mic.released === 1, what + ': the microphone is not let go of: ' + JSON.stringify(r.mic));
+      check(/^Voice-over added to A1 at 0:01\.\d\.$/.test(r.status), what + ': the status says: ' + r.status);
+    }
+    await did(`s.waveforms === 1 && s.selected === ${JSON.stringify(clipsOn(await state(), A1)[0].id)}`, what + ': the waveform of the recording to be decoded', 30000);
+    // The film has the voice-over where the clip is, and nothing of it before.
+    {
+      const clip = clipsOn(await state(), A1)[0], at = clip.start / SECOND, to = (clip.start + clip.duration) / SECOND;
+      const film = await exportFilm(seen, 'voice-over');
+      await setFiles('#smoke-film', [film]);
+      const w = await ev(`${inPage.watch}([0.5], null, null, ${JSON.stringify([[523, at + 0.4, to - 0.3], [523, 0.05, at - 0.2]])})`);
+      const [said, before] = (w.sound && w.sound.tones) || [];
+      results.audio.voiceover.tones = { said, before };
+      check(!!w.sound && !w.sound.error && said > 0.05 && before < 0.2 * said, what + ': the film has the voice-over at ' + said + ' where it is, and ' + before + ' before it: ' + JSON.stringify(w.sound));
+      check(!!describe(film).tracks.soun, what + ': the film with the voice-over has no sound track');
+    }
+    // Undo takes the asset and its clip away as one step.
+    await toEditor();
+    await key('z', CTRL, `s.assets === 1 && s.clips === 1`, what + ': Ctrl+Z to take the voice-over away');
+
+    // The second recording goes on a new track where A1 is taken at the playhead.
+    await key('y', CTRL, `s.assets === 2 && s.clips === 2`, what + ': Ctrl+Y to bring it back');
+    await seekTo(1.5 * SECOND, what);
+    await clickAt(await named('record-voice'));
+    await did(`s.recording && s.voiceSeconds >= 1`, what + ': a second recording to run', 30000);
+    await clickAt(await named('record-voice'));
+    await did(`!s.recording && s.assets === 3 && s.clips === 3`, what + ': Stop to put the second recording in the project', 30000);
+    {
+      const s = await state(), audio = s.tracks.filter((t) => t.kind === 'audio');
+      check(audio.length === 2 && audio[0].clips.length === 1 && audio[1].clips.length === 1 && audio[1].label === 'A2', what + ': the second recording is on a new track: ' + laid(s));
+      check(audio[1].clips[0].start >= 1.4 * SECOND && audio[1].clips[0].start <= 1.6 * SECOND, what + ': the second recording is not at the playhead: ' + laid(s));
+    }
+
+    // A microphone that is refused or missing is told in words; nothing throws, the editor lives on.
+    const before = await state();
+    for (const [mode, say] of [['denied', 'The microphone is blocked. Allow it for this page in the browser to record a voice-over.'], ['missing', 'No microphone was found.']]) {
+      await ev(`window.__mic.mode = ${JSON.stringify(mode)}`);
+      await clickAt(await named('record-voice'));
+      await until(`${inPage.status} === ${JSON.stringify(say)} && !${inPage.state}.recording`, 15000, what + ': the status to say why the ' + mode + ' microphone is not recorded');
+      const after = await state();
+      check(after.clips === before.clips && after.assets === before.assets && !after.exporting, what + ': a ' + mode + ' microphone changed the project');
+    }
+    check(await ev(`window.__mic.live === 0 && document.getElementById('fatal').hidden && !!SSVEGo.state().value`), what + ': a refused microphone broke the editor or held the microphone');
+    // A browser with no microphone API at all says so as well.
+    await ev(`(() => { window.__mic.saved = navigator.mediaDevices.getUserMedia; navigator.mediaDevices.getUserMedia = undefined; })()`);
+    await clickAt(await named('record-voice'));
+    await until(`${inPage.status} === 'This browser cannot record from a microphone.' && !${inPage.state}.recording`, 15000, what + ': the status to say that the browser cannot record');
+    await ev(`navigator.mediaDevices.getUserMedia = window.__mic.saved`);
+    // Stop before the microphone is given: the recording is dropped and the microphone let go of.
+    await ev(`window.__mic.mode = 'tone'; window.__mic.asked = 0`);
+    await clickAt(await named('record-voice'));
+    await clickAt(await named('record-voice'));
+    await until(`!${inPage.state}.recording && !/^Recording|Saving/.test(${inPage.status}) || /Nothing was recorded/.test(${inPage.status})`, 15000, what + ': a recording stopped at once to end');
+    check(await ev(`window.__mic.live === 0`), what + ': the microphone is held after a recording stopped at once');
+    // The editor still edits.
+    await press('z', CTRL);
+    check(await ev(`document.getElementById('fatal').hidden && !!SSVEGo.state().value`), what + ': the editor broke after the recordings');
+    results.audio.ok = true;
+  }
 }
 
 // group says whether a process of the browser is still there, and ends
@@ -2156,5 +2400,5 @@ console.log(JSON.stringify(results, null, 2));
 if (process.env.SMOKE_LOGS) console.log(consoleLines.join('\n'));
 if (problems.length) console.log('ERRORS ON THE PAGES:\n  ' + [...new Set(problems)].join('\n  '));
 if (failures.length) console.log('FAILED:\n  ' + failures.join('\n  '));
-if (!problems.length && !failures.length) console.log('ok: headers, start, look, hand-over, bar, keys, malformed calls, exports that play (with sound, square with text, cut by hand, lower third, title, 2x speed, freeze frame, cross-dissolve, dip to black, video into picture, and restored autosave), cancel, save, open and relink, a project of the first format, the media list, the blade, snapping, the menus, tracks, fades, a silent playhead, speed control, freeze frames, transitions (cross-dissolve and dip to black), local autosave and session recovery, texts with looks, fades and backdrops, and eleven languages');
+if (!problems.length && !failures.length) console.log('ok: headers, start, look, hand-over, bar, keys, malformed calls, exports that play (with sound, square with text, cut by hand, lower third, title, 2x speed, freeze frame, cross-dissolve, dip to black, video into picture, and restored autosave), track solo, clip gain and normalize, a voice-over recorded from the microphone (and one that is refused), cancel, save, open and relink, a project of the first format, the media list, the blade, snapping, the menus, tracks, fades, a silent playhead, speed control, freeze frames, transitions (cross-dissolve and dip to black), local autosave and session recovery, texts with looks, fades and backdrops, and eleven languages');
 process.exitCode = problems.length || failures.length ? 1 : 0;

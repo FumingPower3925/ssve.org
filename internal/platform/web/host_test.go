@@ -24,7 +24,7 @@ type page struct {
 	answer, help any
 }
 
-var pageFuncs = []string{"ready", "present", "placePreview", "bind", "reset", "pickMedia", "pickProject", "saveFile", "startExport", "status", "toolbar", "help", "projectChanged"}
+var pageFuncs = []string{"ready", "present", "placePreview", "bind", "reset", "pickMedia", "pickProject", "saveFile", "startExport", "status", "toolbar", "help", "projectChanged", "recordVoice", "measurePeak"}
 
 func newPage(t *testing.T) *page {
 	t.Helper()
@@ -124,7 +124,7 @@ func TestHostStartsInOrder(t *testing.T) {
 		t.Fatalf("the page was called before Ready: %v", p.calls)
 	}
 	api := js.Global().Get("SSVEGo")
-	want := []string{"addAssets", "command", "exportBegin", "exportCompose", "inspectProject", "loadProject", "muxAbort", "muxAudio", "muxBegin", "muxFinish", "muxVideo", "notify", "projectJSON", "refuseProject", "restoreProject", "setFormat", "setLanguage", "setThumb", "setWaveform", "state"}
+	want := []string{"addAssets", "command", "exportBegin", "exportCompose", "importVoice", "inspectProject", "loadProject", "muxAbort", "muxAudio", "muxBegin", "muxFinish", "muxVideo", "notify", "projectJSON", "refuseProject", "restoreProject", "setFormat", "setLanguage", "setPeak", "setThumb", "setWaveform", "state", "voiceFailed", "voiceState"}
 	keys := js.Global().Get("Object").Call("keys", api)
 	var got []string
 	for i := range keys.Length() {
@@ -181,6 +181,9 @@ func TestCallsToThePageNeverPanic(t *testing.T) {
 		h.Status("hello")
 		h.Toolbar(editor.Toolbar{CanUndo: true})
 		h.ProjectChanged()
+		if h.RecordVoice(true) != nil || h.MeasurePeak("c1", "a1", 0, 1) != nil {
+			t.Errorf("%s: an error from a page that is not there", name)
+		}
 		if h.PickMedia() != nil || h.PickProject() != nil || h.SaveFile("a", "b", []byte{1}) != nil || h.Export() != nil {
 			t.Errorf("%s: an error from a page that is not there", name)
 		}
@@ -637,5 +640,38 @@ func TestAPanicIsAnError(t *testing.T) {
 		if _, err := ask(t, name, args...); !strings.HasPrefix(err, "internal error in "+name+": ") {
 			t.Errorf("%s: %q", name, err)
 		}
+	}
+}
+
+// TestVoiceOverThroughTheBridge: the page starts and ends a recording, and
+// hands over the file; a peak answers a measurement.
+func TestVoiceOverThroughTheBridge(t *testing.T) {
+	_, c, p := open(t)
+	c.RecordVoice()
+	if p.count("recordVoice") != 1 {
+		t.Fatalf("the page was not asked to record: %v", p.calls)
+	}
+	ok(t, "voiceState", true, 2_500_000)
+	if !c.Recording() || c.VoiceElapsed() != 2_500_000 {
+		t.Fatalf("recording %v for %v", c.Recording(), c.VoiceElapsed())
+	}
+	res := ok(t, "importVoice", `{"key":"f9","name":"voiceover-1.wav","kind":"audio","duration":2000000,"size":99,"hash":"s1:cc"}`)
+	if res.Get("id").String() == "" {
+		t.Fatalf("no asset for the voice-over: %s", js.Global().Get("JSON").Call("stringify", res))
+	}
+	ok(t, "voiceState", false, 0)
+	if c.Recording() {
+		t.Fatal("still recording")
+	}
+	ok(t, "voiceFailed", "denied", "")
+	if !strings.Contains(c.State().Status, "microphone") {
+		t.Fatalf("status %q", c.State().Status)
+	}
+	if _, err := ask(t, "importVoice", `{"nope":1}`); err == "" {
+		t.Fatal("a malformed voice-over was taken")
+	}
+	ok(t, "setPeak", "c1", 0.5)
+	if _, err := ask(t, "setPeak", "c1", "loud"); err == "" {
+		t.Fatal("a peak that is no number was taken")
 	}
 }

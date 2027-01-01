@@ -576,7 +576,7 @@ func (p Project) DetachAudio(id string) (Project, string, error) {
 		ti, ci = q.locate(id)
 		di = slices.IndexFunc(q.Tracks, func(t Track) bool { return room(t) && len(t.Clips) == 0 })
 	}
-	sound := Clip{ID: q.newID("c"), AssetID: c.AssetID, Start: c.Start, In: c.In, Duration: c.Duration, FadeIn: c.FadeIn, FadeOut: c.FadeOut, Speed: c.Speed}
+	sound := Clip{ID: q.newID("c"), AssetID: c.AssetID, Start: c.Start, In: c.In, Duration: c.Duration, FadeIn: c.FadeIn, FadeOut: c.FadeOut, Speed: c.Speed, Gain: c.Gain}
 	q.Tracks[di].Clips = append(q.Tracks[di].Clips, sound)
 	sortClips(&q.Tracks[di])
 	q.Tracks[ti].Clips[ci].Muted = true

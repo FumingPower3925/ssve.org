@@ -16,12 +16,15 @@ import (
 	"github.com/FumingPower3925/ssve.org/internal/editor"
 	"github.com/FumingPower3925/ssve.org/internal/i18n"
 	"github.com/FumingPower3925/ssve.org/internal/project"
+	"github.com/FumingPower3925/ssve.org/internal/timeline"
 	"github.com/egoist/mygo"
 )
 
 // What this host cannot do.
 var (
 	ErrNoMedia  = errors.New("media files can only be opened in the browser build of SSVE")
+	ErrNoVoice  = errors.New("voice-over recording needs the browser build of SSVE (it records from the microphone of the browser)")
+	ErrNoPeak   = errors.New("normalizing needs the browser build of SSVE (it measures the decoded sound of the media)")
 	ErrNoExport = errors.New("MP4 export needs the browser build (WebCodecs): this desktop build edits and saves projects only")
 )
 
@@ -90,6 +93,13 @@ func (h *Host) Help() bool { return false }
 
 // ProjectChanged implements editor.Host.
 func (h *Host) ProjectChanged() {}
+
+// RecordVoice implements editor.Host: a desktop window has no microphone
+// to record from.
+func (h *Host) RecordVoice(bool) error { return ErrNoVoice }
+
+// MeasurePeak implements editor.Host: a desktop window has no decoder.
+func (h *Host) MeasurePeak(string, string, timeline.Us, timeline.Us) error { return ErrNoPeak }
 
 // PickMedia implements editor.Host.
 func (h *Host) PickMedia() error { return ErrNoMedia }

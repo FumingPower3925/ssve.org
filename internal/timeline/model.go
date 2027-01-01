@@ -30,7 +30,7 @@ const (
 // version 1 is a project of version 2 that uses none of what version 2 added
 // (fades and mutes of clips, the sound of a video on an audio track, a film
 // without an audio or a music track). The optional members of a clip that
-// later commits added (speed, freeze, transform, transition) are omitted when
+// later commits added (speed, freeze, transform, transition, gain, solo) are omitted when
 // unused, so they do not change the format: a file without them is the same
 // project in either version.
 const (
@@ -189,6 +189,11 @@ type Clip struct {
 	FadeOut Us `json:"fadeOut,omitzero"`
 	// Muted silences the clip's own sound, whatever its track plays.
 	Muted bool `json:"muted,omitzero"`
+	// Gain scales the clip's own sound, on top of its track's volume and its
+	// fades: 0.0..2.0, where 1 is the sound as it was recorded and 2 is
+	// +6 dB. Zero means unity and is omitted in JSON, as is 1 (see
+	// NormalizeGain).
+	Gain float64 `json:"gain,omitzero"`
 	// Speed is the playback rate of a video or audio clip (0.25..4). Zero
 	// means normal 1x speed and is omitted in JSON.
 	Speed float64 `json:"speed,omitzero"`
@@ -255,7 +260,12 @@ type Track struct {
 	Kind   TrackKind `json:"kind"`
 	Volume float64   `json:"volume"` // 0..2, 1 is unchanged
 	Muted  bool      `json:"muted"`
-	Clips  []Clip    `json:"clips"`
+	// Solo makes the track one of those that are heard alone: while any
+	// track is soloed, the tracks that are not are silent. It is written to
+	// a project file only when it is set, so a file of either format that
+	// has none is the same project.
+	Solo  bool   `json:"solo,omitzero"`
+	Clips []Clip `json:"clips"`
 }
 
 // Project is the whole editable document. It is a plain value: commands
@@ -338,6 +348,7 @@ func (p *Project) Normalize() {
 		for j := range p.Tracks[i].Clips {
 			p.Tracks[i].Clips[j].Transform = p.Tracks[i].Clips[j].Transform.Normalized()
 			p.Tracks[i].Clips[j].Speed = NormalizeSpeed(p.Tracks[i].Clips[j].Speed)
+			p.Tracks[i].Clips[j].Gain = NormalizeGain(p.Tracks[i].Clips[j].Gain)
 			p.Tracks[i].Clips[j].Transition = p.Tracks[i].Clips[j].Transition.Normalized()
 		}
 		sortClips(&p.Tracks[i])

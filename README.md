@@ -42,7 +42,7 @@
   <tr>
     <td width="42%" valign="middle">
       <h3>Cut, split, and detach audio right on the timeline</h3>
-      <p>Switch between <strong>Select</strong> (<code>V</code>), <strong>Blade</strong> (<code>C</code>), and <strong>Snap</strong> (<code>N</code>) for frame-accurate cuts with a live cut-line preview. Right-click any clip or track to split, mute, duplicate, or detach a video's audio onto its own track.</p>
+      <p>Switch between <strong>Select</strong> (<code>V</code>), <strong>Blade</strong> (<code>C</code>), and <strong>Snap</strong> (<code>N</code>) for frame-accurate cuts with a live cut-line preview. Right-click any clip or track to split, mute, duplicate, or detach a video's audio onto its own track. Solo a track, set a clip's gain (0–200%) or Normalize it to −1 dBFS, and record a voice-over from your microphone onto an audio track — it all happens in the browser, in the preview and in the exported MP4 alike.</p>
     </td>
     <td width="58%" valign="middle">
       <img src="docs/assets/demos/blade-and-detach.gif" alt="Selecting the Blade tool, splitting a video clip, and detaching its audio onto track A2" width="100%" />

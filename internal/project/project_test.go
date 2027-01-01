@@ -185,7 +185,7 @@ func TestLoadIsStrict(t *testing.T) {
 		"asset field":      strings.Replace(g, `"kind": "image"`, `"kind": "image", "thumbnail": "x"`, 1),
 		"clip field":       strings.Replace(g, `"in": 0`, `"in": 0, "opacity": 0.5`, 1),
 		"overlay field":    strings.Replace(g, `"color": "#ffffff"`, `"color": "#ffffff", "font": "x"`, 1),
-		"track field":      strings.Replace(g, `"muted": false`, `"muted": false, "solo": true`, 1),
+		"track field":      strings.Replace(g, `"muted": false`, `"muted": false, "pan": 0.5`, 1),
 		"wrong case":       strings.Replace(g, `"nextId"`, `"NextID"`, 1),
 		"duplicate member": strings.Replace(g, `"name": "demo"`, `"name": "demo", "name": "x"`, 1),
 		"wrong type":       strings.Replace(g, `"width": 1280`, `"width": "1280"`, 1),
@@ -542,6 +542,57 @@ func TestOlderFormatStillOpens(t *testing.T) {
 	// The same file, said to be of a format not yet made, is not read.
 	if _, err := Load([]byte(strings.Replace(formatOne, `"version": 1`, `"version": 3`, 1))); !errors.Is(err, ErrNewer) {
 		t.Fatalf("version 3: %v", err)
+	}
+}
+
+// Solo and gain are written only when they are used, so a project that has
+// none is the file it was before them, and a file that says "solo" or "gain"
+// is read back as such.
+func TestSoloAndGainAreOptional(t *testing.T) {
+	p := sample(t)
+	plain, _ := Save(p)
+	if strings.Contains(string(plain), `"solo"`) || strings.Contains(string(plain), `"gain"`) {
+		t.Fatalf("a project that uses neither names them:\n%s", plain)
+	}
+	p, err := p.SetSolo("audio-1", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	voice, _ := p.Track("audio-1")
+	p, err = p.SetClipGain(voice.Clips[0].ID, 1.5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := Save(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"solo": true`) || !strings.Contains(string(data), `"gain": 1.5`) {
+		t.Fatalf("solo and gain are not written:\n%s", data)
+	}
+	q, err := Load(data)
+	if err != nil || !reflect.DeepEqual(p, q) {
+		t.Fatalf("round trip: %v", err)
+	}
+	// A file of the first format, which knows neither, loads with none.
+	old, err := Load([]byte(formatOne))
+	if err != nil || old.Soloing() {
+		t.Fatalf("version 1: %v", err)
+	}
+	// What they may not be is refused: a solo on the text track, a gain out
+	// of range.
+	g := string(data)
+	for name, in := range map[string]string{
+		"solo on text": strings.Replace(string(plain), `"muted": false,`, `"muted": false, "solo": true,`, 1),
+		"gain over 2":  strings.Replace(g, `"gain": 1.5`, `"gain": 5`, 1),
+		"gain under 0": strings.Replace(g, `"gain": 1.5`, `"gain": -1`, 1),
+	} {
+		if in == g || in == string(plain) {
+			t.Fatalf("%s: setup did not change the file", name)
+		}
+		if _, err := Load([]byte(in)); err == nil {
+			t.Errorf("%s was loaded", name)
+		}
 	}
 }
 

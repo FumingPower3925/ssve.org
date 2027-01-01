@@ -420,6 +420,176 @@
     });
   }
 
+  /* ---------- the loudest peak of a clip ---------- */
+
+  // post calls the editor from a place that may be inside one of its calls:
+  // then the call waits its turn. A call the editor refuses is dropped.
+  function post(name, ...args) {
+    const call = () => { try { go(name, ...args); } catch (e) { /* the editor is gone, or the clip is */ } };
+    if (depth > 0) later(call); else call();
+  }
+
+  // measurePeak finds the loudest sample, of 1, in the stretch of the sound
+  // of a file that a clip plays, as the film is mixed: decoded at the rate of
+  // the film, over all its channels. The editor has it (setPeak) and sets
+  // the gain of the clip to bring it to -1 dBFS. 0 says that there is no
+  // sound to measure.
+  async function peakOf(m, from, span) {
+    const Offline = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+    if (!Offline || !m || m.file.size > LISTEN_BYTES) return 0;
+    try {
+      const buffer = await new Offline(CHANNELS, 1, RATE).decodeAudioData(await m.file.arrayBuffer());
+      const i0 = Math.max(0, Math.floor((from * buffer.sampleRate) / US));
+      const i1 = Math.min(buffer.length, Math.ceil(((from + span) * buffer.sampleRate) / US));
+      let peak = 0;
+      for (let c = 0; c < buffer.numberOfChannels; c++) {
+        const data = buffer.getChannelData(c);
+        for (let i = i0; i < i1; i++) {
+          const v = data[i] < 0 ? -data[i] : data[i];
+          if (v > peak) peak = v;
+        }
+      }
+      return peak;
+    } catch (e) {
+      return 0; // no sound in it
+    }
+  }
+
+  SSVE.measurePeak = entry((clipId, assetId, from, span) => {
+    const m = media.get(bound.get(assetId));
+    peakOf(m, from, span).then((peak) => post('setPeak', String(clipId), peak));
+  });
+
+  /* ---------- recording a voice-over ---------- */
+
+  const VOICE_SECONDS = 600; // a recording ends by itself after so long
+  const VOICE_TICK = 250; // milliseconds between the times the editor is told
+  let voice = null; // the recording under way: {stream, ctx, rate, chunks, frames, timer, stopping}
+  let voiceSaving = false; // the last recording is being made into a file
+  let voiceNumber = 0; // counts the recordings, to name the next
+
+  // voiceFailed has the editor say, in its language, why nothing was recorded.
+  function voiceFailed(e) {
+    const name = e && e.name;
+    let why = 'error';
+    if (name === 'NotAllowedError' || name === 'SecurityError' || name === 'PermissionDeniedError') why = 'denied';
+    else if (name === 'NotFoundError' || name === 'DevicesNotFoundError' || name === 'OverconstrainedError') why = 'missing';
+    else if (e === 'unsupported' || e === 'empty' || e === 'busy') why = e;
+    post('voiceFailed', why, why === 'error' ? reason(e) : '');
+  }
+
+  // releaseVoice lets go of the microphone at once: the browser takes its
+  // indicator off when the last track of the stream has stopped.
+  function releaseVoice(v) {
+    clearInterval(v.timer);
+    try { if (v.proc) { v.proc.onaudioprocess = null; v.proc.disconnect(); } } catch (e) { /* already apart */ }
+    try { if (v.source) v.source.disconnect(); } catch (e) { /* already apart */ }
+    try { if (v.stream) for (const track of v.stream.getTracks()) track.stop(); } catch (e) { /* already stopped */ }
+    try { if (v.ctx && v.ctx.state !== 'closed') v.ctx.close().catch(() => {}); } catch (e) { /* already closed */ }
+  }
+
+  // wavOf writes what was recorded as a sound file of plain 16-bit samples
+  // on one channel, which every browser decodes, in the preview and for the
+  // film alike.
+  function wavOf(chunks, frames, rate) {
+    const buf = new ArrayBuffer(44 + 2 * frames), view = new DataView(buf);
+    const text = (at, s) => { for (let i = 0; i < s.length; i++) view.setUint8(at + i, s.charCodeAt(i)); };
+    text(0, 'RIFF'); view.setUint32(4, 36 + 2 * frames, true); text(8, 'WAVE'); text(12, 'fmt ');
+    view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+    view.setUint32(24, rate, true); view.setUint32(28, 2 * rate, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true);
+    text(36, 'data'); view.setUint32(40, 2 * frames, true);
+    let at = 44;
+    for (const chunk of chunks) for (let i = 0; i < chunk.length; i++, at += 2) view.setInt16(at, chunk[i], true);
+    return buf;
+  }
+
+  // startVoice asks for the microphone and records it, a block of samples
+  // at a time, until the editor says to stop.
+  async function startVoice(v) {
+    try {
+      v.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (v.stopping) throw 'empty'; // stopped while the browser was still asking
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      v.ctx = new Ctx();
+      if (v.ctx.state === 'suspended') await v.ctx.resume().catch(() => {});
+      if (v.stopping) throw 'empty';
+      v.rate = v.ctx.sampleRate;
+      v.source = v.ctx.createMediaStreamSource(v.stream);
+      v.proc = v.ctx.createScriptProcessor(4096, 1, 1);
+      v.proc.onaudioprocess = (e) => {
+        if (v.stopping) return;
+        const input = e.inputBuffer.getChannelData(0), block = new Int16Array(input.length);
+        for (let i = 0; i < input.length; i++) block[i] = Math.round(Math.max(-1, Math.min(1, input[i])) * 32767);
+        v.chunks.push(block);
+        v.frames += block.length;
+        if (v.frames >= VOICE_SECONDS * v.rate) stopVoice(v);
+      };
+      // A processor runs only while it is connected to the output; it is
+      // connected through a gain of nothing, so that the voice is not heard.
+      const quiet = v.ctx.createGain();
+      quiet.gain.value = 0;
+      v.source.connect(v.proc);
+      v.proc.connect(quiet);
+      quiet.connect(v.ctx.destination);
+      v.timer = setInterval(() => post('voiceState', true, Math.round((v.frames / v.rate) * US)), VOICE_TICK);
+    } catch (e) {
+      releaseVoice(v);
+      if (voice === v) voice = null;
+      voiceFailed(e);
+    }
+  }
+
+  // stopVoice ends the recording: the microphone is let go of, and what
+  // was heard becomes a sound file of the project.
+  async function stopVoice(v) {
+    if (v.stopping) return;
+    v.stopping = true;
+    if (!v.proc) return; // startVoice is still getting ready, and will see this
+    releaseVoice(v);
+    if (voice === v) voice = null;
+    voiceSaving = true;
+    try {
+      if (v.frames < v.rate * 0.2) throw 'empty';
+      const name = 'voiceover-' + ++voiceNumber + '.wav';
+      const file = new File([wavOf(v.chunks, v.frames, v.rate)], name, { type: 'audio/wav' });
+      const [info, hash] = await Promise.all([probe(file), fingerprint(file)]);
+      const key = 'f' + nextKey++;
+      media.set(key, { file, url: info.url, kind: 'audio', seconds: info.duration / US, sound: undefined });
+      const item = { key, name, kind: 'audio', duration: info.duration, width: 0, height: 0, size: file.size, hash, channels: 1 };
+      let taken = null;
+      try { taken = go('importVoice', JSON.stringify(item)); } catch (e) { forget(key); throw e; }
+      if (!taken || !taken.id) forget(key);
+    } catch (e) {
+      voiceFailed(e);
+    } finally {
+      voiceSaving = false;
+    }
+  }
+
+  // recordVoice is asked by the editor to start recording, or to stop. The
+  // microphone is asked for by the browser, which may refuse, and none of
+  // that can break the editor: it is told how it went, and says so.
+  SSVE.recordVoice = entry((on) => {
+    if (!on) {
+      if (voice) stopVoice(voice);
+      return '';
+    }
+    if (voice || voiceSaving) {
+      later(() => voiceFailed('busy'));
+      return '';
+    }
+    const md = navigator.mediaDevices;
+    if (!md || typeof md.getUserMedia !== 'function' || !(window.AudioContext || window.webkitAudioContext)) {
+      later(() => voiceFailed('unsupported'));
+      return '';
+    }
+    voice = { stream: null, ctx: null, rate: 48000, chunks: [], frames: 0, timer: 0, stopping: false };
+    const v = voice;
+    later(() => startVoice(v));
+    return '';
+  });
+  addEventListener('pagehide', () => { if (voice) { voice.stopping = true; releaseVoice(voice); voice = null; } });
+
   /* ---------- saving and opening ---------- */
 
   function save(name, blob) {
@@ -1090,8 +1260,9 @@
   // and how many of them sound. A test reads it; the editor never does.
   SSVE.probe = () => {
     let sounding = 0;
-    for (const p of pool.values()) if (p.el.pause && !p.el.paused && p.level > 0) sounding++;
-    return { scrubbing: !!(picture && picture.scrubbing), playing: !!(picture && picture.playing), elements: pool.size, sounding };
+    const levels = [];
+    for (const p of pool.values()) if (p.el.pause && !p.el.paused && p.level > 0) { sounding++; levels.push(Math.round(p.level * 1000) / 1000); }
+    return { scrubbing: !!(picture && picture.scrubbing), playing: !!(picture && picture.playing), elements: pool.size, sounding, levels: levels.sort((a, b) => b - a) };
   };
 
   // present shows what the editor composed for the playhead: a picture of

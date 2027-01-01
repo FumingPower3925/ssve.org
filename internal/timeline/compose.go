@@ -30,7 +30,7 @@ type VideoLayer struct {
 }
 
 // AudioLayer says which source position plays and how loud: the volume of
-// its track, less while the clip fades in or out.
+// its track times the gain of the clip, less while the clip fades in or out.
 type AudioLayer struct {
 	TrackID    string  `json:"trackId"`
 	ClipID     string  `json:"clipId"`
@@ -66,6 +66,7 @@ type Composer struct {
 	p          Project
 	assets     map[string]Asset
 	dstW, dstH int
+	solo       bool // some track is soloed: only the soloed tracks are heard
 }
 
 // NewComposer indexes p. The project value must not be modified afterwards,
@@ -78,7 +79,7 @@ func NewComposer(p Project) *Composer {
 // destination frame of width by height pixels (for example, an export whose
 // frame size was rounded to even pixels).
 func NewComposerForSize(p Project, width, height int) *Composer {
-	return &Composer{p: p, assets: p.assetIndex(), dstW: width, dstH: height}
+	return &Composer{p: p, assets: p.assetIndex(), dstW: width, dstH: height, solo: p.Soloing()}
 }
 
 // Project returns the project the composer was made for.
@@ -93,7 +94,7 @@ func (c *Composer) Frame(t Us) Frame {
 	f := Frame{T: t, Videos: []VideoLayer{}, Audio: []AudioLayer{}, Texts: []TextLayer{}}
 	// Tracks are listed top to bottom; layers are wanted bottom to top.
 	for _, tr := range slices.Backward(c.p.Tracks) {
-		audible := !tr.Muted && tr.Volume > 0
+		audible := c.p.audible(tr, c.solo)
 		if tr.Kind == TrackText {
 			for _, cl := range tr.Clips {
 				if cl.Start > t {
@@ -118,7 +119,7 @@ func (c *Composer) Frame(t Us) Frame {
 			a := c.assets[cl.AssetID]
 			if a.Kind != AssetImage {
 				s := tr.AudioSpan(i, a)
-				f.Audio = append(f.Audio, AudioLayer{TrackID: tr.ID, ClipID: cl.ID, AssetID: cl.AssetID, SourceTime: cl.SourceTime(t - cl.Start), Gain: tr.Volume * s.Level(t), Speed: cl.Speed})
+				f.Audio = append(f.Audio, AudioLayer{TrackID: tr.ID, ClipID: cl.ID, AssetID: cl.AssetID, SourceTime: cl.SourceTime(t - cl.Start), Gain: tr.Volume * cl.EffectiveGain() * s.Level(t), Speed: cl.Speed})
 			}
 		}
 	}
@@ -129,7 +130,7 @@ func (c *Composer) Frame(t Us) Frame {
 // where its clip at index i covers t: that clip alone, or, in the window of
 // a transition at either of its ends, the two clips the transition joins.
 func (c *Composer) composeVideo(f *Frame, tr Track, i int, t Us) {
-	audible := !tr.Muted && tr.Volume > 0
+	audible := c.p.audible(tr, c.solo)
 	var join Join
 	out, in := i, -1 // the outgoing and the incoming clip of a transition, when one plays
 	if j, ok := tr.JoinInto(i); ok && t < j.End() {
@@ -196,7 +197,7 @@ func (c *Composer) composeVideo(f *Frame, tr Track, i int, t Us) {
 			continue
 		}
 		src := s.In + scaleUs(t-s.Start, cl.EffectiveSpeed())
-		f.Audio = append(f.Audio, AudioLayer{TrackID: tr.ID, ClipID: cl.ID, AssetID: cl.AssetID, SourceTime: src, Gain: tr.Volume * s.Level(t), Speed: cl.Speed})
+		f.Audio = append(f.Audio, AudioLayer{TrackID: tr.ID, ClipID: cl.ID, AssetID: cl.AssetID, SourceTime: src, Gain: tr.Volume * cl.EffectiveGain() * s.Level(t), Speed: cl.Speed})
 	}
 }
 

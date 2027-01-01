@@ -41,6 +41,8 @@ type host struct {
 	lastPictureVideos  int
 	lastPicturePlaying bool
 	toolbar            editor.Toolbar
+	voice              []bool
+	peaks              []string
 }
 
 func (h *host) Present(p editor.Picture) {
@@ -62,6 +64,14 @@ func (h *host) Status(msg string)        { h.status = msg }
 func (h *host) Toolbar(t editor.Toolbar) { h.toolbar = t }
 func (h *host) Help() bool               { h.helps++; return true }
 func (h *host) ProjectChanged()          {}
+func (h *host) RecordVoice(on bool) error {
+	h.voice = append(h.voice, on)
+	return nil
+}
+func (h *host) MeasurePeak(clip, _ string, _, _ timeline.Us) error {
+	h.peaks = append(h.peaks, clip)
+	return nil
+}
 func (h *host) SaveFile(_, _ string, data []byte) error {
 	h.saved = data
 	return nil
@@ -252,7 +262,7 @@ func TestPanelsFitTheWindow(t *testing.T) {
 			if size.w == 1440 && sy != saysAll || size.w == 760 && sy < saysFit {
 				t.Errorf("%v × %v, %s: the transport says %d", size.w, size.h, l, sy)
 			}
-			rail := []string{say("Select"), say("Blade"), say("Snap"), say("Delete"), say("Add video track"), say("Add audio track")}
+			rail := []string{say("Select"), say("Blade"), say("Snap"), say("Delete"), say("Add video track"), say("Add audio track"), say("Record voice")}
 			for _, name := range append([]string{
 				say("Preview"), say("Timeline"), say("Time"), say("Go to start"), say("Step back"), say("Play"), say("Step forward"),
 				say("Fit the timeline"), say("Zoom out"), say("Zoom in"), say("Open media…"), say("Search media"), say("Kind of media"),
@@ -909,7 +919,7 @@ func TestRightClickOpensAMenu(t *testing.T) {
 	// The header of a track, and a lane beside its clips, open the menu of
 	// the track.
 	tt.RightClickAt(headerAt(t, tt, 30, laneAudio))
-	if want := []string{"Add video track", "Add audio track", "Add music track", "-", "Mute track", "Delete track"}; !slices.Equal(offered(tt), want) {
+	if want := []string{"Add video track", "Add audio track", "Add music track", "-", "Mute track", "Solo track", "Delete track"}; !slices.Equal(offered(tt), want) {
 		t.Fatalf("the menu of a track is %q", offered(tt))
 	}
 	choose("Mute track")
@@ -2615,5 +2625,142 @@ func TestMyGoSpeaksTheEditorsLanguage(t *testing.T) {
 	}
 	if got := tt.Untracked(); len(got) != 0 {
 		t.Errorf("signals read where nothing follows them: %v", got)
+	}
+}
+
+// A track is soloed by the S beside its volume in the mixer, and the mark
+// follows undo and redo.
+func TestMixerSolo(t *testing.T) {
+	tt, c, _ := window(t, Options{}, video, voice, song)
+	if tt.Checked("Solo A1") || tt.Checked("Solo Music") {
+		t.Fatal("a track starts soloed")
+	}
+	if err := tt.Click("Solo A1"); err != nil {
+		t.Fatal(err)
+	}
+	if tr, _ := c.Project().Track("audio-1"); !tr.Solo || !tt.Checked("Solo A1") || c.Status() != "A1 is soloed." {
+		t.Fatalf("solo %v, %q", tr.Solo, c.Status())
+	}
+	if err := tt.Click("Solo Music"); err != nil {
+		t.Fatal(err)
+	}
+	if tr, _ := c.Project().Track("music-1"); !tr.Solo {
+		t.Fatal("two tracks cannot be soloed together")
+	}
+	c.Undo()
+	tt.Frame()
+	if tt.Checked("Solo Music") || !tt.Checked("Solo A1") {
+		t.Fatal("the mixer does not follow undo")
+	}
+	if err := tt.Click("Solo A1"); err != nil {
+		t.Fatal(err)
+	}
+	if c.Project().Soloing() || tt.Checked("Solo A1") || c.Status() != "A1 is no longer soloed." {
+		t.Fatalf("%q", c.Status())
+	}
+	// The name of the button is said in the language spoken.
+	c.SetLanguage(i18n.DE, false)
+	tt.Frame()
+	if _, ok := tt.AccessNamed("Solo A1"); ok {
+		t.Fatal("the button is still named in English")
+	}
+	named(t, tt, "A1 solo schalten")
+}
+
+// A clip with sound has a gain slider of 0% to 200% and a Normalize button,
+// in its inspector; a picture has neither.
+func TestInspectorGainAndNormalize(t *testing.T) {
+	tt, c, h := window(t, Options{}, video, voice, photo)
+	voiceClip := clips(c, "audio-1")[0].ID
+	c.Select(voiceClip)
+	tt.Frame()
+	slider := named(t, tt, "Gain of the clip")
+	if slider.Now != 1 || slider.Min != 0 || slider.Max != maxGain {
+		t.Fatalf("the gain slider reads %v of %v to %v", slider.Now, slider.Min, slider.Max)
+	}
+	steps := func() (n int) {
+		for c.CanUndo() {
+			c.Undo()
+			n++
+		}
+		for range n {
+			c.Redo()
+		}
+		c.Select(voiceClip)
+		tt.Frame()
+		return n
+	}
+	before := steps()
+	slider = named(t, tt, "Gain of the clip")
+	b := slider.Bounds
+	y := b.Y + b.H/2
+	tt.Press(gui.Point{X: b.X + b.W/2, Y: y}, 0)
+	for _, f := range []float32{0.7, 0.8, 0.95} {
+		tt.MoveTo(gui.Point{X: b.X + b.W*f, Y: y})
+	}
+	tt.Release(gui.Point{X: b.X + b.W*0.95, Y: y})
+	_, cl, _ := c.SelectedClip()
+	if cl.Gain < 1.7 || cl.Gain > 2 || !tt.HasExactText(fmt.Sprintf("%d%%", editor.GainPercent(cl.Gain))) {
+		t.Fatalf("gain %v after dragging the slider to its end: %v", cl.Gain, tt.Texts())
+	}
+	if got := steps(); got != before+1 {
+		t.Fatalf("the drag left %d steps, want one", got-before)
+	}
+	c.Undo()
+	tt.Frame()
+	if got := named(t, tt, "Gain of the clip"); got.Now != 1 || !tt.HasExactText("100%") {
+		t.Fatalf("the slider reads %v after undo", got.Now)
+	}
+	if err := tt.Click("Normalize"); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.peaks) != 1 || h.peaks[0] != voiceClip {
+		t.Fatalf("the host was asked for %v", h.peaks)
+	}
+	c.SetPeak(voiceClip, 0.5)
+	tt.Frame()
+	if got := named(t, tt, "Gain of the clip"); got.Now < 1.78 || got.Now > 1.79 || !tt.HasExactText("178%") {
+		t.Fatalf("the slider reads %v after a normalize", got.Now)
+	}
+	// A picture has no sound to gain, a video has.
+	c.Select(clips(c, "video-1")[1].ID)
+	tt.Frame()
+	if _, ok := tt.AccessNamed("Gain of the clip"); ok {
+		t.Fatal("a picture has a gain")
+	}
+	c.Select(clips(c, "video-1")[0].ID)
+	tt.Frame()
+	named(t, tt, "Gain of the clip")
+	named(t, tt, "Normalize")
+}
+
+// The rail has a button that records a voice-over, and turns into a stop
+// button, with the time, while one is recorded.
+func TestRecordVoiceButton(t *testing.T) {
+	tt, c, h := window(t, Options{})
+	named(t, tt, "Record voice")
+	if !tt.HasExactText("Record voice") {
+		t.Fatal(tt.Texts())
+	}
+	if err := tt.Click("Record voice"); err != nil {
+		t.Fatal(err)
+	}
+	if !c.Recording() || len(h.voice) != 1 || !h.voice[0] {
+		t.Fatalf("%v %v", c.Recording(), h.voice)
+	}
+	c.SetVoice(true, 3*sec)
+	tt.Frame()
+	if !tt.HasExactText("Stop 0:03") {
+		t.Fatalf("while recording: %v", tt.Texts())
+	}
+	if err := tt.Click("Record voice"); err != nil {
+		t.Fatal(err)
+	}
+	if c.Recording() || len(h.voice) != 2 || h.voice[1] {
+		t.Fatalf("%v %v", c.Recording(), h.voice)
+	}
+	tt.Frame()
+	if !tt.HasExactText("Record voice") || tt.HasExactText("Stop 0:03") {
+		t.Fatal(tt.Texts())
 	}
 }

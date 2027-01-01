@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"github.com/FumingPower3925/ssve.org/internal/palette"
 	"image"
 	"math"
 	"strconv"
@@ -209,8 +210,8 @@ func (v *view) paintTimeline(p *gui.Painter, r gui.Rect) {
 }
 
 // paintHeader draws the header of a lane at (x, y): a bar of the colour of
-// its clips, the name of its track and, for a track that sounds, the mark
-// that mutes it, lit while it does.
+// its clips, the name of its track and, for a track that sounds, the marks
+// that solo and mute it, lit while they do.
 func (v *view) paintHeader(p *gui.Painter, x, y float32, proj timeline.Project, tr timeline.Track) {
 	p.Fill(gui.Rect{X: x + 8, Y: y + 9, W: 3, H: editor.LaneH - 18}, trackColor(tr.Kind), 1.5)
 	col := s.Palette.Text
@@ -219,12 +220,23 @@ func (v *view) paintHeader(p *gui.Painter, x, y float32, proj timeline.Project, 
 	}
 	room := float32(editor.HeaderW - 20 - 6)
 	if tr.Kind != timeline.TrackText {
-		room -= editor.MuteW
+		room -= editor.MuteW + editor.SoloW
 	}
 	title := v.shaped(v.c.TrackLabel(proj, tr.ID), trackNameSize, s.Semibold, float32(int(room)), false)
 	p.Text(title, x+19, y+(editor.LaneH-title.Height)/2, col)
 	if tr.Kind == timeline.TrackText {
 		return
+	}
+	// The mark that solos the track stands before the one that mutes it.
+	sbox := gui.Rect{X: x + editor.HeaderW - editor.MuteW - editor.SoloW + (editor.SoloW-muteBox)/2 - 2, Y: y + (editor.LaneH-muteBox)/2, W: muteBox, H: muteBox}
+	letter := v.shaped("S", 10.5, s.Semibold, muteBox, false)
+	lx, ly := sbox.X+(sbox.W-letter.Width)/2, sbox.Y+(sbox.H-letter.Height)/2
+	if tr.Solo {
+		p.Fill(sbox, s.Hex(palette.MarkTile), 3)
+		p.Text(letter, lx, ly, s.Hex(palette.MarkInk))
+	} else {
+		p.Border(sbox, s.Palette.Border, 1, 3)
+		p.Text(letter, lx, ly, s.Palette.TextMuted)
 	}
 	box := gui.Rect{X: x + editor.HeaderW - editor.MuteW + (editor.MuteW-muteBox)/2 - 2, Y: y + (editor.LaneH-muteBox)/2, W: muteBox, H: muteBox}
 	mark := gui.Rect{X: box.X + 3, Y: box.Y + 3, W: muteBox - 6, H: muteBox - 6}
@@ -262,7 +274,7 @@ func (v *view) paintClip(p *gui.Painter, cr, lanes gui.Rect, g editor.Geometry, 
 	// A clip that plays a file shows the sound of the stretch it plays: a
 	// video along its bottom, under its name, a sound in all of it.
 	sounds := cl.Overlay == nil && a.Kind != timeline.AssetImage && !cl.Freeze
-	silent := cl.Muted || tr.Muted
+	silent := cl.Muted || tr.Muted || (tr.Kind != timeline.TrackText && proj.Soloing() && !tr.Solo)
 	p.Clip(cr, round, func() {
 		if x, ok := v.c.Extra(a.ID); ok && sounds && len(x.Peaks) > 0 {
 			ink := colOnClip.Alpha(0.5)
