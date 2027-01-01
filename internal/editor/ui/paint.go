@@ -246,7 +246,7 @@ func (v *view) paintClip(p *gui.Painter, cr, lanes gui.Rect, g editor.Geometry, 
 	a, _ := proj.Asset(cl.AssetID)
 	// A clip that plays a file shows the sound of the stretch it plays: a
 	// video along its bottom, under its name, a sound in all of it.
-	sounds := cl.Overlay == nil && a.Kind != timeline.AssetImage
+	sounds := cl.Overlay == nil && a.Kind != timeline.AssetImage && !cl.Freeze
 	silent := cl.Muted || tr.Muted
 	p.Clip(cr, round, func() {
 		if x, ok := v.c.Extra(a.ID); ok && sounds && len(x.Peaks) > 0 {
@@ -254,12 +254,13 @@ func (v *view) paintClip(p *gui.Painter, cr, lanes gui.Rect, g editor.Geometry, 
 			if silent {
 				ink = colOnClip.Alpha(0.2)
 			}
+			span := cl.SourceSpan()
 			if tr.Kind == timeline.TrackVideo {
 				band := gui.Rect{X: cr.X, Y: cr.Y + cr.H - stripH - 1, W: cr.W, H: stripH + 1}
 				p.Fill(band, colShade.Alpha(0.22), 0)
-				v.paintWave(p, gui.Rect{X: cr.X, Y: band.Y + 1, W: cr.W, H: stripH - 1}, lanes, x, cl.In, cl.Duration, ink, false)
+				v.paintWave(p, gui.Rect{X: cr.X, Y: band.Y + 1, W: cr.W, H: stripH - 1}, lanes, x, cl.In, span, ink, false)
 			} else {
-				v.paintWave(p, gui.Rect{X: cr.X, Y: cr.Y + nameBand, W: cr.W, H: cr.H - nameBand - 3}, lanes, x, cl.In, cl.Duration, ink, true)
+				v.paintWave(p, gui.Rect{X: cr.X, Y: cr.Y + nameBand, W: cr.W, H: cr.H - nameBand - 3}, lanes, x, cl.In, span, ink, true)
 			}
 		}
 		v.paintFades(p, cr, g, cl)
@@ -288,12 +289,52 @@ func (v *view) paintClip(p *gui.Painter, cr, lanes gui.Rect, g editor.Geometry, 
 		l := v.shaped(name, 11, s.Medium, 0, false)
 		length := v.figure(v.c.Length(cl.Duration), 10, s.Regular)
 		mid := cr.Y + nameBand/2 + 1
-		if cl.Overlay != nil || a.Kind == timeline.AssetImage {
+		if cl.Overlay != nil || a.Kind == timeline.AssetImage || cl.Freeze {
 			mid = cr.Y + cr.H/2 // nothing under the name: it stands in the middle
 		}
-		if beside := room - length.Width - 10; beside >= min(l.Width, nameRoom) {
-			p.Text(length, to-length.Width, mid-length.Height/2, colOnClip.Alpha(0.86))
-			room = beside
+		var badge *gui.TextLayout
+		var badgeW float32
+		switch {
+		case cl.Freeze:
+			badge = v.shaped(v.t("Freeze"), 9.5, s.Semibold, 0, false)
+			badgeW = badge.Width + 8
+		case cl.Speed != 0:
+			badge = v.figure(editor.FormatSpeed(cl.Speed), 9.5, s.Semibold)
+			badgeW = badge.Width + 8
+		}
+		rightEdge := to
+		badgeReserve := float32(0)
+		if badgeW > 0 {
+			badgeReserve = badgeW + 6
+		}
+		if beside := room - length.Width - 10 - badgeReserve; beside >= min(l.Width, nameRoom) {
+			p.Text(length, rightEdge-length.Width, mid-length.Height/2, colOnClip.Alpha(0.86))
+			rightEdge -= length.Width + 8
+			room = rightEdge - from
+		}
+		if badge != nil && room >= badgeW {
+			// When too little room stays beside the badge for readable clip
+			// text, center the badge alone instead of showing a lone ellipsis.
+			if room-badgeW-6 < 24 {
+				pill := gui.Rect{X: from + (room-badgeW)/2, Y: mid - 7, W: badgeW, H: 14}
+				p.Fill(pill, colShade.Alpha(0.38), 3)
+				if cl.Freeze {
+					p.Border(pill, colOnClip.Alpha(0.45), 1, 3)
+				}
+				p.Text(badge, pill.X+4, mid-badge.Height/2, colOnClip)
+				return
+			}
+			pill := gui.Rect{X: rightEdge - badgeW, Y: mid - 7, W: badgeW, H: 14}
+			p.Fill(pill, colShade.Alpha(0.38), 3)
+			if cl.Freeze {
+				p.Border(pill, colOnClip.Alpha(0.45), 1, 3)
+			}
+			p.Text(badge, pill.X+4, mid-badge.Height/2, colOnClip)
+			rightEdge = pill.X - 6
+			room = rightEdge - from
+		}
+		if room < 14 {
+			return
 		}
 		if silent && sounds && room > 30 {
 			p.Icon(iconQuiet, gui.Rect{X: from, Y: mid - 6, W: 12, H: 12}, colOnClip.Alpha(0.86))

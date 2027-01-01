@@ -55,7 +55,13 @@
 //      look says (at the bottom left of a wide film, inside the margins of a
 //      vertical one) and as much as the fades let through, in the preview and
 //      in the film that is exported alike; a text is added from the right
-//      click on the text track; a text has no transform in the inspector.
+//      click on the text track; a text has no transform in the inspector;
+//  13. clip speed control (2x) and Freeze frame at the playhead: 2x halves
+//      duration, advances video frames and resamples audio twice as fast in
+//      both live preview and WebCodecs MP4 export, and splits cleanly with
+//      the Blade; Freeze frame inserts a 2.0s frozen segment holding the
+//      exact frozen pixel color across its full duration in preview and
+//      exported MP4, and reverses atomically with Undo.
 //
 // Any error on a page fails the check: an exception, console.error, a failed
 // or refused request, a crash of the Go program.
@@ -1785,6 +1791,109 @@ async function run() {
     await did(`s.selected === ${JSON.stringify(titleId)} && 'text-preset-0' in s.places && !('transform-fit' in s.places)`, what + ': the title to have its inspector again');
   }
 
+  /* 13. Clip speed control (2x), Blade split on sped clip, and Freeze frame at playhead. */
+  {
+    const what = 'speed';
+    const RED = [224, 0, 0], GREEN = [0, 192, 0], BLUE = [0, 0, 224];
+    const clipFile = path.join(profile, 'speed-clip.mp4');
+    fs.copyFileSync(withSound, clipFile);
+    await editor(base);
+    await setFiles('#file-input', [clipFile]);
+    await did('s.clips === 1 && s.duration >= 14900000 && s.duration <= 15200000', what + ': 15s multi-color video to be added', 60000);
+    const origClip = clipsOn(await state(), 'video-1')[0];
+    const origId = origClip.id, origDur = origClip.duration, halfDur = Math.round(origDur / 2);
+
+    // Select the clip and switch speed to 2x: duration halves.
+    await clickAt(await spot('video-1', 2 * SECOND));
+    await did(`s.selected === ${JSON.stringify(origId)} && 'speed-2' in s.places && 'speed-freeze' in s.places`, what + ': SPEED inspector controls to appear');
+    await clickAt(await named('speed-2'));
+    await did(`s.duration === ${halfDur} && s.tracks.find((t) => t.id === 'video-1').clips[0].speed === 2 && s.tracks.find((t) => t.id === 'video-1').clips[0].duration === ${halfDur}`, what + ': 2x speed to halve timeline duration');
+
+    // Live preview at 2x advances source frames twice as fast: 1.25s -> RED, 3.75s -> GREEN, 6.25s -> BLUE.
+    const preview2x = [];
+    for (const [secAt, wantCol, name] of [[1.25, RED, 'red'], [3.75, GREEN, 'green'], [6.25, BLUE, 'blue']]) {
+      await seekTo(Math.round(secAt * SECOND), what + ': seek 2x preview to ' + secAt + 's');
+      await until(`(() => { const p = ${inPage.pixel}; return !!p && ${JSON.stringify(wantCol)}.every((v, i) => Math.abs(p[i] - v) <= 60); })()`, 20000, what + ': 2x preview to show ' + name + ' at ' + secAt + 's');
+      preview2x.push(await ev(inPage.pixel));
+    }
+
+    // Export MP4 at 2x speed and verify duration, frame timing, and 2x-resampled audio (440 Hz -> 880 Hz).
+    const fastMp4 = await exportFilm(seen, '2x speed');
+    const fastDesc = describe(fastMp4);
+    await setFiles('#smoke-film', [fastMp4]);
+    const fastWatch = await ev(`${inPage.watch}([1.25, 3.75, 6.25], null, null, [[880, 0.2, 1.3], [440, 0.2, 1.3], [880, 2.0, 3.5]])`);
+    check(!!fastDesc.tracks.vide && Math.abs(fastDesc.tracks.vide.seconds - halfDur / SECOND) < 0.08, what + ': 2x exported video track: ' + JSON.stringify(fastDesc.tracks.vide));
+    check(Math.abs(fastWatch.seconds - halfDur / SECOND) < 0.2 && near(fastWatch.colors[0], RED) && near(fastWatch.colors[1], GREEN) && near(fastWatch.colors[2], BLUE),
+      what + ': 2x exported frames: ' + JSON.stringify(fastWatch.colors) + ' duration ' + fastWatch.seconds);
+    {
+      const [dblTone, origTone, afterTone] = (fastWatch.sound && fastWatch.sound.tones) || [];
+      check(dblTone > 0.12 && origTone < 0.05 && afterTone < 0.05,
+        what + ': 2x exported audio tones (880Hz early, 440Hz early, 880Hz late): ' + JSON.stringify(fastWatch.sound));
+    }
+
+    // Split the 2x clip with Blade at ~2.5s and verify both halves keep speed=2 and exact source In.
+    await toEditor();
+    await key('c', 0, `s.tool === 'blade'`, what + ': C to select Blade tool');
+    await seekTo(Math.round(2.5 * SECOND), what + ': seek to 2.5s for Blade cut');
+    const cutAt = (await state()).playhead;
+    await clickAt(await spot('video-1', cutAt));
+    await did(`s.tracks.find((t) => t.id === 'video-1').clips.length === 2`, what + ': Blade to split 2x clip');
+    {
+      const [left, right] = clipsOn(await state(), 'video-1');
+      check(left.speed === 2 && right.speed === 2 && left.duration === cutAt && right.start === cutAt && right.in === left.duration * 2,
+        what + ': split 2x clips: ' + JSON.stringify([left, right]));
+    }
+    await toEditor();
+    await key('v', 0, `s.tool === 'select'`, what + ': V to return to Select tool');
+    await key('z', CTRL, `s.tracks.find((t) => t.id === 'video-1').clips.length === 1 && s.duration === ${halfDur}`, what + ': Ctrl+Z to undo Blade split');
+
+    // Freeze frame at playhead (~3.75s, inside GREEN) inserts a 2.0s frozen segment holding GREEN.
+    await clickAt(await spot('video-1', 2 * SECOND));
+    await did(`s.selected === ${JSON.stringify(origId)}`, what + ': re-select 2x clip before freeze');
+    const freezePos = await seekTo(Math.round(3.75 * SECOND), what + ': seek to 3.75s (GREEN) for Freeze frame');
+    await clickAt(await named('speed-freeze'));
+    const frzTotal = halfDur + 2 * SECOND;
+    await did(`s.tracks.find((t) => t.id === 'video-1').clips.length === 3 && s.duration === ${frzTotal}`, what + ': Freeze frame to split and insert 2.0s freeze clip');
+    const frzClips = clipsOn(await state(), 'video-1');
+    const frz = frzClips[1];
+    check(frz.freeze === true && frz.start === freezePos && frz.duration === 2 * SECOND && frz.in === freezePos * 2 &&
+      frzClips[2].start === freezePos + 2 * SECOND && frzClips[2].speed === 2 && (await state()).selected === frz.id,
+      what + ': freeze frame layout: ' + JSON.stringify(frzClips));
+    await did(`!('speed-2' in s.places) && 'transform-fit' in s.places`, what + ': Freeze clip Inspector hides SPEED and keeps TRANSFORM');
+
+    // Live preview holds exact GREEN across the full 2.0s freeze segment and BLUE in the rippled right half.
+    const previewFreeze = [];
+    for (const [secAt, wantCol, name] of [
+      [(freezePos + 250000) / SECOND, GREEN, 'green start of freeze'],
+      [(freezePos + 1750000) / SECOND, GREEN, 'green end of freeze'],
+      [8.5, BLUE, 'blue after freeze'],
+    ]) {
+      await seekTo(Math.round(secAt * SECOND), what + ': seek freeze preview to ' + secAt + 's');
+      await until(`(() => { const p = ${inPage.pixel}; return !!p && ${JSON.stringify(wantCol)}.every((v, i) => Math.abs(p[i] - v) <= 60); })()`, 20000, what + ': freeze preview to show ' + name);
+      previewFreeze.push(await ev(inPage.pixel));
+    }
+
+    // Export MP4 with freeze frame and verify duration + exact frozen GREEN pixels across full 2.0s.
+    const frzMp4 = await exportFilm(seen, 'freeze frame');
+    const frzDesc = describe(frzMp4);
+    await setFiles('#smoke-film', [frzMp4]);
+    const tEarly = (freezePos + 250000) / SECOND, tLate = (freezePos + 1750000) / SECOND;
+    const frzWatch = await ev(`${inPage.watch}([1.25, ${tEarly}, ${tLate}, 8.5])`);
+    check(!!frzDesc.tracks.vide && Math.abs(frzDesc.tracks.vide.seconds - frzTotal / SECOND) < 0.08, what + ': freeze exported video track: ' + JSON.stringify(frzDesc.tracks.vide));
+    check(Math.abs(frzWatch.seconds - frzTotal / SECOND) < 0.2 && near(frzWatch.colors[0], RED) && near(frzWatch.colors[1], GREEN) && near(frzWatch.colors[2], GREEN) && near(frzWatch.colors[3], BLUE),
+      what + ': freeze exported frames: ' + JSON.stringify(frzWatch.colors) + ' duration ' + frzWatch.seconds);
+
+    // Undo reverses the freeze frame atomically back to the single 2x clip.
+    await toEditor();
+    await key('z', CTRL, `s.tracks.find((t) => t.id === 'video-1').clips.length === 1 && s.duration === ${halfDur} && s.tracks.find((t) => t.id === 'video-1').clips[0].speed === 2`, what + ': Ctrl+Z to undo Freeze frame');
+    results.speed = {
+      preview2x,
+      fastExported: { seconds: fastWatch.seconds, samples: fastDesc.tracks.vide?.samples, colors: fastWatch.colors, tones: fastWatch.sound?.tones },
+      previewFreeze,
+      freezeExported: { seconds: frzWatch.seconds, samples: frzDesc.tracks.vide?.samples, colors: frzWatch.colors },
+    };
+  }
+
   check(await ev(`document.getElementById('fatal').hidden`), 'the editor says it stopped');
 }
 
@@ -1836,5 +1945,5 @@ console.log(JSON.stringify(results, null, 2));
 if (process.env.SMOKE_LOGS) console.log(consoleLines.join('\n'));
 if (problems.length) console.log('ERRORS ON THE PAGES:\n  ' + [...new Set(problems)].join('\n  '));
 if (failures.length) console.log('FAILED:\n  ' + failures.join('\n  '));
-if (!problems.length && !failures.length) console.log('ok: headers, start, look, hand-over, bar, keys, malformed calls, five exports that play (four with sound, one square with text on four tracks, one cut by hand on six, a lower third and a title in two more), cancel, save, open and relink, a project of the first format, the media list, the blade, snapping, the menus, tracks, fades, a silent playhead, texts with looks, fades and backdrops, and eleven languages');
+if (!problems.length && !failures.length) console.log('ok: headers, start, look, hand-over, bar, keys, malformed calls, exports that play (with sound, square with text, cut by hand, lower third, title, 2x speed, and freeze frame), cancel, save, open and relink, a project of the first format, the media list, the blade, snapping, the menus, tracks, fades, a silent playhead, speed control, freeze frames, texts with looks, fades and backdrops, and eleven languages');
 process.exitCode = problems.length || failures.length ? 1 : 0;

@@ -183,7 +183,7 @@ func TestLoadIsStrict(t *testing.T) {
 		"future field":     strings.Replace(g, `"nextId"`, `"transitions": [], "nextId"`, 1),
 		"old fps field":    strings.Replace(g, `"fpsNum": 30`, `"fps": 30, "fpsNum": 30`, 1),
 		"asset field":      strings.Replace(g, `"kind": "image"`, `"kind": "image", "thumbnail": "x"`, 1),
-		"clip field":       strings.Replace(g, `"in": 0`, `"in": 0, "speed": 2`, 1),
+		"clip field":       strings.Replace(g, `"in": 0`, `"in": 0, "opacity": 0.5`, 1),
 		"overlay field":    strings.Replace(g, `"color": "#ffffff"`, `"color": "#ffffff", "font": "x"`, 1),
 		"track field":      strings.Replace(g, `"muted": false`, `"muted": false, "solo": true`, 1),
 		"wrong case":       strings.Replace(g, `"nextId"`, `"NextID"`, 1),

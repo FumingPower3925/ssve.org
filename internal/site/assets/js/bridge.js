@@ -586,15 +586,25 @@
 
   // drive brings an element to where the film is, playing or still. While
   // the playhead is dragged the film stands still under it: every element
-  // is paused and silent, and only follows with its picture. A sound that
+  // is paused and silent, and only follows with its picture. A frozen clip
+  // seeks once to its frozen frame and stays paused and silent. A sound that
   // is sought again and again while it plays is heard as a screech.
-  function drive(p, seconds, playing, gain) {
+  function drive(p, seconds, playing, gain, speed, freeze) {
     const el = p.el;
     if (el.tagName === 'IMG') return;
+    if (freeze) {
+      if (el.playbackRate !== 1) el.playbackRate = 1;
+      loud(p, 0, false);
+      if (!el.paused) el.pause();
+      if (Math.abs(el.currentTime - seconds) > 0.02) el.currentTime = seconds;
+      return;
+    }
+    const rate = Math.max(0.25, Math.min(4, speed || 1));
+    if (Math.abs(el.playbackRate - rate) > 0.001) el.playbackRate = rate;
     loud(p, playing ? gain : 0, playing);
     const drift = Math.abs(el.currentTime - seconds);
     if (playing) {
-      if (el.paused || drift > 0.3) el.currentTime = seconds;
+      if (el.paused || drift > Math.max(0.3, 0.3 * rate)) el.currentTime = seconds;
       if (el.paused) el.play().catch(() => {});
     } else {
       if (!el.paused) el.pause();
@@ -633,7 +643,7 @@
       const p = key ? element(key, layer.trackId, heard) : null;
       if (!p) return;
       active.add(key + '|' + layer.trackId);
-      drive(p, layer.sourceTime / US, picture.playing, gain);
+      drive(p, layer.sourceTime / US, picture.playing, gain, layer.speed || 1, !!layer.freeze);
     };
     // A video clip that is heard is one element, for its picture and sound.
     for (const v of f.videos) {
@@ -1136,19 +1146,9 @@
     });
   }
 
-  // ease is the curve of a fade (internal/timeline: Ease), and level how
-  // much of a clip of the plan sounds u seconds into it (Clip.Level): the
-  // film is mixed along the same curve the preview plays and the timeline
-  // draws.
+  // ease is the curve of a fade (internal/timeline: Ease): the film is mixed
+  // along the same curve the preview plays and the timeline draws.
   const ease = (x) => { x = Math.max(0, Math.min(1, x)); return x * x * (3 - 2 * x); };
-  function level(clip, u) {
-    const d = clip.duration / US, fi = clip.fadeIn / US, fo = clip.fadeOut / US;
-    let a = 1;
-    if (fi > 0 && u < fi) a = u / fi;
-    if (fo > 0 && d - u < fo) a = Math.min(a, (d - u) / fo);
-    return ease(a);
-  }
-  const CURVE = 200; // points of a fade's curve to the second
 
   // encodeSound mixes the sound of the film as the editor planned it, a
   // slice at a time, and encodes it. It answers the chunks and what a
@@ -1194,27 +1194,44 @@
       const total = Math.ceil((plan.durationUs * RATE) / US);
       for (let from = 0; from < total; from += SLICE) {
         check();
-        const n = Math.min(SLICE, total - from), t0 = from / RATE, t1 = (from + n) / RATE;
-        const ctx = new OfflineAudioContext(CHANNELS, n, RATE);
+        const n = Math.min(SLICE, total - from);
+        const left = new Float32Array(n), right = new Float32Array(n);
         for (const clip of plan.audio) {
-          const buffer = sources.get(clip.assetId), start = clip.start / US, end = (clip.start + clip.duration) / US;
-          if (!buffer || end <= t0 || start >= t1) continue;
-          const node = ctx.createBufferSource(), gain = ctx.createGain(), at = Math.max(start, t0), until = Math.min(end, t1);
-          node.buffer = buffer;
-          // The loudness of its track, along its fades where this slice has
-          // part of one: the curve is drawn point by point.
-          const fades = (clip.fadeIn > 0 && at - start < clip.fadeIn / US) || (clip.fadeOut > 0 && end - until < clip.fadeOut / US);
-          const points = Math.ceil((until - at) * CURVE) + 1;
-          if (fades && points >= 2 && until - at > 0.001) {
-            const curve = new Float32Array(points);
-            for (let i = 0; i < points; i++) curve[i] = clip.gain * level(clip, at - start + ((until - at) * i) / (points - 1));
-            gain.gain.setValueCurveAtTime(curve, at - t0, until - at);
-          } else gain.gain.value = clip.gain * level(clip, (at + until) / 2 - start);
-          node.connect(gain).connect(ctx.destination);
-          node.start(at - t0, clip.in / US + (at - start), until - at);
+          const buffer = sources.get(clip.assetId);
+          if (!buffer) continue;
+          const spd = clip.speed > 0 ? clip.speed : 1;
+          const cStart = Math.round((clip.start * RATE) / US);
+          const cEnd = Math.round(((clip.start + clip.duration) * RATE) / US);
+          const i0 = Math.max(from, cStart), i1 = Math.min(from + n, cEnd);
+          if (i0 >= i1) continue;
+          const srcL = buffer.getChannelData(0);
+          const srcR = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : srcL;
+          const srcLen = srcL.length;
+          const inPos = (clip.in * RATE) / US;
+          const dSec = clip.duration / US, fiSec = clip.fadeIn / US, foSec = clip.fadeOut / US;
+          for (let sample = i0; sample < i1; sample++) {
+            const dt = sample - cStart;
+            const pos = inPos + dt * spd;
+            const idx = Math.floor(pos);
+            if (idx < 0 || idx >= srcLen) continue;
+            const frac = pos - idx;
+            const next = idx + 1 < srcLen ? idx + 1 : idx;
+            const sL = srcL[idx] + (srcL[next] - srcL[idx]) * frac;
+            const sR = srcR[idx] + (srcR[next] - srcR[idx]) * frac;
+            const u = dt / RATE;
+            let a = 1;
+            if (fiSec > 0 && u < fiSec) a = u / fiSec;
+            if (foSec > 0 && dSec - u < foSec) a = Math.min(a, (dSec - u) / foSec);
+            const g = clip.gain * (a < 1 ? ease(a) : 1);
+            const o = sample - from;
+            left[o] += sL * g;
+            right[o] += sR * g;
+          }
         }
-        const mix = await ctx.startRendering();
-        const left = mix.getChannelData(0), right = mix.numberOfChannels > 1 ? mix.getChannelData(1) : left;
+        for (let i = 0; i < n; i++) {
+          if (left[i] > 1) left[i] = 1; else if (left[i] < -1) left[i] = -1;
+          if (right[i] > 1) right[i] = 1; else if (right[i] < -1) right[i] = -1;
+        }
         for (let i = 0; i < n; i += BLOCK) {
           check();
           const m = Math.min(BLOCK, n - i), data = new Float32Array(m * CHANNELS);

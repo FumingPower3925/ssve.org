@@ -39,7 +39,7 @@ func TestClipMenu(t *testing.T) {
 	c.Seek(8 * sec)
 	c.Select("")
 	items := c.Menu(g.X(4*sec), laneMid(1))
-	want := []string{MenuSplitHere, MenuSplitPlayhead, "", MenuDetach, MenuMuteClip, MenuDuplicate, "", MenuDelete}
+	want := []string{MenuSplitHere, MenuSplitPlayhead, "", MenuDetach, MenuMuteClip, MenuDuplicate, MenuFreezeFrame, "", MenuDelete}
 	if !reflect.DeepEqual(ids(items), want) {
 		t.Fatalf("menu of a video clip: %q", ids(items))
 	}
@@ -47,7 +47,7 @@ func TestClipMenu(t *testing.T) {
 		t.Fatal("a right click selects the clip it is on")
 	}
 	for id, text := range map[string]string{MenuSplitHere: "Split here", MenuSplitPlayhead: "Split at playhead", MenuDetach: "Detach audio",
-		MenuMuteClip: "Mute clip", MenuDuplicate: "Duplicate clip", MenuDelete: "Delete"} {
+		MenuMuteClip: "Mute clip", MenuDuplicate: "Duplicate clip", MenuFreezeFrame: "Freeze frame", MenuDelete: "Delete"} {
 		if label(items, id) != text {
 			t.Errorf("%s reads %q", id, label(items, id))
 		}
@@ -152,12 +152,25 @@ func TestClipMenu(t *testing.T) {
 		t.Fatal("delete")
 	}
 
-	// A video known to have no sound has none to detach or to mute.
+	// A video known to have no sound has none to detach or to mute, but can still be frozen.
 	c.Undo()
 	c.SetWaveform("a1", nil, 0)
-	if got, want := ids(c.Menu(g.X(4*sec), laneMid(1))), []string{MenuSplitHere, MenuSplitPlayhead, "", MenuDuplicate, MenuResetFades, "", MenuDelete}; !reflect.DeepEqual(got, want) {
+	if got, want := ids(c.Menu(g.X(4*sec), laneMid(1))), []string{MenuSplitHere, MenuSplitPlayhead, "", MenuDuplicate, MenuFreezeFrame, MenuResetFades, "", MenuDelete}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("menu of a silent video: %q", got)
 	}
+	// Choosing Freeze frame from the menu inserts a freeze clip and hides Freeze/Detach/Mute on it.
+	c.Seek(4 * sec)
+	if !Choose(c.Menu(g.X(4*sec), laneMid(1)), MenuFreezeFrame) {
+		t.Fatal("freeze frame menu item")
+	}
+	frz := clips(c, "video-1")[1]
+	if !frz.Freeze || frz.Start != 4*sec || frz.Duration != 2*sec {
+		t.Fatalf("freeze from menu: %+v", frz)
+	}
+	if got, want := ids(c.Menu(g.X(5*sec), laneMid(1))), []string{MenuSplitHere, "", MenuDuplicate, "", MenuDelete}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("menu of a freeze clip: %q", got)
+	}
+	c.Undo()
 	c.DetachAudio("c2")
 	if c.Status() != "This clip has no sound to detach." {
 		t.Fatal(c.Status())

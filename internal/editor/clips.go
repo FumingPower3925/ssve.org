@@ -2,6 +2,7 @@ package editor
 
 import (
 	"errors"
+	"strconv"
 
 	"github.com/FumingPower3925/ssve.org/internal/timeline"
 )
@@ -16,6 +17,9 @@ func (c *Controller) SelectedClip() (timeline.Track, timeline.Clip, bool) {
 // apart: it plays a video or a sound file. A video whose file is known to
 // have no sound in it has none either.
 func (c *Controller) Sounds(cl timeline.Clip) bool {
+	if cl.Freeze {
+		return false
+	}
 	a, ok := c.Project().Asset(cl.AssetID)
 	if !ok || cl.Overlay != nil || a.Kind == timeline.AssetImage {
 		return false
@@ -245,5 +249,108 @@ func (c *Controller) ResetTransform(id string) {
 	}
 	if c.apply(func(p timeline.Project) (timeline.Project, error) { return p.SetTransform(id, timeline.Transform{}) }) {
 		c.say("Transform reset.")
+	}
+}
+
+// FormatSpeed formats a playback speed factor as a compact label such as "0.5×" or "2×".
+func FormatSpeed(speed float64) string {
+	if speed == 0 {
+		speed = 1
+	}
+	return strconv.FormatFloat(speed, 'f', -1, 64) + "×"
+}
+
+// Speedable reports whether a clip supports playback rate changes: a non-freeze
+// video or audio clip.
+func (c *Controller) Speedable(cl timeline.Clip) bool {
+	if cl.Overlay != nil || cl.Freeze {
+		return false
+	}
+	a, ok := c.Project().Asset(cl.AssetID)
+	return ok && a.Kind != timeline.AssetImage
+}
+
+// Freezable reports whether a clip can have a freeze frame inserted: a
+// non-freeze video clip on a video track.
+func (c *Controller) Freezable(cl timeline.Clip) bool {
+	if cl.Overlay != nil || cl.Freeze {
+		return false
+	}
+	tr, _, ok := c.Project().FindClip(cl.ID)
+	if !ok || tr.Kind != timeline.TrackVideo {
+		return false
+	}
+	a, ok := c.Project().Asset(cl.AssetID)
+	return ok && a.Kind == timeline.AssetVideo
+}
+
+// SetClipSpeed changes the playback rate of a video or audio clip.
+func (c *Controller) SetClipSpeed(id string, speed float64) {
+	defer c.flush()
+	if !c.editable() {
+		return
+	}
+	_, cl, ok := c.ed.Project().FindClip(id)
+	if !ok {
+		c.tell(c.friendly(timeline.ErrNotFound))
+		return
+	}
+	if timeline.NormalizeSpeed(speed) == cl.Speed {
+		return
+	}
+	if !c.apply(func(p timeline.Project) (timeline.Project, error) { return p.SetClipSpeed(id, speed) }) {
+		return
+	}
+	c.seek(c.playhead)
+	c.say("Clip speed set to %s.", FormatSpeed(speed))
+}
+
+// FreezeFrame inserts a freeze frame in clip id at the playhead (when the
+// playhead is on the clip) or at the clip's midpoint.
+func (c *Controller) FreezeFrame(id string) {
+	defer c.flush()
+	if !c.editable() {
+		return
+	}
+	_, cl, ok := c.ed.Project().FindClip(id)
+	if !ok {
+		c.tell(c.friendly(timeline.ErrNotFound))
+		return
+	}
+	at := c.playhead
+	if at < cl.Start || at > cl.End() {
+		at = cl.Start + cl.Duration/2
+	}
+	c.freezeFrameAt(id, at)
+}
+
+// FreezeFrameAt inserts a freeze frame in clip id at timeline time at.
+func (c *Controller) FreezeFrameAt(id string, at timeline.Us) {
+	defer c.flush()
+	if !c.editable() {
+		return
+	}
+	c.freezeFrameAt(id, at)
+}
+
+func (c *Controller) freezeFrameAt(id string, at timeline.Us) {
+	var freezeID string
+	err := c.ed.Apply(func(p timeline.Project) (timeline.Project, error) {
+		q, nid, err := p.FreezeFrameAt(id, at, timeline.DefaultFreezeDuration)
+		freezeID = nid
+		return q, err
+	})
+	switch {
+	case errors.Is(err, timeline.ErrWrongTrack), errors.Is(err, timeline.ErrInvalidValue):
+		c.say("Only a video clip can be frozen.")
+	case err != nil:
+		c.tell(c.friendly(err))
+	default:
+		c.touch(ChangedProject)
+		c.selectClip(freezeID)
+		if _, cl, ok := c.ed.Project().FindClip(freezeID); ok {
+			c.seek(cl.Start)
+		}
+		c.say("Freeze frame inserted (%s).", c.Length(timeline.DefaultFreezeDuration))
 	}
 }

@@ -814,7 +814,7 @@ func TestRightClickOpensAMenu(t *testing.T) {
 		t.Fatalf("a menu shows before any click: %q", offered(tt))
 	}
 	tt.RightClickAt(timelineAt(t, tt, c, 2*sec, laneVideo))
-	if want := []string{"Split here", "Split at playhead", "-", "Detach audio", "Mute clip", "Duplicate clip", "-", "Delete"}; !slices.Equal(offered(tt), want) {
+	if want := []string{"Split here", "Split at playhead", "-", "Detach audio", "Mute clip", "Duplicate clip", "Freeze frame", "-", "Delete"}; !slices.Equal(offered(tt), want) {
 		t.Fatalf("the menu of a video clip is %q", offered(tt))
 	}
 	if c.Selected() != clips(c, "video-1")[0].ID {
@@ -1257,11 +1257,29 @@ func TestInspectorFollowsTheSelection(t *testing.T) {
 	id := clips(c, "video-1")[0].ID
 	c.Select(id)
 	tt.Frame()
-	for _, want := range []string{"CLIP", "holiday.mp4", "Track", "V1", "Start", "0:00.0 · 6.0s long", "Mute", "Off", "TRANSFORM", "Reset", "Scale", "Rotate", "0°", "Flip", "FADES", "In", "Out", "0.0s"} {
+	for _, want := range []string{"CLIP", "holiday.mp4", "Track", "V1", "Start", "0:00.0 · 6.0s long", "TRANSFORM", "Reset", "Scale", "Rotate", "0°", "Flip", "SPEED", "0.25×", "0.5×", "1×", "1.5×", "2×", "4×", "Mute audio", "Freeze frame", "FADES", "In", "Out", "0.0s"} {
 		if !tt.HasExactText(want) {
 			t.Fatalf("missing %q in the clip's inspector: %v", want, tt.Texts())
 		}
 	}
+	if !tt.Checked("1×") || tt.Checked("2×") {
+		t.Fatalf("initial speed state: 1x=%v 2x=%v", tt.Checked("1×"), tt.Checked("2×"))
+	}
+	if err := tt.Click("2×"); err != nil {
+		t.Fatal(err)
+	}
+	if _, cl, _ := c.Project().FindClip(id); cl.Speed != 2 || cl.Duration != 3*sec || !tt.Checked("2×") || tt.Checked("1×") {
+		t.Fatalf("after 2x click: %+v", cl)
+	}
+	if err := tt.Click("1×"); err != nil {
+		t.Fatal(err)
+	}
+	if _, cl, _ := c.Project().FindClip(id); cl.Speed != 0 || cl.Duration != 6*sec || !tt.Checked("1×") {
+		t.Fatalf("after 1x click: %+v", cl)
+	}
+	c.Undo()
+	c.Undo()
+	tt.Frame()
 	radioChecked := func(name string) bool {
 		for _, a := range tt.AccessAll() {
 			if a.Role == gui.RoleRadio && a.Name == name {
@@ -1297,13 +1315,13 @@ func TestInspectorFollowsTheSelection(t *testing.T) {
 	if _, cl, _ := c.Project().FindClip(id); !cl.Transform.IsZero() || !named(t, tt, "Reset transform").Disabled || !tt.HasExactText("0°") {
 		t.Fatalf("after reset: %+v", cl.Transform)
 	}
-	// Audio clips do not show video transform controls.
+	// Audio clips do not show video transform controls or Freeze frame, but do show SPEED.
 	c.ImportAssets([]editor.Media{voice})
 	audID := clips(c, "audio-1")[0].ID
 	c.Select(audID)
 	tt.Frame()
-	if tt.HasExactText("TRANSFORM") {
-		t.Fatalf("audio clip inspector shows TRANSFORM: %v", tt.Texts())
+	if tt.HasExactText("TRANSFORM") || !tt.HasExactText("SPEED") || tt.HasExactText("Freeze frame") {
+		t.Fatalf("audio clip inspector: %v", tt.Texts())
 	}
 	c.Undo() // remove voice import so the rest of the test sees the original project
 	c.Select(id)
@@ -1387,7 +1405,7 @@ func TestInspectorFollowsTheSelection(t *testing.T) {
 	if tt.Checked("Mute clip") {
 		t.Fatal("a new clip is muted")
 	}
-	if err := tt.Click("Mute clip"); err != nil || !clips(c, "video-1")[0].Muted || !tt.Checked("Mute clip") || !tt.HasExactText("On") {
+	if err := tt.Click("Mute clip"); err != nil || !clips(c, "video-1")[0].Muted || !tt.Checked("Mute clip") {
 		t.Fatalf("Mute clip: %v, %+v", err, clips(c, "video-1")[0])
 	}
 	c.Undo()
@@ -1395,11 +1413,23 @@ func TestInspectorFollowsTheSelection(t *testing.T) {
 	if tt.Checked("Mute clip") || clips(c, "video-1")[0].Muted {
 		t.Fatal("the switch did not follow undo")
 	}
-	// A picture has fades and no sound to mute; neither has a video whose
+	// Clicking Freeze frame inserts a frozen clip, selects it, shows Frozen frame badge and hides SPEED.
+	c.Seek(2 * sec)
+	tt.Frame()
+	if err := tt.Click("Freeze frame"); err != nil {
+		t.Fatal(err)
+	}
+	if v := clips(c, "video-1"); len(v) != 4 || !v[1].Freeze || !tt.HasExactText("Frozen frame") || tt.HasExactText("SPEED") || !tt.HasExactText("TRANSFORM") {
+		t.Fatalf("after Freeze frame click: clips=%d texts=%v", len(v), tt.Texts())
+	}
+	c.Undo()
+	c.Select(id)
+	tt.Frame()
+	// A picture has fades and no sound or speed; neither has a video whose
 	// file holds none.
 	c.Select(clips(c, "video-1")[1].ID)
 	tt.Frame()
-	if _, ok := tt.AccessNamed("Mute clip"); ok || !tt.HasExactText("forest.jpg") {
+	if _, ok := tt.AccessNamed("Mute clip"); ok || !tt.HasExactText("forest.jpg") || tt.HasExactText("SPEED") {
 		t.Fatalf("the inspector of a picture: %v", tt.Texts())
 	}
 	named(t, tt, "Fade in time")
@@ -2278,7 +2308,7 @@ func TestNamesHaveTheirRoom(t *testing.T) {
 		// The names of the inspector's rows have a column as wide as the
 		// longest of them.
 		column := v.nameColumn()
-		for _, key := range []string{"Track", "Start", "Mute", "In", "Out", "Size", "Position", "Align", "Color", "Backdrop"} {
+		for _, key := range []string{"Track", "Start", "In", "Out", "Size", "Position", "Align", "Color", "Backdrop"} {
 			if w := width(say(key), 12, s.Regular); w > column || column < nameMin || column > nameMax {
 				t.Errorf("%s: %q is %v wide in a column of %v", l, say(key), w, column)
 			}

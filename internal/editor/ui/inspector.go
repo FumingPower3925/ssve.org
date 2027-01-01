@@ -61,6 +61,7 @@ func (v *view) inspector(place s.Attr) {
 		gui.DynamicOn(v.subject, func(subject string) {
 			v.unname("format-")
 			v.unname("transform-")
+			v.unname("speed-")
 			v.unname("text-")
 			v.nameW = v.nameColumn()
 			gui.Column().Style(s.Of(s.Width(s.Fill), s.Padding(panelPad), s.Gap(6))).Children(func() {
@@ -92,7 +93,7 @@ const (
 // is to be cut.
 func (v *view) nameColumn() float32 {
 	w := float32(nameMin)
-	for _, name := range []string{v.t("Track"), v.t("Start"), v.t("Mute"), v.t("In"), v.t("Out"),
+	for _, name := range []string{v.t("Track"), v.t("Start"), v.t("In"), v.t("Out"),
 		v.t("Scale"), v.t("Rotate"), v.t("Flip"),
 		v.t("Size"), v.t("Position"), v.t("Align"), v.t("Color"), v.t("Backdrop")} {
 		w = max(w, v.wide(name, 12, s.Regular)+2)
@@ -387,40 +388,122 @@ func (v *view) transform() {
 	})
 }
 
+// speed shows playback rate presets (0.25x..4x), a clip mute toggle (when the
+// clip has sound), and a Freeze frame action button (for video clips).
+func (v *view) speed(cl timeline.Clip) {
+	c := v.c
+	nowSpeed := func() float64 {
+		_, cur, _ := c.SelectedClip()
+		return cur.EffectiveSpeed()
+	}
+	legend(v.t("Speed"))
+	presets := timeline.SpeedPresets()
+	labels := make([]string, len(presets))
+	for i, sp := range presets {
+		labels[i] = editor.FormatSpeed(sp)
+	}
+	each, _ := v.needs(10.5, labels)
+	gui.Row().Style(s.Of(s.Width(s.Fill), s.Gap(3))).Children(func() {
+		for i, sp := range presets {
+			rate := sp
+			lbl := labels[i]
+			on := gui.NewSignal(nowSpeed() == rate)
+			gui.Watch(func() bool { v.projectRev.Get(); return nowSpeed() == rate }, func(active, _ bool) { on.Set(active) })
+			v.name("speed-"+strconv.FormatFloat(rate, 'f', -1, 64),
+				gui.Toggle(on, "").Label(lbl).Tooltip(v.t("Playback speed")).
+					Style(s.Of(tiny, s.Padding(3, 2), s.Width(0), s.Grow(each[i]), pressedOn)).
+					OnChange(func() {
+						c.SetClipSpeed(c.Selected(), rate)
+						on.Set(nowSpeed() == rate)
+					}).
+					Children(func() {
+						gui.Text(lbl).Style(s.Of(mono, s.FontSize(10.5), s.SingleLine(true)))
+					}))
+		}
+	})
+
+	hasSound := c.Sounds(cl)
+	canFreeze := c.Freezable(cl)
+	if !hasSound && !canFreeze {
+		return
+	}
+	drawMute := func() {
+		muted := func() bool { _, cur, _ := c.SelectedClip(); return cur.Muted }
+		mute := gui.NewSignal(muted())
+		gui.Watch(func() bool { v.projectRev.Get(); return muted() }, func(on, _ bool) { mute.Set(on) })
+		v.name("speed-mute", gui.Toggle(mute, "").Label(v.t("Mute clip")).
+			Tooltip(v.t("Silence this clip alone, whatever its track plays")).
+			Style(s.Of(tiny, s.Padding(4, 7), s.Gap(4), s.NoShrink(true), pressedOn)).
+			OnChange(func() {
+				c.SetClipMute(c.Selected(), mute.Peek())
+				mute.Set(muted())
+			}).
+			Children(func() {
+				gui.Icon(func() *gui.SVG {
+					if mute.Get() {
+						return iconQuiet
+					}
+					return iconSound
+				}).Style(s.Of(s.Width(13), s.Height(13)))
+				gui.Text(v.t("Mute audio")).Style(s.Of(s.FontSize(11), s.SingleLine(true)))
+			}))
+	}
+	drawFreeze := func() {
+		v.name("speed-freeze", gui.Button("").Label(v.t("Freeze frame")).
+			Tooltip(v.t("Hold the current frame as a still clip")).
+			Style(s.Of(tiny, s.Padding(4, 7), s.Gap(4), s.NoShrink(true))).
+			OnClick(func() { c.FreezeFrame(c.Selected()) }).
+			Children(func() {
+				gui.Icon(iconFreeze).Style(s.Of(s.Width(13), s.Height(13)))
+				gui.Text(v.t("Freeze frame")).Style(s.Of(s.FontSize(11), s.SingleLine(true)))
+			}))
+	}
+	muteW := v.wide(v.t("Mute audio"), 11, s.Regular) + 34
+	freezeW := v.wide(v.t("Freeze frame"), 11, s.Regular) + 34
+	if hasSound && canFreeze && muteW+freezeW+6 <= v.sideIn {
+		gui.Row().Style(s.Of(rowStyle, s.Width(s.Fill), s.Gap(6))).Children(func() {
+			drawMute()
+			drawFreeze()
+		})
+		return
+	}
+	if hasSound {
+		gui.Row().Style(s.Of(rowStyle, s.Width(s.Fill))).Children(drawMute)
+	}
+	if canFreeze {
+		gui.Row().Style(s.Of(rowStyle, s.Width(s.Fill))).Children(drawFreeze)
+	}
+}
+
 // inspectClip is the inspector of a clip of media: what it is and where,
-// for one that sounds whether it is heard, for one with a picture how it is
-// framed, and its fades.
+// for one with a picture how it is framed, for video or audio its playback
+// speed, mute and freeze frame controls, and its fades.
 func (v *view) inspectClip() {
 	c := v.c
-	gui.Text(caps(v.t("Clip"))).Style(heading)
+	tr, cl, _ := c.SelectedClip()
+	gui.Row().Style(s.Of(rowStyle, s.Width(s.Fill))).Children(func() {
+		gui.Text(caps(v.t("Clip"))).Style(heading)
+		if cl.Freeze {
+			gui.Spacer()
+			gui.Row().Style(s.Of(rowStyle, s.Gap(4), s.Padding(2, 6), s.Radius(3),
+				s.Background(s.Palette.Accent.Alpha(0.14)), s.BorderWidth(1), s.BorderColor(s.Palette.Accent), s.NoShrink(true))).Children(func() {
+				gui.Icon(iconFreeze).Style(s.Of(s.Width(11), s.Height(11), s.TextColor(s.Palette.Accent)))
+				gui.Text(v.t("Frozen frame")).Style(s.Of(s.FontSize(10.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Accent), s.SingleLine(true)))
+				gui.Text(editor.FormatTime(cl.In)).Style(s.Of(mono, s.FontSize(10), s.TextColor(s.Palette.TextMuted), s.SingleLine(true)))
+			})
+		}
+	})
 	gui.Text(func() string {
-		_, cl := v.selectedClip()
-		return v.clipName(c.Project(), cl)
+		_, cur := v.selectedClip()
+		return v.clipName(c.Project(), cur)
 	}).Style(s.Of(s.FontSize(13), s.FontWeight(s.Semibold), s.SingleLine(true), s.Width(s.Fill))).TooltipTruncated()
 	v.fact(v.t("Track"), func() string { tr, _ := v.selectedClip(); return c.TrackLabel(c.Project(), tr.ID) })
 	v.when()
-	if tr, cl, _ := c.SelectedClip(); c.Sounds(cl) {
-		muted := func() bool { _, cl, _ := c.SelectedClip(); return cl.Muted }
-		mute := gui.NewSignal(muted())
-		gui.Watch(func() bool { v.projectRev.Get(); return muted() }, func(on, _ bool) { mute.Set(on) })
-		v.field(v.t("Mute"), func() {
-			gui.Switch(mute, "").Label(v.t("Mute clip")).Tooltip(v.t("Silence this clip alone, whatever its track plays")).
-				OnChange(func() {
-					c.SetClipMute(c.Selected(), mute.Peek())
-					mute.Set(muted())
-				})
-			gui.Text(func() string {
-				if mute.Get() {
-					return v.t("On")
-				}
-				return v.t("Off")
-			}).Style(small)
-		})
-		if tr.Kind == timeline.TrackVideo {
-			v.transform()
-		}
-	} else if tr.Kind == timeline.TrackVideo {
+	if tr.Kind == timeline.TrackVideo {
 		v.transform()
+	}
+	if c.Speedable(cl) {
+		v.speed(cl)
 	}
 	v.fades()
 	gui.Box().Style(hairline)

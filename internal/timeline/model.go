@@ -186,6 +186,12 @@ type Clip struct {
 	FadeOut Us `json:"fadeOut,omitzero"`
 	// Muted silences the clip's own sound, whatever its track plays.
 	Muted bool `json:"muted,omitzero"`
+	// Speed is the playback rate of a video or audio clip (0.25..4). Zero
+	// means normal 1x speed and is omitted in JSON.
+	Speed float64 `json:"speed,omitzero"`
+	// Freeze holds the single video frame at In across Duration with zero
+	// audio. Only a video clip on a video track may have it.
+	Freeze bool `json:"freeze,omitzero"`
 	// Transform frames a video or image clip inside the film (fit or fill,
 	// quarter-turn rotation, horizontal/vertical flip). It is omitted when
 	// left at the default.
@@ -317,6 +323,7 @@ func (p *Project) Normalize() {
 		}
 		for j := range p.Tracks[i].Clips {
 			p.Tracks[i].Clips[j].Transform = p.Tracks[i].Clips[j].Transform.Normalized()
+			p.Tracks[i].Clips[j].Speed = NormalizeSpeed(p.Tracks[i].Clips[j].Speed)
 		}
 		sortClips(&p.Tracks[i])
 	}

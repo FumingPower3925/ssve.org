@@ -33,6 +33,8 @@ const (
 	opAddTrack
 	opRemoveTrack
 	opSetTransform
+	opSetClipSpeed
+	opFreezeFrame
 	opCount
 )
 
@@ -131,6 +133,12 @@ func run(p timeline.Project, op, a, b, c byte) (timeline.Project, error) {
 		scale := []timeline.ScaleMode{timeline.ScaleFit, timeline.ScaleFill, "fit", "bogus"}[b&3]
 		rot := []int{0, 90, 180, 270, 45}[int(b>>2)%5]
 		return p.SetTransform(pick(clips, a), timeline.Transform{Scale: scale, Rotation: rot, FlipH: c&1 != 0, FlipV: c&2 != 0})
+	case opSetClipSpeed:
+		sp := []float64{0.25, 0.5, 1, 1.5, 2, 4, 0, 8}[b%8]
+		return p.SetClipSpeed(pick(clips, a), sp)
+	case opFreezeFrame:
+		q, _, err := p.FreezeFrameAt(pick(clips, a), timeline.Us(b)*quarter, timeline.Us(c%25)*tenth)
+		return q, err
 	}
 	return p, nil
 }
@@ -192,6 +200,15 @@ func FuzzCommandsKeepInvariants(f *testing.F) {
 		opDetachAudio, 1, 0, 0, opSetClipMute, 2, 1, 0, opDuplicateClip, 0, 0, 0, opSplitClip, 1, 10, 0,
 		opTrimClip, 1, 1, 0xce, opAddTrack, 1, 0, 0, opMoveClipToTrack, 2, 3, 4, opRemoveTrack, 0, 0, 0,
 		opUndo, 0, 0, 0, opRemoveTrack, 2, 0, 0, opRemoveTrack, 2, 0, 0, opDetachAudio, 0, 0, 0, opUndo, 0, 0, 0, opRedo, 0, 0, 0,
+	})
+
+	// Speed changes, trims, splits, detach audio, and freeze frames with ripple + undo/redo.
+	f.Add([]byte{
+		opAddAsset, 0, 100, 1, opAddAsset, 2, 60, 2,
+		opAddClip, 1, 0, 0, opAddClip, 2, 1, 0,
+		opSetClipSpeed, 0, 4, 0, opTrimClip, 0, 0, 5, opSplitClip, 0, 6, 0,
+		opFreezeFrame, 0, 3, 20, opTrimClip, 1, 1, 0xf6, opSetClipSpeed, 2, 1, 0,
+		opDetachAudio, 2, 0, 0, opUndo, 0, 0, 0, opUndo, 0, 0, 0, opRedo, 0, 0, 0,
 	})
 
 	f.Fuzz(func(t *testing.T, program []byte) {

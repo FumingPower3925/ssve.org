@@ -35,6 +35,7 @@ const (
 	MenuDetach        = "detach-audio"
 	MenuMuteClip      = "mute-clip"
 	MenuDuplicate     = "duplicate"
+	MenuFreezeFrame   = "freeze-frame"
 	MenuResetFades    = "reset-fades"
 	MenuDelete        = "delete"
 	MenuAddText       = "add-text"
@@ -120,6 +121,15 @@ func (c *Controller) clipMenu(p timeline.Project, id string, at timeline.Us) []M
 		items = append(items, MenuItem{ID: MenuMuteClip, Label: label, run: func() { c.SetClipMute(id, !cl.Muted) }})
 	}
 	items = append(items, MenuItem{ID: MenuDuplicate, Label: c.T("Duplicate clip"), run: func() { c.Duplicate(id) }})
+	if c.Freezable(cl) {
+		freezeAt := at
+		if head := c.playhead; head >= cl.Start && head <= cl.End() {
+			freezeAt = head
+		} else if freezeAt < cl.Start || freezeAt > cl.End() {
+			freezeAt = cl.Start + cl.Duration/2
+		}
+		items = append(items, MenuItem{ID: MenuFreezeFrame, Label: c.T("Freeze frame"), run: func() { c.FreezeFrameAt(id, freezeAt) }})
+	}
 	if in, out := cl.Fades(); in > 0 || out > 0 {
 		items = append(items, MenuItem{ID: MenuResetFades, Label: c.T("Reset fades"), run: func() { c.ResetFades(id) }})
 	}

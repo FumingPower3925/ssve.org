@@ -15,6 +15,8 @@ type VideoLayer struct {
 	// SourceTime is the position in the source asset (0 for images).
 	SourceTime Us        `json:"sourceTime"`
 	Alpha      float64   `json:"alpha"`
+	Speed      float64   `json:"speed,omitzero"`
+	Freeze     bool      `json:"freeze,omitzero"`
 	Transform  Transform `json:"transform,omitzero"`
 	// SrcWidth, SrcHeight and Matrix hold the affine placement computed by
 	// Place when the source asset's dimensions are known.
@@ -31,6 +33,7 @@ type AudioLayer struct {
 	AssetID    string  `json:"assetId"`
 	SourceTime Us      `json:"sourceTime"`
 	Gain       float64 `json:"gain"`
+	Speed      float64 `json:"speed,omitzero"`
 }
 
 // TextLayer is a text overlay at its faded opacity.
@@ -102,7 +105,7 @@ func (c *Composer) Frame(t Us) Frame {
 		if !ok {
 			continue
 		}
-		src, level := cl.In+(t-cl.Start), cl.Level(t)
+		src, level := cl.SourceTime(t-cl.Start), cl.Level(t)
 		asset := c.assets[cl.AssetID]
 		image := asset.Kind == AssetImage
 		if tr.Kind == TrackVideo {
@@ -111,7 +114,7 @@ func (c *Composer) Frame(t Us) Frame {
 			}
 			vl := VideoLayer{
 				TrackID: tr.ID, ClipID: cl.ID, AssetID: cl.AssetID, Image: image,
-				SourceTime: src, Alpha: level, Transform: cl.Transform,
+				SourceTime: src, Alpha: level, Speed: cl.Speed, Freeze: cl.Freeze, Transform: cl.Transform,
 			}
 			if asset.Width > 0 && asset.Height > 0 && c.dstW > 0 && c.dstH > 0 {
 				m := Place(float64(asset.Width), float64(asset.Height), float64(c.dstW), float64(c.dstH), cl.Transform).Matrix
@@ -119,8 +122,8 @@ func (c *Composer) Frame(t Us) Frame {
 			}
 			f.Videos = append(f.Videos, vl)
 		}
-		if audible && !image && !cl.Muted {
-			f.Audio = append(f.Audio, AudioLayer{TrackID: tr.ID, ClipID: cl.ID, AssetID: cl.AssetID, SourceTime: src, Gain: tr.Volume * level})
+		if audible && !image && !cl.Muted && !cl.Freeze {
+			f.Audio = append(f.Audio, AudioLayer{TrackID: tr.ID, ClipID: cl.ID, AssetID: cl.AssetID, SourceTime: src, Gain: tr.Volume * level, Speed: cl.Speed})
 		}
 	}
 	return f

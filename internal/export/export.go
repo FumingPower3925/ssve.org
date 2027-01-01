@@ -42,6 +42,7 @@ type AudioClip struct {
 	Gain     float64     `json:"gain"`
 	FadeIn   timeline.Us `json:"fadeIn"`
 	FadeOut  timeline.Us `json:"fadeOut"`
+	Speed    float64     `json:"speed,omitzero"`
 }
 
 // Video is the encoded video as its encoder describes it.
@@ -146,13 +147,40 @@ func (s *Session) AudioPlan() []AudioClip {
 			continue
 		}
 		for _, c := range t.Clips {
-			if a, ok := p.Asset(c.AssetID); !ok || a.Kind == timeline.AssetImage || c.Muted {
+			if a, ok := p.Asset(c.AssetID); !ok || a.Kind == timeline.AssetImage || c.Muted || c.Freeze {
 				continue
 			}
-			plan = append(plan, AudioClip{AssetID: c.AssetID, Start: c.Start, In: c.In, Duration: c.Duration, Gain: t.Volume, FadeIn: c.FadeIn, FadeOut: c.FadeOut})
+			plan = append(plan, AudioClip{AssetID: c.AssetID, Start: c.Start, In: c.In, Duration: c.Duration, Gain: t.Volume, FadeIn: c.FadeIn, FadeOut: c.FadeOut, Speed: c.Speed})
 		}
 	}
 	return plan
+}
+
+// ResampleAudio resamples mono PCM samples at playback rate speed using linear
+// interpolation, matching the browser export audio mixdown. At 2x, output length
+// is halved and samples advance twice as fast; at 0.5x, output length doubles.
+func ResampleAudio(src []float32, speed float64) []float32 {
+	if len(src) == 0 {
+		return []float32{}
+	}
+	if !timeline.ValidSpeed(speed) || speed == 1 {
+		out := make([]float32, len(src))
+		copy(out, src)
+		return out
+	}
+	n := max(1, int(math.Round(float64(len(src))/speed)))
+	out := make([]float32, n)
+	for i := range n {
+		pos := float64(i) * speed
+		idx := int(math.Floor(pos))
+		if idx >= len(src) {
+			break
+		}
+		next := min(idx+1, len(src)-1)
+		frac := float32(pos - float64(idx))
+		out[i] = src[idx] + (src[next]-src[idx])*frac
+	}
+	return out
 }
 
 // rate picks the video track's timescale and the length of a frame in it,

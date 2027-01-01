@@ -206,8 +206,8 @@ func (p Project) checkClip(t Track, c Clip, assets map[string]Asset) error {
 		if c.Overlay == nil || c.AssetID != "" || c.In != 0 {
 			return fmt.Errorf("%w: a text clip has an overlay and no media", ErrInvalidValue)
 		}
-		if c.FadeIn != 0 || c.FadeOut != 0 || c.Muted {
-			return fmt.Errorf("%w: a text clip keeps its fades in its overlay, and has no sound to mute", ErrInvalidValue)
+		if c.FadeIn != 0 || c.FadeOut != 0 || c.Muted || c.Speed != 0 || c.Freeze {
+			return fmt.Errorf("%w: a text clip keeps its fades in its overlay, and has no sound, speed or freeze", ErrInvalidValue)
 		}
 		if !c.Transform.IsZero() {
 			return fmt.Errorf("%w: only a video or image clip can be transformed", ErrInvalidValue)
@@ -233,8 +233,28 @@ func (p Project) checkClip(t Track, c Clip, assets map[string]Asset) error {
 	if !Fits(t.Kind, a.Kind) {
 		return fmt.Errorf("%s on a %s track: %w", a.Kind, t.Kind, ErrWrongTrack)
 	}
+	if c.Freeze {
+		if t.Kind != TrackVideo || a.Kind != AssetVideo {
+			return fmt.Errorf("%w: only a video clip can be frozen", ErrInvalidValue)
+		}
+		if c.Speed != 0 {
+			return fmt.Errorf("%w: a frozen clip has no playback speed", ErrInvalidValue)
+		}
+		if c.Muted {
+			return fmt.Errorf("%w: a frozen clip has no sound to mute", ErrInvalidValue)
+		}
+		if c.In > a.Duration {
+			return fmt.Errorf("%w: freeze frame runs past the end of its source", ErrOutOfRange)
+		}
+		return nil
+	}
+	if c.Speed != 0 {
+		if !sourceBound(t.Kind, a) || !ValidSpeed(c.Speed) {
+			return fmt.Errorf("%w: clip speed %v", ErrInvalidValue, c.Speed)
+		}
+	}
 	if sourceBound(t.Kind, a) {
-		if c.In+c.Duration > a.Duration {
+		if c.In+c.SourceSpan() > a.Duration {
 			return fmt.Errorf("%w: runs past the end of its source", ErrOutOfRange)
 		}
 	} else if c.In != 0 {
