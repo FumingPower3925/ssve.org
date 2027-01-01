@@ -159,6 +159,11 @@ const editorRules = `html,body{height:100%;overflow:hidden}body{display:flex;fle
 #foot{display:flex;flex:none;align-items:center;gap:16px;min-height:26px;padding:0 20px 8px;font-size:12px;color:var(--mut)}
 #status{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 #autosave{display:inline-flex;align-items:center;gap:6px;white-space:nowrap;font:12px/1.4 MONO;color:var(--mut)}
+#agent{display:inline-flex;align-items:center;gap:4px 14px;white-space:nowrap}
+.agent-opt{display:inline-flex;align-items:center;gap:6px;cursor:pointer}.agent-opt input{margin:0;accent-color:var(--acc)}.agent-opt:hover{color:var(--fg)}
+#agent-badge{display:inline-flex;align-items:center;gap:6px;color:var(--fg)}
+#agent-badge::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--acc);animation:agent-pulse 1s ease-in-out infinite}
+@keyframes agent-pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.35;transform:scale(.7)}}
 #autosave-dot{width:6px;height:6px;border-radius:50%;background:var(--strong);flex:none}
 #autosave[data-state=saved] #autosave-dot{background:var(--ok)}
 #autosave[data-state=saving] #autosave-dot{background:var(--acc)}

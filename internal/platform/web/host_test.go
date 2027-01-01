@@ -3,6 +3,7 @@
 package web
 
 import (
+	json "encoding/json/v2"
 	"slices"
 	"strings"
 	"syscall/js"
@@ -124,7 +125,7 @@ func TestHostStartsInOrder(t *testing.T) {
 		t.Fatalf("the page was called before Ready: %v", p.calls)
 	}
 	api := js.Global().Get("SSVEGo")
-	want := []string{"addAssets", "command", "exportBegin", "exportCompose", "importSubtitles", "importVoice", "importWords", "inspectProject", "loadProject", "muxAbort", "muxAudio", "muxBegin", "muxFinish", "muxVideo", "notify", "projectJSON", "refuseProject", "restoreProject", "setFormat", "setLanguage", "setPeak", "setThumb", "setWaveform", "soundPlan", "state", "voiceFailed", "voiceState"}
+	want := []string{"addAssets", "agent", "agentCatalog", "command", "exportBegin", "exportCompose", "importSubtitles", "importVoice", "importWords", "inspectProject", "loadProject", "muxAbort", "muxAudio", "muxBegin", "muxFinish", "muxVideo", "notify", "projectJSON", "refuseProject", "restoreProject", "setFormat", "setLanguage", "setPeak", "setThumb", "setWaveform", "soundPlan", "state", "voiceFailed", "voiceState"}
 	keys := js.Global().Get("Object").Call("keys", api)
 	var got []string
 	for i := range keys.Length() {
@@ -562,6 +563,7 @@ func TestMalformedCallsAreRefused(t *testing.T) {
 	nan := js.Global().Get("NaN")
 	f64 := js.Global().Get("Float64Array").New(2)
 	calls := map[string][][]any{
+		"agent":       {{}, {"get_project"}, {7, "{}"}, {"get_project", 7}, {"get_project", js.Null()}, {"get_project", obj(`{}`)}, {strings.Repeat("x", 65), "{}"}, {"get_project", strings.Repeat("x", maxAgent+1)}},
 		"command":     {{}, {7}, {js.Null()}, {"no-such-command"}, {strings.Repeat("x", 33)}, {obj(`{}`)}},
 		"notify":      {{}, {1}, {strings.Repeat("x", maxMessage+1)}, {js.Undefined()}},
 		"setFormat":   {{}, {1080}, {"1080", 1920}, {1080, "1920"}, {1080.5, 1920}, {1080, 1919.5}, {0, 0}, {1080, 0}, {-1080, 1920}, {1080, nan}, {1e9, 1e9}, {js.Null(), 1080}},
@@ -636,6 +638,45 @@ func TestMalformedCallsAreRefused(t *testing.T) {
 	}
 }
 
+// TestAgentThroughTheBridge: the page lists the tools an agent may be
+// offered and runs one as JSON; what a tool refuses is an answer with a
+// code, not an exception.
+func TestAgentThroughTheBridge(t *testing.T) {
+	_, c, _ := open(t)
+	var list []struct {
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal([]byte(ok(t, "agentCatalog", 1, "ignored").String()), &list); err != nil || len(list) < 25 {
+		t.Fatalf("the catalog: %d tools, %v", len(list), err)
+	}
+	answer := func(tool, args string) map[string]any {
+		t.Helper()
+		var m map[string]any
+		if err := json.Unmarshal([]byte(ok(t, "agent", tool, args).String()), &m); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	ok(t, "addAssets", media)
+	before := c.Revision()
+	m := answer("add_text", `{"text":"Hello"}`)
+	if m["ok"] != true || c.Revision() != before+1 || m["revision"] != float64(before+1) {
+		t.Fatalf("add_text: %v, revision %d", m, c.Revision())
+	}
+	if m := answer("no_such_tool", `{}`); m["ok"] != false {
+		t.Errorf("an unknown tool: %v", m)
+	}
+	if m := answer("undo", `{}`); m["ok"] != true || c.Revision() != before {
+		t.Errorf("undo: %v", m)
+	}
+	if m := answer("undo", `{}`); m["ok"] != false {
+		t.Errorf("the agent took back what it did not make: %v", m)
+	}
+	if m := answer("get_project", `{}`); m["ok"] != true {
+		t.Errorf("get_project: %v", m)
+	}
+}
+
 // TestAPanicIsAnError: whatever goes wrong inside a call, the page gets an
 // error and the program lives.
 func TestAPanicIsAnError(t *testing.T) {
@@ -648,7 +689,7 @@ func TestAPanicIsAnError(t *testing.T) {
 		js.Global().Delete("SSVEGo")
 	})
 	for name, args := range map[string][]any{
-		"command": {"play"}, "state": nil, "notify": {"x"}, "addAssets": {"[]"}, "projectJSON": nil, "restoreProject": {u8([]byte("{}")...)}, "exportBegin": nil, "muxAbort": {"export-1"}, "exportCompose": {"export-1", 0},
+		"agent": {"get_project", "{}"}, "command": {"play"}, "state": nil, "notify": {"x"}, "addAssets": {"[]"}, "projectJSON": nil, "restoreProject": {u8([]byte("{}")...)}, "exportBegin": nil, "muxAbort": {"export-1"}, "exportCompose": {"export-1", 0},
 		"setFormat": {1080, 1080}, "setLanguage": {"es"}, "setWaveform": {"a1", u8(1), 50}, "setThumb": {"a1", 1, 1, u8(1, 2, 3, 4)},
 	} {
 		if _, err := ask(t, name, args...); !strings.HasPrefix(err, "internal error in "+name+": ") {

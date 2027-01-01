@@ -111,6 +111,11 @@ type Controller struct {
 	session  *export.Session // the export under way, if any
 	sessions int             // how many were begun, to name the next
 
+	// agentRevs holds the revisions of the project an AI agent made (see
+	// AgentCall), so that the agent may take back its own changes and only
+	// those.
+	agentRevs map[uint64]bool
+
 	comp     *timeline.Composer // of the project on show; nil when it changed
 	pending  Change
 	listener func(Change)
@@ -261,6 +266,11 @@ func (c *Controller) Toolbar() Toolbar {
 	return Toolbar{CanUndo: free && c.CanUndo(), CanRedo: free && c.CanRedo()}
 }
 
+// Revision identifies the project as it is now among all the editor has held
+// (see timeline.Editor.Revision): a tool that reads the project and later
+// edits it can tell whether somebody changed it in between.
+func (c *Controller) Revision() uint64 { return c.ed.Revision() }
+
 // Dirty reports whether the project has changes that were not saved.
 func (c *Controller) Dirty() bool { return c.ed.Revision() != c.saved }
 
@@ -281,8 +291,11 @@ func (c *Controller) Missing() []timeline.Asset {
 
 // State is a summary of the editor for the page around it.
 type State struct {
-	Dirty     bool `json:"dirty"`
-	Exporting bool `json:"exporting"`
+	// Revision is Controller.Revision: it changes with every change of the
+	// project, and comes back with undo and redo.
+	Revision  uint64 `json:"revision"`
+	Dirty     bool   `json:"dirty"`
+	Exporting bool   `json:"exporting"`
 	// Recording says that a voice-over is being recorded, for VoiceSeconds.
 	Recording    bool        `json:"recording"`
 	VoiceSeconds float64     `json:"voiceSeconds"`
@@ -345,7 +358,7 @@ type TrackState struct {
 func (c *Controller) State() State {
 	p := c.ed.Project()
 	s := State{
-		Dirty: c.Dirty(), Exporting: c.Exporting(), Recording: c.recording, VoiceSeconds: float64(c.voiceFor) / float64(timeline.Second), Playing: c.playing, CanUndo: c.CanUndo(), CanRedo: c.CanRedo(),
+		Revision: c.ed.Revision(), Dirty: c.Dirty(), Exporting: c.Exporting(), Recording: c.recording, VoiceSeconds: float64(c.voiceFor) / float64(timeline.Second), Playing: c.playing, CanUndo: c.CanUndo(), CanRedo: c.CanRedo(),
 		CanSplit: c.CanSplit(), CanDelete: c.CanDelete(),
 		Playhead: c.playhead, Duration: p.Duration(), Selected: c.selected,
 		Assets: len(p.Assets), Clips: p.ClipCount(), Captions: c.CaptionCount(), Width: p.Width, Height: p.Height, Missing: []string{}, Status: c.status,

@@ -28,6 +28,7 @@ const (
 	maxMessage  = 4 << 10  // a status message
 	maxConfig   = 1 << 20  // a decoder configuration
 	maxBatch    = 1 << 22  // numbers in one batch of chunk sizes
+	maxAgent    = 1 << 20  // the arguments of one call of an AI agent's tool, as JSON
 )
 
 var errArgs = errors.New("invalid arguments")
@@ -203,6 +204,25 @@ func (h *Host) register() {
 			return nil, err
 		}
 		return nil, c.Command(name)
+	})
+	// agentCatalog() lists the tools an AI agent may be offered, as JSON. It
+	// reads nothing of the project.
+	on("agentCatalog", func([]js.Value) (any, error) { return string(editor.AgentCatalog()), nil })
+	// agent(tool, argumentsJSON) runs one tool of an AI agent and answers
+	// with JSON: {ok: true, …} or {ok: false, error: {code, message}}. What a
+	// tool refuses is an answer, not an exception: only a call that is not
+	// a call is an error. The page offers the tools only to a browser the user
+	// let an agent work in.
+	on("agent", func(a []js.Value) (any, error) {
+		tool, err := argString(a, 0, 64)
+		if err != nil {
+			return nil, err
+		}
+		args, err := argString(a, 1, maxAgent)
+		if err != nil {
+			return nil, err
+		}
+		return string(c.AgentCall(tool, []byte(args))), nil
 	})
 	// state() summarizes the editor: dirty, exporting, what is missing…
 	on("state", func([]js.Value) (any, error) { return toJS(c.State()) })

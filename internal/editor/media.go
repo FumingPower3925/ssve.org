@@ -345,21 +345,27 @@ func (c *Controller) exportable() string {
 // Export asks the host to make the film.
 func (c *Controller) Export() {
 	defer c.flush()
+	if why := c.exportRequest(); why != "" {
+		c.tell(why)
+	}
+}
+
+// exportRequest has the host offer to export the film, and answers in the
+// language of the editor why it did not, or "" when it did.
+func (c *Controller) exportRequest() string {
 	if c.session != nil {
-		c.say("An export is already running.")
-		return
+		return c.T("An export is already running.")
 	}
 	if c.recording {
-		c.say("Stop the recording before exporting.")
-		return
+		return c.T("Stop the recording before exporting.")
 	}
 	if msg := c.exportable(); msg != "" {
-		c.tell(msg)
-		return
+		return msg
 	}
 	if err := c.host.Export(); err != nil {
-		c.tell(c.sentence(err))
+		return c.sentence(err)
 	}
+	return ""
 }
 
 // Snapshot asks the host to save the frame under the playhead as a PNG. A

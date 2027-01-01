@@ -42,9 +42,9 @@ type Parts struct {
 // changes from build to build has the hash of its content in its name, or
 // after it where the name is one that others ask for (/favicon.ico).
 type refs struct {
-	wasm, wasmExec, bridge, landing, theme, lang string
-	favicon, icon, touch, og, manifest           string
-	demoHero, demoCaptions, demoExport           string
+	wasm, wasmExec, bridge, webmcp, landing, theme, lang string
+	favicon, icon, touch, og, manifest                   string
+	demoHero, demoCaptions, demoExport                   string
 	// The speech recognizer of the editor's auto-captions: the worker that
 	// runs it, its WebAssembly, and the list of the language packs it is
 	// given (which are not part of the site).
@@ -122,7 +122,7 @@ func Files(in Parts) (map[string][]byte, error) {
 		return nil, errors.New("site: the editor, its wasm_exec.js and the license notices are all needed")
 	}
 	static := map[string][]byte{}
-	for _, name := range []string{"js/bridge.js", "js/asr-worker.js", "asr/tinyasr.wasm", "asr/models.json", "js/landing.js", "js/theme.js", "js/lang.js", "_headers", "robots.txt", "sitemap.xml", "icon.svg", "manifest.webmanifest", "demo-hero.gif", "demo-captions.gif", "demo-export.gif"} {
+	for _, name := range []string{"js/bridge.js", "js/webmcp.js", "js/asr-worker.js", "asr/tinyasr.wasm", "asr/models.json", "js/landing.js", "js/theme.js", "js/lang.js", "_headers", "robots.txt", "sitemap.xml", "icon.svg", "manifest.webmanifest", "demo-hero.gif", "demo-captions.gif", "demo-export.gif"} {
 		b, err := asset(name)
 		if err != nil {
 			return nil, err
@@ -142,6 +142,7 @@ func Files(in Parts) (map[string][]byte, error) {
 		wasm:         "/editor/" + hashed("ssve", ".wasm", in.Wasm),
 		wasmExec:     "/editor/" + hashed("wasm_exec", ".js", in.WasmExec),
 		bridge:       "/editor/" + hashed("bridge", ".js", static["js/bridge.js"]),
+		webmcp:       "/editor/" + hashed("webmcp", ".js", static["js/webmcp.js"]),
 		landing:      "/" + hashed("landing", ".js", static["js/landing.js"]),
 		asrWorker:    "/editor/" + hashed("asr-worker", ".js", static["js/asr-worker.js"]),
 		asrWasm:      "/editor/" + hashed("tinyasr", ".wasm", static["asr/tinyasr.wasm"]),
@@ -180,6 +181,7 @@ func Files(in Parts) (map[string][]byte, error) {
 		r.wasm[1:]:             in.Wasm,
 		r.wasmExec[1:]:         in.WasmExec,
 		r.bridge[1:]:           static["js/bridge.js"],
+		r.webmcp[1:]:           static["js/webmcp.js"],
 		r.asrWorker[1:]:        static["js/asr-worker.js"],
 		r.asrWasm[1:]:          static["asr/tinyasr.wasm"],
 		r.asrModels[1:]:        static["asr/models.json"],

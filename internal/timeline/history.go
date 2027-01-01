@@ -101,6 +101,24 @@ func pop(s *[]state) state {
 	return p
 }
 
+// PeekUndoRevision is the revision that Undo would bring back, without
+// undoing anything; ok is false when there is nothing to undo.
+func (e *Editor) PeekUndoRevision() (rev uint64, ok bool) {
+	if len(e.undo) == 0 {
+		return 0, false
+	}
+	return e.undo[len(e.undo)-1].rev, true
+}
+
+// PeekRedoRevision is the revision that Redo would bring back, without
+// redoing anything; ok is false when there is nothing to redo.
+func (e *Editor) PeekRedoRevision() (rev uint64, ok bool) {
+	if len(e.redo) == 0 {
+		return 0, false
+	}
+	return e.redo[len(e.redo)-1].rev, true
+}
+
 // CanUndo reports whether there is a change to undo.
 func (e *Editor) CanUndo() bool { return len(e.undo) > 0 }
 
