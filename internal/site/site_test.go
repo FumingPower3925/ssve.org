@@ -157,7 +157,7 @@ func TestLandingPage(t *testing.T) {
 		`<meta name="theme-color" content="` + palette.Dark.Background + `" media="(prefers-color-scheme: dark)">`,
 		`id="engine"`, `href="/editor/"`, `href="#main"`,
 		`<a class="btn primary big" href="/editor/" data-t>Open editor</a>`,
-		`<button id="btn-theme" type="button"`, `<span id="theme-name">Auto</span>`, `<select id="lang" autocomplete="off">`,
+		`<button id="btn-theme" type="button" aria-label="Switch to dark theme" title="Switch to dark theme">`, `<svg class="ico-sun"`, `<svg class="ico-moon"`, `<select id="lang" autocomplete="off">`,
 		`<h1 id="hero-title" data-t>Simple video editing, right in your browser.</h1>`,
 		`<img src="/` + demoHero + `"`, `<img src="/` + demoCaptions + `"`, `<img src="/` + demoExport + `"`,
 		"Zero uploads", "Zero accounts", "Free software", "<noscript>",
@@ -169,8 +169,8 @@ func TestLandingPage(t *testing.T) {
 			t.Errorf("the landing page lacks %q", want)
 		}
 	}
-	// Streamlined header & page: no crowded nav links, no drop box, no shortcuts table.
-	for _, absent := range []string{`id="drop"`, `id="files"`, `id="handoff"`, `id="shortcuts"`, `<th scope="row">`, `class="link"`, `class="slate"`} {
+	// Streamlined header & page: no crowded nav links, no drop box, no shortcuts table, no visible text inside theme button.
+	for _, absent := range []string{`id="drop"`, `id="files"`, `id="handoff"`, `id="shortcuts"`, `<th scope="row">`, `class="link"`, `class="slate"`, `id="theme-name"`} {
 		if strings.Contains(s, absent) {
 			t.Errorf("the landing page should not contain %q", absent)
 		}
@@ -214,7 +214,7 @@ func TestEditorPage(t *testing.T) {
 		`<button id="export-close" type="button" data-t>Close</button>`, `<button id="export-start" type="button" class="primary" autofocus>Export MP4</button>`,
 		`<progress id="export-progress"`, `id="export-percent"`, `id="export-elapsed"`, `id="export-eta"`, `id="export-codec"`,
 		`<button id="export-cancel" type="button" data-t>Cancel</button>`,
-		`<button id="btn-theme" type="button"`, `<span id="theme-name">Auto</span>`, `<button id="btn-shortcuts" type="button"`,
+		`<button id="btn-theme" type="button" aria-label="Switch to dark theme" title="Switch to dark theme">`, `<svg class="ico-sun"`, `<svg class="ico-moon"`, `<button id="btn-shortcuts" type="button"`,
 		`<select id="lang" autocomplete="off">`,
 		`<div id="fatal" role="alert" hidden>`, `id="narrow"`, "@media(max-width:759px){#narrow{display:block}}", "<noscript>",
 		"AGPL-3.0", `href="https://github.com/FumingPower3925/ssve.org"`, `href="/licenses.txt"`,
@@ -287,9 +287,14 @@ func TestEditorPage(t *testing.T) {
 		}
 	}
 	for _, b := range regexp.MustCompile(`<button[^>]*>`).FindAllString(s, -1) {
-		if strings.Contains(b, "aria-label") {
-			t.Errorf("%s has a name other than what it shows", b)
+		isTheme := strings.Contains(b, `id="btn-theme"`)
+		if has := strings.Contains(b, "aria-label"); has != isTheme {
+			t.Errorf("%s: aria-label is %t, want %t", b, has, isTheme)
 		}
+	}
+	// The theme button is icon-only: no visible text inside it.
+	if m := regexp.MustCompile(`<button id="btn-theme"[^>]*>(.*?)</button>`).FindStringSubmatch(s); m == nil || strings.TrimSpace(regexp.MustCompile(`<[^>]+>`).ReplaceAllString(m[1], "")) != "" {
+		t.Errorf("the editor theme button has visible text: %v", m)
 	}
 	if strings.Contains(s, `role="toolbar"`) {
 		t.Error(`the bar claims role="toolbar" without the arrow keys of one`)
@@ -472,7 +477,7 @@ func TestShortcutsAreListedInEditor(t *testing.T) {
 // The drawings are SVG that a browser reads without a complaint, and the
 // 404 page's tracks stand in their colours and in the order of the timeline.
 func TestDrawings(t *testing.T) {
-	for name, art := range map[string]string{"lost": lostArt(), "mark": markArt, "theme": themeArt} {
+	for name, art := range map[string]string{"lost": lostArt(), "mark": markArt, "sun": sunArt, "moon": moonArt} {
 		d := xml.NewDecoder(strings.NewReader(art))
 		for {
 			if _, err := d.Token(); errors.Is(err, io.EOF) {
@@ -847,21 +852,16 @@ func TestThePagesSayWhatTheCatalogHas(t *testing.T) {
 	for _, s := range saidByScript(t, "landing.js", assets["landing"], "msg", "msg") {
 		said[s] = "landing.js"
 	}
-	if got := saidByScript(t, "theme.js", assets["theme"], "NAMES[theme]"); len(got) > 0 {
-		t.Errorf("theme.js says %q of its own", got)
+	for _, s := range saidByScript(t, "theme.js", assets["theme"], "key") {
+		said[s] = "theme.js"
 	}
 	if got := saidByScript(t, "lang.js", assets["lang"], "texts.get", "keys[name]"); len(got) > 0 {
 		t.Errorf("lang.js says %q of its own", got)
 	}
-	looks := regexp.MustCompile(`const NAMES = \{ '': '(\w+)', light: '(\w+)', dark: '(\w+)' \};`).FindStringSubmatch(assets["theme"])
-	if looks == nil {
-		t.Fatal("theme.js does not name its three looks")
-	}
-	for _, s := range looks[1:] {
-		said[s] = "theme.js"
-	}
-	if said["Auto"] == "" || !strings.Contains(string(files["index.html"]), `<span id="theme-name">Auto</span>`) {
-		t.Error("the look a page starts with is not one theme.js names")
+	for _, want := range []string{"Switch to light theme", "Switch to dark theme"} {
+		if said[want] == "" {
+			t.Errorf("theme.js does not ask for %q", want)
+		}
 	}
 
 	for s, by := range said {
@@ -880,15 +880,15 @@ func TestThePagesSayWhatTheCatalogHas(t *testing.T) {
 	// What a script writes itself, it does not also leave for lang.js to
 	// write over.
 	editorPage := string(files["editor/index.html"])
-	for _, id := range []string{"btn-play", "status", "autosave-text", "recovery-text", "theme-name", "export-start", "export-step", "export-summary", "export-plan", "fatal-text"} {
+	for _, id := range []string{"btn-play", "btn-theme", "status", "autosave-text", "recovery-text", "export-start", "export-step", "export-summary", "export-plan", "fatal-text"} {
 		m := regexp.MustCompile(`<[a-z]+\b[^<>]*\sid="` + id + `"[^<>]*>`).FindString(editorPage)
-		if m == "" || marked(strings.TrimSuffix(m, ">"), "data-t") {
+		if m == "" || marked(strings.TrimSuffix(m, ">"), "data-t") || (id == "btn-theme" && marked(strings.TrimSuffix(m, ">"), "data-ta")) {
 			t.Errorf("the editor page's #%s is %q: a script writes it, and lang.js must not", id, m)
 		}
 	}
-	for _, id := range []string{"engine", "theme-name"} {
+	for _, id := range []string{"engine", "btn-theme"} {
 		m := regexp.MustCompile(`<[a-z]+\b[^<>]*\sid="` + id + `"[^<>]*>`).FindString(string(files["index.html"]))
-		if m == "" || marked(strings.TrimSuffix(m, ">"), "data-t") {
+		if m == "" || marked(strings.TrimSuffix(m, ">"), "data-t") || (id == "btn-theme" && marked(strings.TrimSuffix(m, ">"), "data-ta")) {
 			t.Errorf("the landing page's #%s is %q: a script writes it, and lang.js must not", id, m)
 		}
 	}

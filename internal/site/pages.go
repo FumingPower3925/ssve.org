@@ -219,11 +219,13 @@ func brand() g.Node {
 	return A(Class("brand"), Href("/"), g.Raw(markArt), g.Text("SSVE"))
 }
 
-// themeButton changes the look of the site: as the system has it, light,
-// or dark (theme.js). What it shows after its mark is the look chosen.
+// themeButton toggles the look of the site between dark and light (theme.js):
+// icon-only monochrome Sun (shown in dark mode) and Moon (shown in light mode),
+// with localized aria-label and title updated by theme.js.
 func themeButton() g.Node {
-	return Button(ID("btn-theme"), Type("button"), Title("Change the look: as the system, light or dark"), saidIn("title"),
-		g.Raw(themeArt), Span(Class("vh"), words("Theme:")), g.Text(" "), Span(ID("theme-name"), g.Text("Auto")))
+	return Button(ID("btn-theme"), Type("button"),
+		Aria("label", "Switch to dark theme"), Title("Switch to dark theme"),
+		g.Raw(sunArt), g.Raw(moonArt))
 }
 
 // speechLanguages are the choices of the language of the speech in

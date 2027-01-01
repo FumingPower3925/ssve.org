@@ -865,12 +865,44 @@ async function run() {
   check(results.landing.title === 'SSVE – Super Simple Video Editor' && results.landing.canonical === 'https://ssve.org/' &&
     results.landing.primaries === 1 && results.landing.noDrop && results.landing.gifs.length === 3 &&
     results.landing.gifs.every((g) => g.w >= 960 && g.h >= 600), 'the landing page: ' + JSON.stringify(results.landing));
-  // The look: as the system has it, then light, then dark. The choice is kept.
-  const look = `({ name: document.getElementById('theme-name').textContent, page: document.documentElement.dataset.theme || '', editor: document.documentElement.dataset.mygoTheme || '', kept: localStorage.getItem('ssve-theme') })`;
-  const looks = [await ev(look)];
-  for (let i = 0; i < 2; i++) { await click('#btn-theme'); looks.push(await ev(look)); }
-  results.look = { landing: looks.map((l) => l.name + ':' + l.page + ':' + l.kept).join(' ') };
-  check(results.look.landing === 'Auto::null Light:light:light Dark:dark:dark' && looks[2].editor === 'dark', 'the look on the landing page: ' + JSON.stringify(looks));
+  // The look: icon-only monochrome Sun/Moon toggle (zero visible text, localized aria-label,
+  // Sun visible in dark mode, Moon visible in light mode). Starts following OS prefers-color-scheme,
+  // then toggles cleanly dark <-> light and persists into the editor and across reloads.
+  const look = `(() => {
+    const btn = document.getElementById('btn-theme');
+    const vis = (sel) => { const el = btn.querySelector(sel); return !!el && getComputedStyle(el).display !== 'none'; };
+    return {
+      text: btn.innerText.trim(),
+      label: btn.getAttribute('aria-label') || '',
+      title: btn.title || '',
+      sun: vis('.ico-sun'),
+      moon: vis('.ico-moon'),
+      page: document.documentElement.dataset.theme || '',
+      editor: document.documentElement.dataset.mygoTheme || '',
+      kept: localStorage.getItem('ssve-theme'),
+    };
+  })()`;
+  // Check zero horizontal overflow on landing at 390px and 1440px.
+  for (const w of [390, 1440]) {
+    await send('Emulation.setDeviceMetricsOverride', { width: w, height: w === 390 ? 844 : 900, deviceScaleFactor: 1, mobile: w === 390 });
+    check(await ev(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`), `landing horizontal overflow at ${w}px`);
+  }
+  await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+  const initialLook = await ev(look);
+  await click('#btn-theme');
+  const toggled1 = await ev(look);
+  await click('#btn-theme');
+  const toggled2 = await ev(look);
+  // Ensure we leave landing in explicit dark mode to test persistence into /editor/.
+  if (toggled2.page !== 'dark') await click('#btn-theme');
+  const beforeNav = await ev(look);
+  results.look = { initial: initialLook, toggled1, toggled2, beforeNav };
+  const validLook = (l, dark) => l.text === '' && l.label === (dark ? 'Switch to light theme' : 'Switch to dark theme') && l.title === l.label && l.sun === dark && l.moon === !dark;
+  const initDark = initialLook.sun;
+  check(validLook(initialLook, initDark) && initialLook.kept === null && initialLook.page === '', 'initial OS-following look on landing: ' + JSON.stringify(initialLook));
+  check(validLook(toggled1, !initDark) && toggled1.kept === (initDark ? 'light' : 'dark') && toggled1.page === toggled1.kept && toggled1.editor === toggled1.kept, 'first toggle on landing: ' + JSON.stringify(toggled1));
+  check(validLook(toggled2, initDark) && toggled2.kept === (initDark ? 'dark' : 'light') && toggled2.page === toggled2.kept && toggled2.editor === toggled2.kept, 'second toggle on landing: ' + JSON.stringify(toggled2));
+  check(validLook(beforeNav, true) && beforeNav.kept === 'dark' && beforeNav.page === 'dark' && beforeNav.editor === 'dark', 'dark mode before navigating to editor: ' + JSON.stringify(beforeNav));
   await click('a.btn.primary[href="/editor/"]');
   await until(`location.pathname === '/editor/' && !!window.SSVEGo && getComputedStyle(document.getElementById('loading')).display === 'none'`, 120000, 'the hero CTA to open the editor');
 
@@ -878,11 +910,14 @@ async function run() {
   results.started = await ev(`({ loading: getComputedStyle(document.getElementById('loading')).display, fatal: document.getElementById('fatal').hidden, canvases: document.querySelectorAll('#mygo canvas').length,
     live: document.getElementById('status').getAttribute('aria-live'), api: Object.keys(SSVEGo).sort().join(' ') })`);
   check(results.started.loading === 'none' && results.started.fatal && results.started.canvases === 1 && results.started.live === 'polite', 'the editor did not start cleanly: ' + JSON.stringify(results.started));
-  // The look chosen on the landing page is the editor's, page and canvas; back to the system's, nothing is kept.
-  results.look.editor = await ev(look);
-  check(results.look.editor.name === 'Dark' && results.look.editor.page === 'dark' && results.look.editor.editor === 'dark', 'the look in the editor: ' + JSON.stringify(results.look.editor));
+  // The look chosen on the landing page persists into the editor (page, canvas, and icon);
+  // toggling in the editor flips cleanly to light and persists across reload.
+  results.look.editorDark = await ev(look);
+  check(validLook(results.look.editorDark, true) && results.look.editorDark.page === 'dark' && results.look.editorDark.editor === 'dark' && results.look.editorDark.kept === 'dark', 'dark look persisted in editor: ' + JSON.stringify(results.look.editorDark));
   await click('#btn-theme');
-  check(await ev(`(() => { const l = ${look}; return l.name === 'Auto' && !l.page && !l.editor && l.kept === null; })()`), 'the look, given back to the system: ' + JSON.stringify(await ev(look)));
+  results.look.editorLight = await ev(look);
+  check(validLook(results.look.editorLight, false) && results.look.editorLight.page === 'light' && results.look.editorLight.editor === 'light' && results.look.editorLight.kept === 'light', 'toggled light look in editor: ' + JSON.stringify(results.look.editorLight));
+  await ev(`localStorage.removeItem('ssve-theme')`);
   await ev(`(async () => { ${inPage.choose}('file-input', [await ${inPage.png}('card.png', 'rgb(40, 140, 220)')]); })()`);
   await until(`${inPage.state}.assets === 1`, 30000, 'the picture to arrive in the editor');
   await until(`(() => { const p = ${inPage.pixel}; return !!p && p[2] > 150 && p[0] < 110; })()`, 30000, 'the picture to show in the preview');
