@@ -13,6 +13,18 @@
       }
     ]
   },
+  "lid": {
+    "id": "tinylid",
+    "bytes": 3877996,
+    "unpackedBytes": 4443098,
+    "sha256": "40237963d6012b31ac8a62a3efe887f0a1a1a07ed6dd99bf0b3e48b739029876",
+    "urls": [
+      {
+        "base": "https://huggingface.co/TelegramMessenger/TinyASR/resolve/688bb321efd4609a4ff1378647faba0a6ce4e48e/models/",
+        "file": "tinylid.bin.gz"
+      }
+    ]
+  },
   "packs": [
     {
       "id": "en-ru-uk",

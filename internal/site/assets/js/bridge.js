@@ -2690,12 +2690,23 @@
   // (asr/models.json), checked against the sum the list gives, and kept in a
   // database of its own (ssve-models) for the next time. Nothing of the
   // film leaves the device.
+  //
+  // "Auto-detect" asks the language of the speech first: a small language
+  // detector (tinylid) hears the first 30 seconds of speech of the film, as a
+  // voice detector picks it out of the sound, and the language it is sure of
+  // is the one whose pack captions the film. The sound is decoded once for
+  // both. A language it is unsure of, or one this site has no pack for, is
+  // refused before anything is downloaded.
   const ASR_DB = 'ssve-models', ASR_STORE = 'packs';
   const ASR_RATE = 16000; // the rate the recognizer hears at, in hertz
   const ASR_SLICE = 5 * ASR_RATE; // samples of sound mixed and handed over at a time
   const ASR_MINUTES = 60; // a film longer than this is not captioned
   const ASR_LANG = 'ssve-asr-lang'; // where the page keeps the language last chosen
   const ASR_VAD = 'silero-vad'; // the name of the voice detector among the kept files
+  const ASR_LID = 'tinylid'; // and of the language detector
+  const ASR_ZH = 'ssve-asr-zh'; // where it keeps the script of Chinese last chosen
+  const ASR_AUTO = 'auto'; // the choice that has the language detected
+  const ASR_HEARD = 30; // seconds of speech the language detector is given, at most
   const asr = { manifest: null, db: null, mem: new Map(), abort: null, worker: null, policy: null, status: null };
 
   // asrUnsupported says what a browser lacks for Auto-caption, or nothing.
@@ -2766,11 +2777,11 @@
     let code = lang;
     if (!have) {
       for (const r of recs) {
-        const c = r.source === 'file' && r.id !== ASR_VAD ? (r.langs || []).find((x) => x.toLowerCase() === lang.toLowerCase()) : '';
+        const c = r.source === 'file' && r.id !== ASR_VAD && r.id !== ASR_LID ? (r.langs || []).find((x) => x.toLowerCase() === lang.toLowerCase()) : '';
         if (c) { have = r; code = c; break; }
       }
     }
-    return { man, failure, pack, have, code, vad: recs.find((r) => r.id === ASR_VAD) || null, any: recs.length > 0 };
+    return { man, failure, pack, have, code, vad: recs.find((r) => r.id === ASR_VAD) || null, lid: recs.find((r) => r.id === ASR_LID) || null, any: recs.length > 0 };
   }
 
   const asrRecord = async (id) => (await asrRecords()).find((r) => r.id === id) || null;
@@ -2943,21 +2954,26 @@
     if (isError) m.dataset.kind = 'error'; else delete m.dataset.kind;
   }
 
-  // asrRefresh shows what the device holds for the language chosen.
+  // asrRefresh shows what the device holds for the language chosen: for
+  // Auto-detect, the language detector, which is all it needs before the run.
   async function asrRefresh() {
     const dialog = $('asr-dialog'), sel = $('asr-lang');
-    const lang = sel.value;
+    const lang = sel.value, auto = lang === ASR_AUTO;
+    $('asr-copy').hidden = auto;
+    $('asr-copy-auto').hidden = !auto;
     const st = await asrStatus(lang);
     if (!dialog.open || lang !== sel.value) return;
     asr.status = st;
-    const available = !!(st.pack || st.have);
-    const ready = !!(st.have && st.vad);
+    const main = auto ? st.lid : st.have;
+    const available = auto ? !!(main || (st.man && st.man.lid)) : !!(st.pack || st.have);
+    const ready = !!(main && st.vad);
     const badge = $('asr-badge');
     badge.dataset.state = ready ? 'ready' : available ? 'none' : 'off';
     badge.textContent = ready ? t('Ready on this device') : available ? t('Not downloaded') : t('Not available yet');
     if (!available && st.failure) asrMessage(t('Download failed: {0}.', st.failure), true);
-    const need = (st.pack && !st.have ? st.pack.bytes : 0) + (!st.vad && st.man ? st.man.vad.bytes : 0);
-    $('asr-size').textContent = ready ? megabytes(st.have.bytes) : available && need ? megabytes(need) : '';
+    const own = auto ? (!st.lid && st.man && st.man.lid ? st.man.lid.bytes : 0) : (st.pack && !st.have ? st.pack.bytes : 0);
+    const need = own + (!st.vad && st.man ? st.man.vad.bytes : 0);
+    $('asr-size').textContent = ready ? megabytes(main.bytes) : available && need ? megabytes(need) : '';
     $('asr-download').disabled = ready || !st.man || !available;
     $('asr-start').disabled = !ready;
     $('asr-delete').disabled = !st.any;
@@ -2992,36 +3008,61 @@
   const asrDownloadFailed = (why) => t('Download failed: {0}.', why);
   const asrRecognitionFailed = (why) => t('Recognition failed: {0}.', why);
 
+  // asrGet downloads files of the list and keeps each one only once it is
+  // the published file: the bytes are counted as they come, and the sum
+  // checked before anything is written. It answers the records it kept.
+  async function asrGet(need, signal, label) {
+    const total = need.reduce((n, x) => n + x.file.bytes, 0);
+    const kept = [];
+    let before = 0;
+    asrProgress(label, 0);
+    for (const item of need) {
+      const blob = await asrFetch(item.file, signal, (got) => asrProgress(label, (before + got) / total));
+      asrProgress(t('Checking the download…'));
+      if ((await asrSum(blob)) !== item.file.sha256) throw new Refusal(t('The download does not match the published file, so it was not kept.'));
+      if (signal.aborted) throw cancelled();
+      const rec = { id: item.id, langs: item.langs, bytes: item.file.bytes, sha256: item.file.sha256, source: 'download', at: Date.now(), blob };
+      await asrKeep(rec);
+      kept.push(rec);
+      before += item.file.bytes;
+    }
+    return kept;
+  }
+
+  // asrDownload fetches what the language chosen needs: its pack, or for
+  // Auto-detect the language detector, and the voice detector with either.
   function asrDownload() {
     const st = asr.status;
     if (!st || !st.man) return;
     const need = [];
-    if (st.pack && !st.have) need.push({ id: st.pack.id, file: st.pack, langs: st.pack.langs });
+    if ($('asr-lang').value === ASR_AUTO) {
+      if (!st.lid) need.push({ id: ASR_LID, file: st.man.lid, langs: [] });
+    } else if (st.pack && !st.have) need.push({ id: st.pack.id, file: st.pack, langs: st.pack.langs });
     if (!st.vad) need.push({ id: ASR_VAD, file: st.man.vad, langs: [] });
-    const total = need.reduce((n, x) => n + x.file.bytes, 0);
     asrTask(t('Downloading the speech model…'), async (signal) => {
-      let before = 0;
-      for (const item of need) {
-        const blob = await asrFetch(item.file, signal, (got) => asrProgress(t('Downloading the speech model…'), (before + got) / total));
-        asrProgress(t('Checking the download…'));
-        if ((await asrSum(blob)) !== item.file.sha256) throw new Refusal(t('The download does not match the published file, so it was not kept.'));
-        await asrKeep({ id: item.id, langs: item.langs, bytes: item.file.bytes, sha256: item.file.sha256, source: 'download', at: Date.now(), blob });
-        before += item.file.bytes;
-      }
+      await asrGet(need, signal, t('Downloading the speech model…'));
       return '';
     }, asrDownloadFailed);
   }
 
   // asrLoadFiles takes a speech model the user has as a file (a pack, as
-  // .tzf.gz or .tzf, and the voice detector, silero_vad.onnx.gz), checks that
-  // the recognizer can load it, and keeps it.
+  // .tzf.gz or .tzf, the voice detector, silero_vad.onnx.gz, or the language
+  // detector, tinylid.bin.gz), checks that the recognizer can load it, and
+  // keeps it.
   function asrLoadFiles(files) {
     const list = Array.from(files);
     const vadFile = list.find((f) => /silero|\.onnx/i.test(f.name));
-    const packFile = list.find((f) => f !== vadFile);
+    const lidFile = list.find((f) => f !== vadFile && /tinylid|\.bin(\.gz)?$/i.test(f.name));
+    const packFile = list.find((f) => f !== vadFile && f !== lidFile);
     asrTask(t('Loading the speech model…'), async (signal) => {
       const refused = () => new Refusal(t('This file is not a speech model this version can load.'));
-      if (list.some((f) => f.size > 256 * MIB) || !(packFile || vadFile)) throw refused();
+      if (list.some((f) => f.size > 256 * MIB) || !(packFile || vadFile || lidFile)) throw refused();
+      if (lidFile) {
+        const w = await asrSpawn(signal);
+        const a = await lidFile.arrayBuffer();
+        try { await asrCall(w, { type: 'lid-load', lid: a }, signal, [a]); } catch (e) { throw signal.aborted ? e : refused(); }
+        await asrKeep({ id: ASR_LID, langs: [], bytes: lidFile.size, sha256: '', source: 'file', at: Date.now(), blob: lidFile });
+      }
       if (packFile) {
         const vad = vadFile || ((await asrRecord(ASR_VAD)) || {}).blob;
         if (!vad) throw new Refusal(t('The voice detector is missing: choose its file (silero_vad.onnx.gz) together with the model.'));
@@ -3032,15 +3073,77 @@
         await asrKeep({ id: 'file:' + packFile.name.slice(0, 80), langs: loaded.langs || [], bytes: packFile.size, sha256: '', source: 'file', at: Date.now(), blob: packFile });
       }
       if (vadFile) await asrKeep({ id: ASR_VAD, langs: [], bytes: vadFile.size, sha256: '', source: 'file', at: Date.now(), blob: vadFile });
-      return t('Speech model loaded from the file.');
+      return lidFile && !packFile ? t('Language detector loaded from the file.') : t('Speech model loaded from the file.');
     }, asrRecognitionFailed);
   }
 
+  // asrLangName is the name of a language in the language of the page, or its
+  // code where the browser does not know it.
+  function asrLangName(code) {
+    try { return new Intl.DisplayNames([L.lang], { type: 'language' }).of(code) || code; } catch (e) { return code; }
+  }
+
+  // asrChinese is the script of the Chinese the detector heard, which the
+  // sound cannot tell: the one the page is in, else the one last chosen for
+  // captions, else the one of the browser's languages, else Simplified.
+  function asrChinese() {
+    const script = (v) => (v === 'zh-Hans' || v === 'zh-Hant' ? v : '');
+    let saved = '';
+    try { saved = localStorage.getItem(ASR_ZH) || ''; } catch (e) { /* storage is closed to this page */ }
+    const tags = Array.isArray(navigator.languages) && navigator.languages.length ? navigator.languages : [navigator.language];
+    const chinese = tags.map((tag) => String(tag || '').toLowerCase().split(/[-_]/)).find((part) => part[0] === 'zh');
+    const asked = chinese ? (['hant', 'tw', 'hk', 'mo'].some((p) => chinese.includes(p)) ? 'zh-Hant' : 'zh-Hans') : '';
+    return script(L.lang) || script(saved) || asked || 'zh-Hans';
+  }
+
+  // asrDetect hears the film with the language detector, in the worker it is
+  // given: the sound is mixed a slice at a time, and the voice detector keeps
+  // only the speech, until there are ASR_HEARD seconds of it or the film ends.
+  // It answers the language to caption in, the way the pack for it is on the
+  // device or in the list, and how sure the detector was; or refuses, before
+  // anything is downloaded.
+  async function asrDetect(w, plan, sources, st, signal) {
+    const [model, vad] = [await st.lid.blob.arrayBuffer(), await st.vad.blob.arrayBuffer()];
+    await asrCall(w, { type: 'lid-load', lid: model, vad }, signal, [model, vad]);
+    asrProgress(t('Detecting the language…'), 0);
+    const total = Math.ceil((plan.durationUs * ASR_RATE) / US);
+    let peak = 0, speech = 0;
+    for (let from = 0; from < total && speech < ASR_HEARD; from += ASR_SLICE) {
+      if (signal.aborted) throw cancelled();
+      const n = Math.min(ASR_SLICE, total - from);
+      const pcm = asrMix(plan, sources, from, n);
+      let loud = 0;
+      for (let i = 0; i < n; i++) loud = Math.max(loud, Math.abs(pcm[i]));
+      peak = Math.max(peak, loud);
+      if (loud >= QUIET) speech = (await asrCall(w, { type: 'lid-push', pcm: pcm.buffer }, signal, [pcm.buffer])).seconds;
+      asrProgress(t('Detecting the language…'), Math.max(speech / ASR_HEARD, (from + n) / total));
+    }
+    const heard = await asrCall(w, { type: 'lid-finish' }, signal);
+    const best = (heard.top && heard.top[0]) || { lang: 'other', p: 0 };
+    const percent = Math.round(100 * best.p);
+    if (peak < QUIET || !(heard.speechSeconds >= 0.5)) throw new Refusal(t('No speech was found to detect a language.'));
+    // The detector is surer the more it heard, and is believed less when it heard little.
+    const sure = heard.speechSeconds >= 5 ? 0.6 : heard.speechSeconds >= 2 ? 0.75 : 0.85;
+    if (best.lang === 'other' || best.p < sure) {
+      throw new Refusal(best.lang !== 'other' && best.p >= 0.35
+        ? t('Could not reliably detect the language (best guess: {0}, {1}%). Choose a language manually.', asrLangName(best.lang), percent)
+        : t('Could not detect the language of the speech. Choose a language manually.'));
+    }
+    const tag = best.lang === 'zh' ? asrChinese() : best.lang;
+    const found = await asrStatus(tag);
+    const name = asrLangName(tag);
+    if (!found.pack && !found.have) throw new Refusal(t('Detected {0} ({1}%), which does not have an Auto-caption pack yet. Choose a language manually.', name, percent));
+    asrProgress(t('Detected {0} ({1}%)', name, percent));
+    return { tag, found, name, percent };
+  }
+
   // asrRun hears the film: the sound is mixed a slice at a time and handed to
-  // the recognizer, and the words come back for the editor to caption.
+  // the recognizer, and the words come back for the editor to caption. With
+  // Auto-detect the language is found first, and the pack for it downloaded
+  // if the device does not hold it yet, all in the one run.
   function asrRun() {
-    const st = asr.status, lang = $('asr-lang').value;
-    if (!st || !st.have || !st.vad) return;
+    const st = asr.status, auto = $('asr-lang').value === ASR_AUTO;
+    if (!st || !st.vad || !(auto ? st.lid : st.have)) return;
     asrTask(t('Preparing the sound…'), async (signal) => {
       const noSound = () => new Refusal(t('There is no sound to caption: the timeline has none, or every track with sound is muted.'));
       const plan = go('soundPlan');
@@ -3048,9 +3151,24 @@
       if (plan.durationUs > ASR_MINUTES * 60 * US) throw new Refusal(t('Auto-caption takes up to {0} minutes of sound: trim the film and try again.', ASR_MINUTES));
       const sources = await asrSources(plan, signal);
       if (!Array.from(sources.values()).some(Boolean)) throw noSound();
-      asrProgress(t('Loading the speech model…'));
-      const w = await asrSpawn(signal);
-      const [pack, vad] = [await st.have.blob.arrayBuffer(), await st.vad.blob.arrayBuffer()];
+      let lang = $('asr-lang').value, code = st.code, have = st.have, w = null, said = [];
+      if (auto) {
+        asrProgress(t('Loading the language detector…'));
+        w = await asrSpawn(signal);
+        const found = await asrDetect(w, plan, sources, st, signal);
+        ({ tag: lang, found: { code, have } } = found);
+        said = [found.name, found.percent];
+        if (!have) {
+          const pack = found.found.pack;
+          const label = t('Detected {0} ({1}%) — Downloading the speech model…', ...said);
+          try { [have] = await asrGet([{ id: pack.id, file: pack, langs: pack.langs }], signal, label); } catch (e) {
+            throw signal.aborted || e instanceof Refusal ? e : new Refusal(t('Download failed: {0}.', reason(e).replace(/[.\s]+$/, '')));
+          }
+        }
+      }
+      asrProgress(auto ? t('Detected {0} ({1}%) — Loading the speech model…', ...said) : t('Loading the speech model…'));
+      if (!w) w = await asrSpawn(signal);
+      const [pack, vad] = [await have.blob.arrayBuffer(), await st.vad.blob.arrayBuffer()];
       await asrCall(w, { type: 'model', pack, vad }, signal, [pack, vad]);
       const total = Math.ceil((plan.durationUs * ASR_RATE) / US);
       let peak = 0, reply = null;
@@ -3060,8 +3178,8 @@
         const pcm = asrMix(plan, sources, from, n);
         for (let i = 0; i < n; i++) peak = Math.max(peak, Math.abs(pcm[i]));
         if (last && peak < QUIET) throw noSound();
-        reply = await asrCall(w, { type: 'transcribe', lang: st.code, pcm: pcm.buffer, first: from === 0, last }, signal, [pcm.buffer]);
-        asrProgress(t('Recognizing speech…'), (from + n) / total);
+        reply = await asrCall(w, { type: 'transcribe', lang: code, pcm: pcm.buffer, first: from === 0, last }, signal, [pcm.buffer]);
+        asrProgress(auto ? t('Detected {0} ({1}%) — Recognizing speech…', ...said) : t('Recognizing speech…'), (from + n) / total);
       }
       try { go('importWords', JSON.stringify(reply.words), lang); } catch (e) { throw new Refusal(reason(e)); }
       $('asr-dialog').close();
@@ -3080,22 +3198,27 @@
   // SSVE.transcribe is called by the editor when the user asks to auto-caption
   // the film, with the language the editor speaks. It answers why it cannot be
   // done now, or nothing, and opens the dialog.
-  SSVE.transcribe = entry((lang) => {
+  // The language is the one the editor speaks, to offer when the user has not
+  // chosen one; an agent that names a language (explicit) is given that one.
+  SSVE.transcribe = entry((lang, explicit) => {
     const why = exporting ? t('An export is already running.') : asr.abort ? t('Auto-captioning is already running.') : asrUnsupported();
-    if (!why) later(() => openAsr(String(lang)));
+    if (!why) later(() => openAsr(String(lang), explicit === true));
     return why;
   });
 
-  function openAsr(lang) {
+  function openAsr(lang, explicit) {
     const dialog = $('asr-dialog'), sel = $('asr-lang');
     if (dialog.open || document.querySelector('dialog[open]')) return;
     let saved = '';
     try { saved = localStorage.getItem(ASR_LANG) || ''; } catch (e) { /* storage is closed to this page */ }
     const has = (v) => Array.from(sel.options).some((o) => o.value === v);
-    sel.value = [saved, lang, 'en'].find((v) => v && has(v));
+    sel.value = [explicit ? lang : '', saved, ASR_AUTO].find((v) => v && has(v));
     asrMessage('');
     asrStep('options');
     asr.status = null;
+    // What the device holds is not known until it is read: nothing can be started.
+    $('asr-start').disabled = true;
+    $('asr-download').disabled = true;
     dialog.showModal();
     asrRefresh();
   }
@@ -3103,7 +3226,10 @@
   function wireAsr() {
     const dialog = $('asr-dialog'), sel = $('asr-lang'), file = $('asr-file');
     sel.addEventListener('change', () => {
-      try { localStorage.setItem(ASR_LANG, sel.value); } catch (e) { /* the choice lasts for this page only */ }
+      try {
+        localStorage.setItem(ASR_LANG, sel.value);
+        if (sel.value.startsWith('zh-')) localStorage.setItem(ASR_ZH, sel.value);
+      } catch (e) { /* the choice lasts for this page only */ }
       asrMessage('');
       asrRefresh();
     });

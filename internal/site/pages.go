@@ -236,11 +236,13 @@ func themeButton() g.Node {
 }
 
 // speechLanguages are the choices of the language of the speech in
-// Auto-caption: the languages of the site, each by its own name.
+// Auto-caption: to have it detected, and the languages of the site, each by
+// its own name.
 func speechLanguages() g.Node {
-	options := make(g.Group, 0, len(i18n.Langs()))
+	options := make(g.Group, 1, len(i18n.Langs())+1)
+	options[0] = Option(Value("auto"), Selected(), words("Auto-detect"))
 	for _, l := range i18n.Langs() {
-		options = append(options, Option(Value(string(l)), Lang(string(l)), g.If(l == i18n.EN, Selected()), g.Text(l.Name())))
+		options = append(options, Option(Value(string(l)), Lang(string(l)), g.Text(l.Name())))
 	}
 	return options
 }
@@ -522,7 +524,7 @@ func editorPage(r refs) ([]byte, error) {
 			Input(ID("file-input"), Type("file"), Multiple(), Accept("video/*,audio/*,image/*"), g.Attr("hidden"), Aria("label", "Media files"), saidIn("aria-label")),
 			Input(ID("subtitle-input"), Type("file"), Accept(".srt,.vtt,text/vtt,application/x-subrip"), g.Attr("hidden"), Aria("label", "Subtitle file"), saidIn("aria-label")),
 			Input(ID("project-input"), Type("file"), Accept(".json,.ssve,application/json"), g.Attr("hidden"), Aria("label", "Project file"), saidIn("aria-label")),
-			Input(ID("asr-file"), Type("file"), Multiple(), Accept(".tzf,.gz,.onnx,application/gzip"), g.Attr("hidden"), Aria("label", "Speech model file"), saidIn("aria-label")),
+			Input(ID("asr-file"), Type("file"), Multiple(), Accept(".tzf,.gz,.onnx,.bin,application/gzip"), g.Attr("hidden"), Aria("label", "Speech model file"), saidIn("aria-label")),
 			Dialog(ID("shortcuts"), Aria("labelledby", "shortcuts-title"),
 				H2(ID("shortcuts-title"), words("Keyboard shortcuts")),
 				shortcutLists(),
@@ -574,7 +576,8 @@ func editorPage(r refs) ([]byte, error) {
 			Dialog(ID("asr-dialog"), Aria("labelledby", "asr-title"),
 				H2(ID("asr-title"), words("Auto-caption")),
 				Div(ID("asr-options"),
-					P(Class("muted"), words("Speech recognition runs locally on your device. Only the chosen language pack (~28–37 MiB) is downloaded once from Hugging Face.")),
+					P(ID("asr-copy"), Class("muted"), words("Speech recognition runs locally on your device. Only the chosen language pack (~28–37 MiB) is downloaded once from Hugging Face.")),
+					P(ID("asr-copy-auto"), Class("muted"), g.Attr("hidden"), words("Auto-detect downloads a small language detector (~3.7 MiB), then uses the matching language pack (~28–37 MiB).")),
 					Div(Class("field"),
 						Label(For("asr-lang"), words("Language of the speech")),
 						Select(ID("asr-lang"), AutoComplete("off"), speechLanguages()),

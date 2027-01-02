@@ -30,6 +30,15 @@ models.json
   on Cloudflare Pages: 25 MiB) can serve a pack in pieces. Whatever the
   source, the whole pack is checked against its sha256 before it is kept.
 
+  The language detector of "Auto-detect" (TinyLID) is listed as "lid": the
+  same revision, models/tinylid.bin.gz (Apache License 2.0): 3877996 bytes,
+  4443098 once unpacked, SHA-256
+  40237963d6012b31ac8a62a3efe887f0a1a1a07ed6dd99bf0b3e48b739029876. The
+  tinyasr.wasm above already has its tinylid_* functions, so it adds nothing
+  to the site but this entry. It is used with the voice detector: the page
+  gives it the first 30 seconds of speech, and the detector's answer is taken
+  only when it is sure enough (asr-worker.js, bridge.js).
+
   The Catalan pack ("ca") is the exception: it is published by Softcatalà at
   https://huggingface.co/softcatala/tinyasr-ca (Apache License 2.0), and is
   pinned to that repository's own commit in its "revision":

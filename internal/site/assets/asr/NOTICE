@@ -9,7 +9,9 @@ of tinyasr (web/tinyasr.wasm at commit 82df8aaa266baacd80f54f80459028dd24e55b31)
 unchanged. The JavaScript around it (asr-worker.js) is written for this site
 after the demo in the same repository. The language packs (the .tzf.gz files)
 are not part of this site: you download one from Hugging Face when you ask
-for captions in a language, or give one from a file. tinyasr and its models are
+for captions in a language, or give one from a file. The language detector of
+"Auto-detect" (tinylid.bin.gz, TinyLID, from the same repository) is not part
+of the site either: it is downloaded the same way. tinyasr and its models are
 licensed under the Apache License, Version 2.0: its text ends this section.
 
 The models were trained primarily on YODAS v3 (ESPnet), which is licensed

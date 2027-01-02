@@ -137,6 +137,17 @@
 //      tabs on the right (Clip, Captions, Mix) change what they hold; the
 //      guides are drawn over the preview on request; the shapes of the
 //      header set the size of the film.
+//  24. Auto-detect, the language of the speech found on the device: the dialog
+//      starts with it, says truly what it downloads (the language detector and
+//      the voice detector, 5.5 MB, or the first alone where the second is
+//      kept), keeps them only when they are the published files, and refuses
+//      (with nothing else downloaded) a film with no sound, sound with no
+//      speech, a detector that is unsure and a language with no pack; a
+//      language it is sure of has its pack downloaded in the same run (Catalan,
+//      Chinese in the script the page resolves), the captions are made in one
+//      undo step, Cancel and Escape stop either phase and keep nothing half
+//      done, an agent that names a language has it offered, and Delete leaves
+//      no model behind; the dialog fits the window in both looks.
 //
 // Any error on a page fails the check: an exception, console.error, a failed
 // or refused request, a crash of the Go program.
@@ -206,6 +217,7 @@ function headersFor(host, urlPath, own) {
 // kept by the browser.
 const overrides = new Map();
 const asrLog = []; // what the stand-in for the speech worker reports of the sound it was given
+let lidScript = {}; // what the stand-in for the language detector answers
 
 const server = http.createServer((req, res) => {
   let urlPath;
@@ -214,6 +226,11 @@ const server = http.createServer((req, res) => {
     asrLog.push(Object.fromEntries(new URL(req.url, 'http://localhost').searchParams));
     res.writeHead(204, { 'cache-control': 'no-store' });
     res.end();
+    return;
+  }
+  if (urlPath === '/__lid-script') {
+    res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+    res.end(JSON.stringify(lidScript));
     return;
   }
   if (overrides.has(urlPath)) {
@@ -3169,7 +3186,7 @@ async function run() {
     // All eleven languages of the site are offered, each by its own name, none of them said
     // to be unavailable: Catalan has the pack of Softcatalà (27.8 MiB, and 1.8 MiB of the
     // detector of speech that every language needs, 29.7 MB together).
-    check(JSON.stringify(results[what].opened.langs) === JSON.stringify(['en', 'ca', 'es', 'fr', 'de', 'pt', 'it', 'zh-Hans', 'zh-Hant', 'ja', 'ko']), what + ': the languages of the speech are ' + JSON.stringify(results[what].opened.langs));
+    check(JSON.stringify(results[what].opened.langs) === JSON.stringify(['auto', 'en', 'ca', 'es', 'fr', 'de', 'pt', 'it', 'zh-Hans', 'zh-Hant', 'ja', 'ko']), what + ': the languages of the speech are ' + JSON.stringify(results[what].opened.langs));
     check(await ev(`!document.getElementById('asr-unavailable') && [...${asr('lang')}.options].every((o) => !/not available|yet/i.test(o.textContent))`), what + ': a language of the speech is said to be unavailable');
     await pick('ca');
     await badge('ca', 'Not downloaded');
@@ -3695,6 +3712,353 @@ async function run() {
     check(await ev(`document.getElementById('fatal').hidden`), what + ': the editor broke');
     results[what].ok = true;
   }
+
+  /* 24. Auto-detect: the language of the speech found on the device (tinylid). The
+     detector of language and the voice detector are downloaded on a click, and kept
+     once they are the published files; with the detector's answer scripted (the
+     stand-in for the worker hears the sound and says what the test tells it to), a
+     film that is silent, a speech the detector is unsure of and one in a language
+     the site has no pack for are refused before anything else is downloaded; a
+     language it is sure of has its pack downloaded in the same run (Catalan, and
+     Chinese in the script the page resolves), the captions are made, and Cancel and
+     Escape stop either phase and keep nothing half done. */
+  {
+    const what = 'auto-detect';
+    const asr = (id) => `document.getElementById('asr-${id}')`;
+    const open = `(${asr('dialog')}.open && !${asr('options')}.hidden)`;
+    const message = `${asr('message')}.textContent`;
+    const hf = { mode: 'off', held: [], asked: [], corrupt: () => false, lid: null, vad: null, pack: null };
+    paused = (p) => {
+      const url = p.request.url;
+      hf.asked.push({ url, headers: p.request.headers });
+      if (hf.mode === 'hold') { hf.held.push(p.requestId); return; }
+      if (hf.mode === 'off') { send('Fetch.failRequest', { requestId: p.requestId, errorReason: 'Failed' }).catch(() => {}); return; }
+      const kind = /silero_vad/.test(url) ? 'vad' : /tinylid/.test(url) ? 'lid' : 'pack';
+      const body = hf.corrupt(kind) ? Buffer.alloc(hf[kind].length, 7) : hf[kind];
+      send('Fetch.fulfillRequest', {
+        requestId: p.requestId, responseCode: 200, body: body.toString('base64'),
+        responseHeaders: [{ name: 'Content-Type', value: 'application/octet-stream' }, { name: 'Access-Control-Allow-Origin', value: '*' }],
+      }).catch(() => {});
+    };
+    await send('Fetch.enable', { patterns: [{ urlPattern: 'https://huggingface.co/*' }, { urlPattern: 'https://*.hf.co/*' }] });
+    // The workers the page starts, and whether each was ended, to be read here.
+    const spy = await send('Page.addScriptToEvaluateOnNewDocument', {
+      source: `(() => { const W = window.Worker; window.__asr = []; window.__workers = []; window.Worker = class extends W { constructor(u, o) { super(u, o); this.ended = false; window.__workers.push(this); this.addEventListener('message', (e) => window.__asr.push({ type: e.data && e.data.type, version: e.data && e.data.version, message: e.data && e.data.message })); } terminate() { this.ended = true; super.terminate(); } }; })()`,
+    });
+    const kept = `(() => new Promise((resolve) => {
+      const r = indexedDB.open('ssve-models', 1);
+      r.onupgradeneeded = () => r.result.createObjectStore('packs', { keyPath: 'id' });
+      r.onerror = () => resolve(null);
+      r.onsuccess = () => { const q = r.result.transaction('packs').objectStore('packs').getAllKeys(); q.onsuccess = () => { r.result.close(); resolve(q.result.sort()); }; };
+    }))()`;
+    const keptIs = async (want, label) => check(JSON.stringify((await ev(kept)) || []) === JSON.stringify(want), what + ': ' + label + ': the database of the models holds ' + JSON.stringify(await ev(kept)));
+    const untilSaid = (cond, ms, label) => until(cond, ms, label).catch(async (e) => {
+      throw new Error(e.message.split('; the page:')[0] + '; the dialog says: ' + (await ev(message).catch(() => '?')) + ', at the step ' + (await ev(`${asr('step')}.textContent`).catch(() => '?')) + '; asked: ' + JSON.stringify(hf.asked.map((a) => a.url)));
+    });
+    const pick = (lang) => ev(`(() => { const s = ${asr('lang')}; s.value = ${JSON.stringify(lang)}; s.dispatchEvent(new Event('change')); })()`);
+    const badge = (want) => until(`${asr('badge')}.textContent === ${JSON.stringify(want)}`, 15000, what + ': the badge to say ' + want);
+    const ask = async () => {
+      await ev(`SSVEGo.command('auto-caption')`);
+      await until(open, 15000, what + ': the Auto-caption dialog to open');
+    };
+    // The run is started once the dialog has read what the device holds.
+    const run = async () => {
+      await until(`!${asr('start')}.disabled`, 15000, what + ': the run to be ready to start');
+      await ev(`${asr('start')}.click()`, true);
+    };
+    const closeDialog = async () => { await ev(`${asr('close')}.click()`, true); await until(`!${asr('dialog')}.open`, 5000, what + ': the dialog to close'); };
+    const picture = async () => {
+      await ev(`(async () => ${inPage.choose}('file-input', [await ${inPage.png}('sky.png', '#3c82d2')]))()`);
+      await did('s.clips === 1', what + ': a picture added');
+    };
+    const packsAsked = () => hf.asked.filter((a) => /\.tzf/.test(a.url)).map((a) => a.url);
+    const downloaded = (url) => url.replace(/^https:\/\/huggingface\.co\/(TelegramMessenger\/TinyASR|softcatala\/tinyasr-ca)\/resolve\/[0-9a-f]{40}\/models\//, '$1 ');
+    const lang = () => ev(`${asr('lang')}.value`);
+
+    // 24a. Opened for the first time, the dialog has the language detected. What it
+    // downloads is said in sizes that are true: the language detector (3.7 MB) and the
+    // voice detector (1.8 MB) together, and only the first where the second is kept.
+    // A file that is no detector is refused by the real recognizer in its own words.
+    await editor(base);
+    await ev(`localStorage.removeItem('ssve-asr-lang'); localStorage.removeItem('ssve-asr-zh'); SSVELang.set('en'); true`);
+    await picture();
+    await ask();
+    results[what] = { opened: await ev(`({ value: ${asr('lang')}.value, first: ${asr('lang')}.options[0].value + ' ' + ${asr('lang')}.options[0].textContent, copy: ${asr('copy-auto')}.hidden ? '' : ${asr('copy-auto')}.textContent, plain: ${asr('copy')}.hidden })`) };
+    check(results[what].opened.value === 'auto' && results[what].opened.first === 'auto Auto-detect' && results[what].opened.plain, what + ': the dialog does not start with Auto-detect: ' + JSON.stringify(results[what].opened));
+    check(results[what].opened.copy === 'Auto-detect downloads a small language detector (~3.7 MiB), then uses the matching language pack (~28–37 MiB).', what + ': the dialog does not say what Auto-detect downloads: ' + results[what].opened.copy);
+    await badge('Not downloaded');
+    const both = await ev(`({ size: ${asr('size')}.textContent, start: ${asr('start')}.disabled, download: ${asr('download')}.disabled, del: ${asr('delete')}.disabled })`);
+    check(both.size === '5.5 MB' && both.start && !both.download && both.del, what + ': Auto-detect is not offered as a download of the two detectors (5.5 MB): ' + JSON.stringify(both));
+    check(!hf.asked.length, what + ': the page asked the network for a model before it was asked to: ' + JSON.stringify(hf.asked));
+    const junk = path.join(profile, 'junk24');
+    fs.mkdirSync(junk);
+    fs.writeFileSync(path.join(junk, 'silero_vad.onnx.gz'), Buffer.from('the detector of speech, whatever it is'));
+    await setFiles('#asr-file', [path.join(junk, 'silero_vad.onnx.gz')]);
+    await until(`${message} === 'Speech model loaded from the file.'`, 15000, what + ': the voice detector given as a file to be kept');
+    await until(`${asr('size')}.textContent === '3.7 MB'`, 15000, what + ': the size to be the language detector alone where the voice detector is kept');
+    await ev(`${asr('delete')}.click()`, true);
+    await until(`${message} === 'Downloaded speech models deleted.' && ${asr('size')}.textContent === '5.5 MB'`, 15000, what + ': the models to be deleted');
+    fs.writeFileSync(path.join(junk, 'tinylid.bin'), Buffer.from('this is not a language detector, whatever its name says'));
+    await setFiles('#asr-file', [path.join(junk, 'tinylid.bin')]);
+    await until(`${asr('message')}.dataset.kind === 'error' && ${open}`, 60000, what + ': the page to refuse a file that is no language detector');
+    results[what].refused = await ev(`({ said: ${message}, workers: window.__asr })`);
+    check(results[what].refused.said === 'This file is not a speech model this version can load.', what + ': a file that is no detector is met with: ' + results[what].refused.said);
+    check(results[what].refused.workers.some((m) => m.type === 'error' && /language detector/.test(m.message || '')), what + ': the real recognizer did not refuse the file itself: ' + JSON.stringify(results[what].refused.workers));
+    await keptIs([], 'a file that is no detector was kept');
+    await closeDialog();
+
+    // From here the worker is a stand-in that counts the speech it is handed and answers
+    // what lidScript says, and the list names files of our own: the detectors at their
+    // true sizes, the packs small.
+    const html = fs.readFileSync(path.join(dist, 'editor', 'index.html'), 'utf8');
+    const realWorker = /data-asr-worker="([^"]+)"/.exec(html)[1], listPath = /data-asr-models="([^"]+)"/.exec(html)[1];
+    const list = JSON.parse(fs.readFileSync(path.join(dist, listPath), 'utf8'));
+    const sum = (b) => crypto.createHash('sha256').update(b).digest('hex');
+    hf.lid = Buffer.concat([Buffer.from('TLID'), crypto.randomBytes(list.lid.bytes - 4)]);
+    hf.vad = crypto.randomBytes(list.vad.bytes);
+    hf.pack = Buffer.concat([Buffer.from('TZF1'), crypto.randomBytes(300000)]);
+    Object.assign(list.lid, { sha256: sum(hf.lid) });
+    Object.assign(list.vad, { sha256: sum(hf.vad) });
+    for (const pack of list.packs) Object.assign(pack, { bytes: hf.pack.length, sha256: sum(hf.pack) });
+    const mock = `'use strict';
+      let speech = 0, samples = 0, peak = 0;
+      const say = (m) => self.postMessage(m);
+      const head = (b) => new TextDecoder().decode(new Uint8Array(b, 0, 4));
+      self.onmessage = async (e) => {
+        const m = e.data;
+        try {
+          if (m.type === 'init') say({ type: 'ready', version: 10 });
+          else if (m.type === 'lid-load') {
+            if (head(m.lid) !== 'TLID') throw new Error('this is not a language detector this version can load');
+            speech = 0;
+            say({ type: 'lid-loaded', langs: 79 });
+          } else if (m.type === 'lid-push') {
+            speech += new Float32Array(m.pcm).length / 16000;
+            say({ type: 'lid-pushed', seconds: Math.min(30, speech) });
+          } else if (m.type === 'lid-finish') {
+            const script = await (await fetch('/__lid-script')).json();
+            if (script.hang) return;
+            say({ type: 'lid', speechSeconds: script.speechSeconds === undefined ? Math.min(30, speech) : script.speechSeconds, top: script.top || [] });
+          } else if (m.type === 'model') {
+            if (head(m.pack) !== 'TZF1') throw new Error('not a tinyasr model file');
+            say({ type: 'loaded', langs: ['en', 'es'] });
+          } else if (m.type === 'transcribe') {
+            const pcm = new Float32Array(m.pcm);
+            samples += pcm.length;
+            for (const v of pcm) peak = Math.max(peak, Math.abs(v));
+            if (!m.last) { say({ type: 'chunk', seconds: pcm.length / 16000 }); return; }
+            fetch('/__asr-log?samples=' + samples + '&peak=' + peak.toFixed(3) + '&lang=' + m.lang).then(() => say({ type: 'words', words: [
+              { text: 'Hello', start: 0.5, end: 0.54 }, { text: 'there,', start: 0.9, end: 0.94 }, { text: 'friend.', start: 1.3, end: 1.34 },
+              { text: 'This', start: 2.6, end: 2.64 }, { text: 'is', start: 2.9, end: 2.94 }, { text: 'a', start: 3.1, end: 3.14 }, { text: 'test.', start: 3.4, end: 3.44 },
+            ] }));
+          } else say({ type: 'freed' });
+        } catch (err) { say({ type: 'error', message: String(err.message) }); }
+      };`;
+    const page = { type: 'text/html; charset=utf-8', body: html.replace(realWorker, '/editor/asr-worker.mock.js').replace(listPath, '/editor/asr-models.mock.json') };
+    overrides.set('/editor/', page);
+    overrides.set('/editor/index.html', page);
+    overrides.set('/editor/asr-worker.mock.js', { type: 'text/javascript; charset=utf-8', body: mock });
+    overrides.set('/editor/asr-models.mock.json', { type: 'application/json', body: JSON.stringify(list) });
+
+    // 24b. Downloading the detectors: a file that is not the published one is refused
+    // and kept nowhere, the right ones are kept, and only by the click.
+    await editor(base);
+    await picture();
+    hf.mode = 'ok';
+    hf.asked.length = 0;
+    await ask();
+    check((await lang()) === 'auto' && !hf.asked.length, what + ': the dialog did not open with Auto-detect, or asked the network');
+    await badge('Not downloaded');
+    hf.corrupt = (kind) => kind === 'lid';
+    await ev(`${asr('download')}.click()`, true);
+    await untilSaid(`${open} && ${message} === 'The download does not match the published file, so it was not kept.'`, 30000, what + ': a wrong language detector to be refused');
+    await keptIs([], 'a detector that does not match was kept');
+    hf.corrupt = () => false;
+    hf.asked.length = 0;
+    await ev(`${asr('download')}.click()`, true);
+    await badge('Ready on this device');
+    check(JSON.stringify(hf.asked.map((a) => downloaded(a.url)).sort()) === JSON.stringify(['TelegramMessenger/TinyASR silero_vad.onnx.gz', 'TelegramMessenger/TinyASR tinylid.bin.gz']), what + ': the page asked for ' + JSON.stringify(hf.asked.map((a) => a.url)));
+    check(hf.asked.every((a) => !Object.keys(a.headers).some((k) => /^(cookie|authorization|referer)$/i.test(k))), what + ': a download carried cookies or a referrer');
+    await keptIs(['silero-vad', 'tinylid'], 'the detectors');
+    const ready = await ev(`({ start: ${asr('start')}.disabled, download: ${asr('download')}.disabled, del: ${asr('delete')}.disabled, size: ${asr('size')}.textContent })`);
+    check(!ready.start && ready.download && !ready.del && ready.size === '3.7 MB', what + ': the detectors are not ready to run: ' + JSON.stringify(ready));
+    await closeDialog();
+
+    // 24c. Nothing to detect, so nothing is downloaded: a film that is silent, and sound
+    // in which the voice detector finds no speech.
+    await setFiles('#file-input', [wave(path.join(profile, 'silence.wav'), { seconds: 5, hertz: 440, rate: 48000, channels: 1, level: 0 })]);
+    await did('s.clips === 2', what + ': a silent sound added');
+    const fails = [];
+    const refuse = async (script, want, label) => {
+      lidScript = script;
+      hf.asked.length = 0;
+      await ask();
+      await run();
+      await untilSaid(`${open} && ${asr('message')}.dataset.kind === 'error' && ${message} === ${JSON.stringify(want)}`, 30000, what + ': ' + label);
+      check(!packsAsked().length && (await state()).captions === 0, what + ': ' + label + ': a pack was asked for (' + JSON.stringify(packsAsked()) + ') or captions were made');
+      await keptIs(['silero-vad', 'tinylid'], label);
+      fails.push(want);
+      await closeDialog();
+    };
+    const noSpeech = 'No speech was found to detect a language.';
+    await refuse({ speechSeconds: 0, top: [] }, noSpeech, 'a silent film to be refused');
+    await setFiles('#file-input', [wave(path.join(profile, 'speech24.wav'), { seconds: 5, hertz: 440, rate: 48000, channels: 1 })]);
+    await did('s.clips === 3', what + ': a sound added');
+    await refuse({ speechSeconds: 0.2, top: [] }, noSpeech, 'sound with no speech in it to be refused');
+
+    // 24d. A language the detector is unsure of, or one this site has no pack for.
+    const guess = (lang, p) => ({ lang, p });
+    await refuse({ speechSeconds: 12, top: [guess('fi', 0.93), guess('et', 0.03)] }, 'Detected Finnish (93%), which does not have an Auto-caption pack yet. Choose a language manually.', 'a language without a pack (Finnish) to be refused');
+    await refuse({ speechSeconds: 12, top: [guess('en', 0.5), guess('es', 0.2)] }, 'Could not reliably detect the language (best guess: English, 50%). Choose a language manually.', 'an unsure detector to be refused');
+    await refuse({ speechSeconds: 1.2, top: [guess('en', 0.8), guess('es', 0.1)] }, 'Could not reliably detect the language (best guess: English, 80%). Choose a language manually.', 'a short speech the detector is not sure enough of to be refused');
+    await refuse({ speechSeconds: 12, top: [guess('other', 0.9), guess('en', 0.05)] }, 'Could not detect the language of the speech. Choose a language manually.', 'speech of no language to be refused');
+    await refuse({ speechSeconds: 12, top: [guess('en', 0.2), guess('es', 0.19)] }, 'Could not detect the language of the speech. Choose a language manually.', 'a guess that is too weak to be shown to be refused');
+    results[what].refusals = fails;
+
+    // 24e. Cancel stops the detection, and the worker with it.
+    lidScript = { hang: true };
+    hf.asked.length = 0;
+    await ask();
+    await run();
+    await untilSaid(`!${asr('run')}.hidden && ${asr('step')}.textContent === 'Detecting the language…'`, 20000, what + ': the detection to begin');
+    await ev(`${asr('cancel')}.click()`, true);
+    await until(`${open} && ${message} === 'Auto-captioning cancelled.'`, 10000, what + ': Cancel to stop the detection');
+    check(await ev(`window.__workers.every((w) => w.ended)`), what + ': a worker was left running after Cancel');
+    check(!packsAsked().length, what + ': a pack was asked for while the language was being detected');
+    await keptIs(['silero-vad', 'tinylid'], 'a cancelled detection');
+    await closeDialog();
+
+    // 24f. Catalan, the whole way: the language is detected, the pack is downloaded in the
+    // same run (Escape stops that, a pack that does not match is refused, and neither is
+    // kept), the recognizer is asked for "ca", and the captions are made in one undo step.
+    lidScript = { speechSeconds: 12, top: [guess('ca', 0.94), guess('es', 0.03)] };
+    await ask();
+    hf.mode = 'hold';
+    hf.held.length = 0;
+    hf.asked.length = 0;
+    await run();
+    await untilSaid(`!${asr('run')}.hidden && ${asr('step')}.textContent === 'Detected Catalan (94%) — Downloading the speech model…'`, 30000, what + ': the pack of the language detected to be downloaded');
+    for (let i = 0; i < 100 && !hf.held.length; i++) await sleep(100);
+    check(hf.held.length === 1 && packsAsked().length === 1, what + ': the run did not ask for one pack: ' + JSON.stringify(hf.asked.map((a) => a.url)));
+    await press('Escape');
+    await until(`${open} && ${message} === 'Auto-captioning cancelled.'`, 10000, what + ': Escape to stop the download');
+    check(await ev(`window.__workers.every((w) => w.ended)`), what + ': a worker was left running after Escape');
+    await keptIs(['silero-vad', 'tinylid'], 'a cancelled download of a pack');
+    hf.mode = 'ok';
+    hf.corrupt = (kind) => kind === 'pack';
+    await run();
+    await untilSaid(`${open} && ${asr('message')}.dataset.kind === 'error' && ${message} === 'The download does not match the published file, so it was not kept.'`, 30000, what + ': a pack that does not match to be refused');
+    await keptIs(['silero-vad', 'tinylid'], 'a pack that does not match');
+    hf.corrupt = () => false;
+    hf.asked.length = 0;
+    const heard = asrLog.length;
+    await run();
+    await did('s.captions === 2', what + ': the captions of the speech', 60000);
+    await until(`!${asr('dialog')}.open`, 10000, what + ': the dialog to close once the speech is captioned');
+    check(JSON.stringify(packsAsked().map(downloaded)) === JSON.stringify(['softcatala/tinyasr-ca ca.tzf.gz']), what + ': the page asked for ' + JSON.stringify(packsAsked()));
+    await keptIs(['ca', 'silero-vad', 'tinylid'], 'the pack of the language detected');
+    check(asrLog.length === heard + 1 && asrLog.at(-1).lang === 'ca', what + ': the recognizer was not asked for Catalan: ' + JSON.stringify(asrLog.slice(heard)));
+    const made = await state();
+    check(made.status === 'Captioned the speech: 2 caption(s) added.' && made.tracks.find((t) => t.kind === 'caption').clips.length === 2, what + ': the editor says: ' + made.status);
+    check(await ev(`window.__workers.every((w) => w.ended)`), what + ': a worker was left running after the run');
+    await toEditor();
+    await key('z', CTRL, `s.captions === 0`, what + ': one Undo takes all the captions of the speech away');
+
+    // 24g. A pack the device holds is not downloaded again, and the run goes straight on.
+    await ask();
+    hf.asked.length = 0;
+    await run();
+    await did('s.captions === 2', what + ': the captions of the speech, with the pack kept', 60000);
+    await until(`!${asr('dialog')}.open`, 10000, what + ': the dialog to close');
+    check(!hf.asked.length, what + ': the page asked the network for what the device holds: ' + JSON.stringify(hf.asked.map((a) => a.url)));
+    await toEditor();
+    await key('z', CTRL, `s.captions === 0`, what + ': Undo, again');
+
+    // 24h. Chinese is one language to the detector, and two scripts to the site: the page's
+    // own, else the one last chosen, else the browser's, else Simplified. The pack is the
+    // same, and downloaded once.
+    const chinese = async (want, label, then) => {
+      lidScript = { speechSeconds: 3, top: [guess('zh', 0.8), guess('yue', 0.1)] };
+      const before = asrLog.length;
+      await ask();
+      await run();
+      await did('s.captions > 0', what + ': the captions of the Chinese speech (' + label + ')', 60000);
+      await until(`!${asr('dialog')}.open`, 10000, what + ': the dialog to close (' + label + ')');
+      check(asrLog.length === before + 1 && asrLog.at(-1).lang === want, what + ': ' + label + ': the recognizer was asked for ' + JSON.stringify(asrLog.slice(before)) + ', not ' + want);
+      await toEditor();
+      await key('z', CTRL, `s.captions === 0`, what + ': Undo (' + label + ')');
+      if (then) await then();
+    };
+    hf.asked.length = 0;
+    await chinese('zh-Hans', 'the browser asks for no script');
+    check(JSON.stringify(packsAsked().map(downloaded)) === JSON.stringify(['TelegramMessenger/TinyASR zh.tzf.gz']), what + ': the Chinese pack was asked for as ' + JSON.stringify(packsAsked()));
+    await ask();
+    await pick('zh-Hant');
+    await pick('auto');
+    await closeDialog();
+    hf.asked.length = 0;
+    await chinese('zh-Hant', 'the script last chosen', () => ev(`localStorage.removeItem('ssve-asr-zh'); SSVELang.set('zh-Hant'); true`));
+    await chinese('zh-Hant', 'the page in Traditional Chinese', () => ev(`SSVELang.set('en'); true`));
+    await chinese('zh-Hans', 'the page in English, with no script chosen');
+    check(!packsAsked().length, what + ': the Chinese pack was downloaded again: ' + JSON.stringify(packsAsked()));
+
+    // 24i. An agent that names a language has it offered, over the one the user chose
+    // last; one that names none leaves what the user chose.
+    await ask();
+    await pick('ca');
+    await closeDialog();
+    const asked = async (args, want, label) => {
+      const said = JSON.parse(await ev(`SSVEGo.agent('request_auto_caption', ${JSON.stringify(JSON.stringify(args))}).value`));
+      check(said.ok && said.status === 'awaiting_user', what + ': ' + label + ': ' + JSON.stringify(said));
+      await until(`${open} && ${asr('lang')}.value === ${JSON.stringify(want)}`, 15000, what + ': ' + label + ': the dialog to offer ' + want + ', it offers ' + (await lang()));
+      await closeDialog();
+    };
+    await asked({ language: 'auto' }, 'auto', 'an agent asks for Auto-detect');
+    await asked({ language: 'es' }, 'es', 'an agent asks for Spanish');
+    await asked({}, 'ca', 'an agent names no language');
+    check(await ev(`localStorage.getItem('ssve-asr-lang')`) === 'ca', what + ': an agent changed the language the user chose');
+    await ask();
+    check((await lang()) === 'ca', what + ': the menu did not offer the language the user chose last');
+    await closeDialog();
+
+    // 24j. Delete leaves no model behind, the detector of language among them.
+    await ask();
+    await pick('auto');
+    await ev(`${asr('delete')}.click()`, true);
+    await until(`${message} === 'Downloaded speech models deleted.' && ${asr('badge')}.textContent === 'Not downloaded'`, 10000, what + ': the models to be deleted');
+    await keptIs([], 'Delete left models behind');
+    await closeDialog();
+
+    // 24k. How it looks, dark and light, at the sizes of a laptop, and in German, whose
+    // words are the longest: the dialog fits the window, with Auto-detect chosen.
+    const fits = {};
+    const shots = process.env.SMOKE_SHOTS;
+    for (const [w, h, look, tongue] of [[1280, 720, 'dark', 'en'], [1280, 720, 'light', 'en'], [1440, 900, 'dark', 'en'], [1440, 900, 'light', 'en'], [1280, 720, 'dark', 'de']]) {
+      await send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false });
+      await ev(`localStorage.setItem('ssve-theme', ${JSON.stringify(look)}); document.documentElement.dataset.theme = ${JSON.stringify(look)}; document.documentElement.dataset.mygoTheme = ${JSON.stringify(look)}; SSVELang.set(${JSON.stringify(tongue)}); true`);
+      await sleep(300);
+      await ask();
+      await pick('auto');
+      if (tongue === 'en') await badge('Not downloaded');
+      else await sleep(500);
+      if (shots && tongue === 'en') fs.writeFileSync(path.join(shots, `asr-auto-${w}x${h}-${look}.png`), Buffer.from((await send('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
+      await ev(`${asr('message')}.textContent = ${JSON.stringify(tongue === 'de' ? 'Die Sprache konnte nicht sicher erkannt werden (beste Vermutung: Englisch, 50 %). Wähle die Sprache manuell.' : 'Could not reliably detect the language (best guess: English, 50%). Choose a language manually.')}; ${asr('message')}.dataset.kind = 'error'; true`);
+      const box = await ev(`(() => { const r = ${asr('dialog')}.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, w: innerWidth, h: innerHeight, scroll: ${asr('dialog')}.scrollHeight > ${asr('dialog')}.clientHeight, auto: ${asr('lang')}.value }; })()`);
+      fits[w + 'x' + h + ' ' + look + ' ' + tongue] = box;
+      check(box.auto === 'auto' && box.top >= 0 && box.left >= 0 && box.bottom <= box.h && box.right <= box.w && !box.scroll, what + ': the dialog does not fit ' + w + 'x' + h + ' in the ' + look + ' look in ' + tongue + ': ' + JSON.stringify(box));
+      await closeDialog();
+    }
+    await ev(`SSVELang.set('en'); true`);
+    results[what].fits = fits;
+
+    hf.mode = 'off';
+    lidScript = {};
+    overrides.clear();
+    paused = (p) => { send('Fetch.failRequest', { requestId: p.requestId, errorReason: 'Failed' }).catch(() => {}); };
+    await send('Fetch.disable');
+    await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: spy.identifier });
+    await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+  }
 }
 
 // group says whether a process of the browser is still there, and ends
@@ -3745,5 +4109,5 @@ console.log(JSON.stringify(results, null, 2));
 if (process.env.SMOKE_LOGS) console.log(consoleLines.join('\n'));
 if (problems.length) console.log('ERRORS ON THE PAGES:\n  ' + [...new Set(problems)].join('\n  '));
 if (failures.length) console.log('FAILED:\n  ' + failures.join('\n  '));
-if (!problems.length && !failures.length) console.log('ok: headers, start, look, hand-over, bar, keys, malformed calls, exports that play (with sound, square with text, cut by hand, lower third, title, 2x speed, freeze frame, cross-dissolve, dip to black, video into picture, restored autosave, captions burned in or hidden, grayscale color and PiP bottom-right), track solo, clip gain and normalize, a voice-over recorded from the microphone (and one that is refused), subtitles (.srt/.vtt import, edit, burn-in toggle, export, and malformed error handling), cancel, save, open and relink, a project of the first format, the media list, the blade, snapping, the menus, tracks, fades, a silent playhead, speed control, freeze frames, transitions (cross-dissolve and dip to black), local autosave and session recovery, color adjustments and PiP overlays, texts with looks, fades and backdrops, the Captions track, Auto-caption (the recognizer in its worker under Trusted Types, the models kept only on a click, the captions made in one undo step), AI agent access offered only when the user turns it on in the tab, in both shapes of the API, the layout (the overview strip that pans and zooms the timeline, the rail and the tabs, the guides and the shapes of the header), and eleven languages');
+if (!problems.length && !failures.length) console.log('ok: headers, start, look, hand-over, bar, keys, malformed calls, exports that play (with sound, square with text, cut by hand, lower third, title, 2x speed, freeze frame, cross-dissolve, dip to black, video into picture, restored autosave, captions burned in or hidden, grayscale color and PiP bottom-right), track solo, clip gain and normalize, a voice-over recorded from the microphone (and one that is refused), subtitles (.srt/.vtt import, edit, burn-in toggle, export, and malformed error handling), cancel, save, open and relink, a project of the first format, the media list, the blade, snapping, the menus, tracks, fades, a silent playhead, speed control, freeze frames, transitions (cross-dissolve and dip to black), local autosave and session recovery, color adjustments and PiP overlays, texts with looks, fades and backdrops, the Captions track, Auto-caption (the recognizer in its worker under Trusted Types, the models kept only on a click, the captions made in one undo step), AI agent access offered only when the user turns it on in the tab, in both shapes of the API, Auto-detect (the language found on the device, and its pack downloaded in the same run), the layout (the overview strip that pans and zooms the timeline, the rail and the tabs, the guides and the shapes of the header), and eleven languages');
 process.exitCode = problems.length || failures.length ? 1 : 0;

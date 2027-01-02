@@ -70,6 +70,13 @@ type Host interface {
 	ProjectChanged()
 }
 
+// NamedTranscriber is a Host that tells a language an agent named, to be
+// offered as it is, from the one the editor speaks, which is only what to
+// offer when the user has chosen none: it is asked in place of Transcribe.
+type NamedTranscriber interface {
+	TranscribeNamed(lang string) error
+}
+
 // Picture is what the preview shows: one frame of a project of a size.
 type Picture struct {
 	Width   int            `json:"width"`
