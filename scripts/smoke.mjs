@@ -3599,6 +3599,9 @@ async function run() {
     const what = 'layout';
     results[what] = {};
     await editor(base);
+    // a new film is 1280x720: the 16:9 button is the one that is lit, before any click
+    const lit = `[...document.querySelectorAll('#ratios button[aria-pressed="true"]')].map((b) => b.dataset.size).join()`;
+    await until(`${lit} === '1920x1080'`, 10000, what + ': 16:9 to be lit for the 1280x720 of a new film');
     // three pictures of five seconds make a film of fifteen
     await ev(`(async () => ${inPage.choose}('file-input', [await ${inPage.png}('a.png', '#3c82d2'), await ${inPage.png}('b.png', '#d2823c'), await ${inPage.png}('c.png', '#3cd282')]))()`);
     await did('s.clips === 3', what + ': three pictures added', 30000);
@@ -3683,6 +3686,12 @@ async function run() {
       await did(`s.width === ${w} && s.height === ${h}`, what + ': the shape ' + shape + ' to set the size of the film');
       check(await ev(`document.querySelector('#ratios button[data-size="${w}x${h}"]').getAttribute('aria-pressed') === 'true' && document.querySelectorAll('#ratios button[aria-pressed="true"]').length === 1`), what + ': ' + shape + ' is not the one shape marked');
     }
+    // and 720p, which is 16:9 as well, lights it again
+    await ev(`SSVEGo.setFormat(1280, 720)`);
+    await did('s.width === 1280 && s.height === 720', what + ': 720p to be set');
+    await until(`${lit} === '1920x1080'`, 10000, what + ': 16:9 to stay lit at 1280x720');
+    await ev(`SSVEGo.setFormat(1080, 1080)`);
+    await until(`${lit} === '1080x1080'`, 10000, what + ': 1:1 to be the one that is lit');
     check(await ev(`document.getElementById('fatal').hidden`), what + ': the editor broke');
     results[what].ok = true;
   }

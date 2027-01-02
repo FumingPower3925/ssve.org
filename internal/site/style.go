@@ -20,9 +20,14 @@ const font = `-apple-system,BlinkMacSystemFont,"Segoe UI","IBM Plex Sans",system
 func look(c palette.Colors, playhead string) string {
 	// lift is the edge of light on a machined key that is down: white, as
 	// faint on the charcoal as it is strong on the alabaster.
+	// pick and pickedge are the face and the edge of the key that is chosen
+	// in a row of keys: a raised card with a hairline on the alabaster, the
+	// lit face of the charcoal with its edge of light.
 	lift := "rgba(255,255,255,.06)"
+	pick, pickedge := c.Active, "inset 0 0 0 1px var(--strong),inset 0 1px 0 var(--lift)"
 	if playhead == palette.PlayheadLight {
 		lift = "rgba(255,255,255,.7)"
+		pick, pickedge = c.Surface, "0 1px 1px rgba(0,0,0,.08),inset 0 0 0 1px var(--strong)"
 	}
 	var b strings.Builder
 	for _, v := range [][2]string{
@@ -31,6 +36,7 @@ func look(c palette.Colors, playhead string) string {
 		{"acc", c.Accent}, {"acch", c.AccentHover}, {"accp", c.AccentPressed}, {"accfg", c.AccentText},
 		{"link", c.Link}, {"ok", c.Success}, {"focus", c.Focus}, {"matte", c.Matte},
 		{"raised", c.Raised}, {"well", c.Well}, {"act", c.Active}, {"faint", c.Faint}, {"lift", lift},
+		{"pick", pick}, {"pickedge", pickedge},
 		{"head", playhead},
 	} {
 		fmt.Fprintf(&b, "--%s:%s;", v[0], v[1])
@@ -161,7 +167,8 @@ const editorRules = `html,body{height:100%;overflow:hidden}body{display:flex;fle
 .seg{display:inline-flex;gap:2px;padding:2px;background:var(--well);border:1px solid var(--line);border-radius:var(--r)}
 #bar .seg button{height:22px;min-width:42px;padding:0 10px;font:500 12px/1 MONO;color:var(--mut);border:0;border-radius:var(--r)}
 #bar .seg button:hover{color:var(--fg);background:var(--hover)}
-#bar .seg button[aria-pressed=true]{color:var(--fg);background:var(--act);box-shadow:inset 0 1px 0 var(--lift)}
+#bar .seg button:active{background:var(--act)}
+#bar .seg button[aria-pressed=true]{font-weight:600;color:var(--fg);background:var(--pick);box-shadow:var(--pickedge)}
 @media(max-width:1179px){#bar .sep{margin:0 2px}#bar button{padding:0 7px}.lead{gap:8px}}
 @media(max-width:1099px){#bar{display:flex;flex-wrap:wrap;padding:4px 10px}.lead{flex:1 1 auto}.grp-end{flex-wrap:wrap}}
 #narrow{display:none;margin:0;font-size:12px;border-width:0 0 1px}@media(max-width:759px){#narrow{display:block}}

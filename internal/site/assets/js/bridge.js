@@ -928,7 +928,13 @@
   function refreshBar(shape, length) {
     if (shape !== undefined && shape !== barShape) {
       barShape = shape;
-      for (const b of document.querySelectorAll('#ratios button')) b.setAttribute('aria-pressed', String(b.dataset.size === shape));
+      // a button lights for the film that has its shape, whatever its size:
+      // 1280x720 is 16:9 as 1920x1080 is
+      const [w, h] = shape.split('x').map(Number);
+      for (const b of document.querySelectorAll('#ratios button')) {
+        const [bw, bh] = (b.dataset.size || '').split('x').map(Number);
+        b.setAttribute('aria-pressed', String(w > 0 && h > 0 && bw > 0 && bh > 0 && w * bh === h * bw));
+      }
     }
     if (length !== undefined && length !== barLength) {
       barLength = length;

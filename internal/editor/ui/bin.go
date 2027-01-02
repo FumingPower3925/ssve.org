@@ -1,7 +1,9 @@
 package ui
 
 import (
+	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/FumingPower3925/ssve.org/internal/editor"
 	"github.com/FumingPower3925/ssve.org/internal/timeline"
@@ -179,7 +181,7 @@ func (v *view) audioTab() {
 			}))
 		gui.Box().Style(hairline)
 		gui.ScrollView().Style(s.Of(s.Grow(1), s.Height(0), s.Width(s.Fill))).Children(func() {
-			gui.DynamicOn(v.mediaKey, func(string) {
+			gui.DynamicOn(v.audioKey, func(string) {
 				v.unname("bin-card:")
 				var sounds []timeline.Asset
 				for _, a := range c.Project().Assets {
@@ -222,4 +224,19 @@ func (v *view) soundRow(a timeline.Asset) {
 			Style(s.Of(tiny, s.FontWeight(s.Semibold), s.NoShrink(true))).
 			OnClick(func() { c.AddToTimeline(a.ID, kind) }))
 	})
+}
+
+// audioKey changes when the list of sounds of the Audio tab must be made
+// anew. It follows the sounds of the project, whatever the Media tab lists.
+func (v *view) audioKey() string {
+	v.projectRev.Get()
+	v.mediaSig.Get()
+	v.listSig.Get() // a waveform came
+	var b strings.Builder
+	for _, a := range v.c.Project().Assets {
+		if a.Kind == timeline.AssetAudio {
+			fmt.Fprintf(&b, "%s\x00%s\x00%d\x00%t\x00%t\x01", a.ID, a.Name, a.Duration, a.Music, v.c.Bound(a.ID))
+		}
+	}
+	return b.String()
 }
