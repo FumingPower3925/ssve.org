@@ -777,7 +777,7 @@ func TestSubtitlesThroughTheBridge(t *testing.T) {
 }
 
 func TestAutoCaptionThroughTheBridge(t *testing.T) {
-	_, c, p := open(t)
+	h, c, p := open(t)
 	// Nothing to caption in an empty film: the page is not asked to hear it.
 	ok(t, "command", "auto-caption")
 	if p.count("transcribe") != 0 {
@@ -806,5 +806,9 @@ func TestAutoCaptionThroughTheBridge(t *testing.T) {
 	ok(t, "command", "auto-caption")
 	if p.count("transcribe") != 1 || p.last["transcribe"][0].String() != "en" {
 		t.Fatalf("the page was not asked to transcribe in English: %v", p.calls)
+	}
+	// A language an agent names is offered as it is: the page is told so.
+	if err := h.TranscribeNamed("auto"); err != nil || p.count("transcribe") != 2 || p.last["transcribe"][0].String() != "auto" || !p.last["transcribe"][1].Bool() {
+		t.Fatalf("the page was not asked to transcribe in a language that was named: %v (%v)", p.calls, err)
 	}
 }

@@ -115,7 +115,7 @@ func (c *Controller) AgentCall(tool string, args []byte) (answer []byte) {
 		extra["message"] = "The export dialog is open. The user chooses the kind and quality and starts the export; poll get_task_status."
 		c.agentSay(agent.Said{Tool: "request_export"})
 	case agent.EffectAutoCaption:
-		if why := c.autoCaptionRequest(plan.Language); why != "" {
+		if why := c.autoCaptionRequest(plan.Language, plan.Language != ""); why != "" {
 			c.flush()
 			return agent.Failure(env, agent.Errorf(agent.CodeInvalidValue, "%s", why))
 		}

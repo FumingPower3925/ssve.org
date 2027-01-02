@@ -164,7 +164,7 @@ func requestExport(_ Env, _ *noArgs) (Plan, error) {
 }
 
 type autoCaptionArgs struct {
-	Language *string `json:"language" maxlen:"16" desc:"The language of the speech, as a code such as en, es or ca; the dialog offers it, and the user can change it."`
+	Language *string `json:"language" maxlen:"16" desc:"The language of the speech, as a code such as en, es or ca, or auto to have it detected; the dialog offers it, and the user can change it."`
 }
 
 func requestAutoCaption(_ Env, a *autoCaptionArgs) (Plan, error) {

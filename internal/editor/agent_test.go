@@ -337,3 +337,35 @@ func TestAgentSayingsAreLocalized(t *testing.T) {
 		t.Errorf("status %q", c.Status())
 	}
 }
+
+// namingHost is a host that can tell a language an agent named from the one
+// the editor speaks.
+type namingHost struct {
+	*fakeHost
+	named []string
+}
+
+func (n *namingHost) TranscribeNamed(lang string) error {
+	n.named = append(n.named, lang)
+	return nil
+}
+
+func TestAgentNamesTheLanguageOfTheSpeechToAHostThatCanTellIt(t *testing.T) {
+	h := &namingHost{fakeHost: newFake()}
+	c := NewController(h, &manual{}, timeline.New("Untitled"))
+	t.Cleanup(c.Pause)
+	c.ImportAssets([]Media{clipMP4})
+	// An agent that asks for the language to be detected names it.
+	if m := okay(t, c, "request_auto_caption", `{"language":"auto"}`); m["status"] != "awaiting_user" {
+		t.Errorf("caption: %v", m)
+	}
+	if len(h.named) != 1 || h.named[0] != "auto" || len(h.transcribes) != 0 {
+		t.Errorf("named %v, and the editor's own language offered %v", h.named, h.transcribes)
+	}
+	// One that names none leaves the page to offer what it would, and so does the user.
+	okay(t, c, "request_auto_caption", ``)
+	c.AutoCaption()
+	if len(h.named) != 1 || len(h.transcribes) != 2 {
+		t.Errorf("named %v, offered %v", h.named, h.transcribes)
+	}
+}

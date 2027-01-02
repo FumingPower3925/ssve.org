@@ -879,6 +879,13 @@ func TestGatedToolsOnlyAsk(t *testing.T) {
 	if plan, err := p.Run(w, []byte(`{"language":"zh-Hans"}`)); err != nil || plan.Language != "zh-Hans" || plan.Effect != EffectAutoCaption {
 		t.Errorf("the language of the request: %+v %v", plan, err)
 	}
+	// "auto" asks for the language to be detected: the dialog offers it as it does a language.
+	if plan, err := p.Run(w, []byte(`{"language":"auto"}`)); err != nil || plan.Language != "auto" || plan.Effect != EffectAutoCaption {
+		t.Errorf("the request to detect the language: %+v %v", plan, err)
+	}
+	if m := w.must(t, "request_auto_caption", `{"language":"auto"}`); m["status"] != StatusAwaitingUser {
+		t.Errorf("auto: %v", m)
+	}
 	for tool, args := range map[string]string{"request_export": `{"kind":"mp4"}`, "request_auto_caption": `{"language":"en US"}`} {
 		if got := code(w.call(tool, args)); got != CodeInvalidValue {
 			t.Errorf("%s %s: %q", tool, args, got)

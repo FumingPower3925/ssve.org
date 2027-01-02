@@ -38,7 +38,7 @@ func TestTinyASRIsTheOneThatWasVendored(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{tinyASRCommit, tinyASRSHA256, "885977", "TestTinyASRIsTheOneThatWasVendored"} {
+	for _, want := range []string{tinyASRCommit, tinyASRSHA256, "885977", "TestTinyASRIsTheOneThatWasVendored", "tinylid.bin.gz", "40237963d6012b31ac8a62a3efe887f0a1a1a07ed6dd99bf0b3e48b739029876"} {
 		if !strings.Contains(string(prov), want) {
 			t.Errorf("asr/PROVENANCE does not say %s", want)
 		}
@@ -73,6 +73,7 @@ type speechList struct {
 	Version  int          `json:"version"`
 	Revision string       `json:"revision"`
 	VAD      speechFile   `json:"vad"`
+	LID      speechFile   `json:"lid"`
 	Packs    []speechFile `json:"packs"`
 }
 
@@ -93,7 +94,7 @@ func TestSpeechModelList(t *testing.T) {
 	}
 	var ids []string
 	covered := map[string]bool{}
-	for _, f := range append([]speechFile{list.VAD}, list.Packs...) {
+	for _, f := range append([]speechFile{list.VAD, list.LID}, list.Packs...) {
 		ids = append(ids, f.ID)
 		if !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(f.SHA256) || f.Bytes <= 0 || len(f.URLs) == 0 {
 			t.Errorf("%s: sha256 %q, %d bytes, %d addresses", f.ID, f.SHA256, f.Bytes, len(f.URLs))
@@ -122,7 +123,7 @@ func TestSpeechModelList(t *testing.T) {
 			covered[l] = true
 		}
 	}
-	want := []string{"silero-vad", "en-ru-uk", "en-es-it-pt", "fr-de", "ja", "ko", "zh", "ca"}
+	want := []string{"silero-vad", "tinylid", "en-ru-uk", "en-es-it-pt", "fr-de", "ja", "ko", "zh", "ca"}
 	if !slices.Equal(ids, want) {
 		t.Errorf("files %v, want %v", ids, want)
 	}
@@ -132,6 +133,12 @@ func TestSpeechModelList(t *testing.T) {
 		if !covered[string(l)] {
 			t.Errorf("language %s: has no pack", l)
 		}
+	}
+	// The language detector of Auto-detect is the one that was checked: the
+	// same revision as the list, its sizes and its sum.
+	if f := list.LID; f.ID != "tinylid" || f.Bytes != 3877996 || f.Unpacked != 4443098 || f.SHA256 != "40237963d6012b31ac8a62a3efe887f0a1a1a07ed6dd99bf0b3e48b739029876" ||
+		f.Revision != "" || len(f.URLs) != 1 || f.URLs[0].File != "tinylid.bin.gz" || !strings.Contains(f.URLs[0].Base, "/TelegramMessenger/TinyASR/resolve/"+list.Revision+"/models/") {
+		t.Errorf("the language detector is not the one of TinyASR that was checked: %+v", f)
 	}
 	for _, f := range list.Packs {
 		if f.ID != "ca" {
@@ -147,7 +154,7 @@ func TestSpeechModelList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"softcatala/tinyasr-ca", "Softcatalà", "Apache License 2.0", "ParlamentParla v3", "CC BY 4.0", "Common Voice Catalan 28"} {
+	for _, want := range []string{"TinyLID", "tinylid.bin.gz", "softcatala/tinyasr-ca", "Softcatalà", "Apache License 2.0", "ParlamentParla v3", "CC BY 4.0", "Common Voice Catalan 28"} {
 		if !strings.Contains(string(notice), want) {
 			t.Errorf("asr/NOTICE does not say %s", want)
 		}
@@ -162,7 +169,7 @@ func TestSpeechWorkerAndPage(t *testing.T) {
 	if n := strings.Count(worker, "\n"); n < 100 || n > 260 {
 		t.Errorf("the worker is %d lines", n)
 	}
-	for _, want := range []string{"'init'", "'model'", "'transcribe'", "'free'", "'ready'", "tinyasr_file_next", "tinyasr_version", "DecompressionStream", "80000"} {
+	for _, want := range []string{"'init'", "'model'", "'transcribe'", "'free'", "'ready'", "'lid-load'", "'lid-push'", "'lid-finish'", "tinylid_load", "tinylid_set_vad", "tinylid_speech", "tinylid_predict", "tinylid_free", "tinyasr_file_next", "tinyasr_version", "DecompressionStream", "80000"} {
 		if !strings.Contains(worker, want) {
 			t.Errorf("the worker does not speak of %s", want)
 		}
@@ -170,6 +177,10 @@ func TestSpeechWorkerAndPage(t *testing.T) {
 	// The worker has no network of its own but the file the page names.
 	if n := strings.Count(worker, "fetch("); n != 1 {
 		t.Errorf("the worker fetches %d times", n)
+	}
+	// The detector answers for all its languages, never forced to one of ours.
+	if strings.Contains(worker, "tinylid_detect") || strings.Contains(worker, "tinylid_restrict") {
+		t.Error("the worker restricts the detector to a list of languages")
 	}
 	// Trusted Types: one worker, made through a policy that lets one address in.
 	if n := strings.Count(bridge, "new Worker("); n != 1 {

@@ -137,6 +137,16 @@ func (h *Host) Transcribe(lang string) error {
 	return nil
 }
 
+// TranscribeNamed implements editor.NamedTranscriber: the same, for a
+// language an agent named, which the page offers in place of the one the user
+// chose last.
+func (h *Host) TranscribeNamed(lang string) error {
+	if why := h.call("transcribe", lang, true); why.Type() == js.TypeString && why.String() != "" {
+		return errors.New(why.String())
+	}
+	return nil
+}
+
 // PickProject implements editor.Host.
 func (h *Host) PickProject() error {
 	h.call("pickProject")

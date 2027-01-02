@@ -18,15 +18,16 @@ func (c *Controller) AutoCaption() {
 	if !c.editable() {
 		return
 	}
-	if why := c.autoCaptionRequest(string(c.lang)); why != "" {
+	if why := c.autoCaptionRequest(string(c.lang), false); why != "" {
 		c.tell(why)
 	}
 }
 
 // autoCaptionRequest has the host offer to caption the speech in the film
 // in lang, and answers in the language of the editor why it did not, or ""
-// when it did.
-func (c *Controller) autoCaptionRequest(lang string) string {
+// when it did. A language that is named (by an agent) is offered as it is by a
+// host that can tell it from the editor's.
+func (c *Controller) autoCaptionRequest(lang string, named bool) string {
 	if c.session != nil {
 		return c.T("An export is running. Wait for it, or cancel it, to keep editing.")
 	}
@@ -36,7 +37,13 @@ func (c *Controller) autoCaptionRequest(lang string) string {
 	if c.Project().Duration() == 0 {
 		return c.T("Add a clip with speech first: there is nothing to caption yet.")
 	}
-	if err := c.host.Transcribe(lang); err != nil {
+	var err error
+	if n, ok := c.host.(NamedTranscriber); ok && named {
+		err = n.TranscribeNamed(lang)
+	} else {
+		err = c.host.Transcribe(lang)
+	}
+	if err != nil {
 		return c.sentence(err)
 	}
 	return ""
