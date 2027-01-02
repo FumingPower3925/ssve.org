@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"github.com/FumingPower3925/ssve.org/internal/palette"
 	"image"
 	"math"
 	"strconv"
@@ -63,12 +62,12 @@ func rgba(t *editor.Thumb) image.Image {
 
 // The measures of what the timeline draws, in window units.
 const (
-	clipRound = 4  // the corners of a clip
+	clipRound = 2  // the corners of a clip
 	clipPad   = 8  // between a clip's edge and its name
 	nameRoom  = 96 // what a name keeps of a clip before its length is left out
 	nameBand  = 17 // the height, from a clip's top, its name is written in
-	capW      = 13 // the playhead's cap
-	capH      = 15
+	capW      = 11 // the playhead's cap
+	capH      = 12
 	// tickLabel is how far right of its tick a time of the ruler is written:
 	// clear of the half of the playhead's cap that is on that side when the
 	// playhead stands on the tick.
@@ -116,10 +115,13 @@ func (v *view) paintTimeline(p *gui.Painter, r gui.Rect) {
 	selected := c.Selected()
 	left, right := r.X+editor.HeaderW, r.X+r.W
 	p.Clip(r, 0, func() {
-		// The lanes and their headers.
+		// The ruler stands on a bar of its own; the lanes are recesses, and
+		// their headers are on the bar's colour.
+		p.Fill(gui.Rect{X: r.X, Y: r.Y, W: r.W, H: editor.RulerH}, colRaised, 0)
 		for i, tr := range proj.Tracks {
 			y := r.Y + editor.LaneY(i)
-			p.Fill(gui.Rect{X: left, Y: y, W: r.W - editor.HeaderW, H: editor.LaneH}, s.Palette.Background, 0)
+			p.Fill(gui.Rect{X: r.X, Y: y, W: editor.HeaderW, H: editor.LaneH}, colRaised, 0)
+			p.Fill(gui.Rect{X: left, Y: y, W: r.W - editor.HeaderW, H: editor.LaneH}, colWell, 0)
 			v.paintHeader(p, r.X, y, proj, tr)
 		}
 		p.Line(left-0.5, r.Y, left-0.5, r.Y+r.H, 1, s.Palette.Border)
@@ -137,10 +139,10 @@ func (v *view) paintTimeline(p *gui.Painter, r gui.Rect) {
 				continue
 			}
 			if t%step != 0 {
-				p.Line(x, r.Y+editor.RulerH-5, x, r.Y+editor.RulerH-1, 1, s.Palette.BorderStrong)
+				p.Line(x, r.Y+editor.RulerH-5, x, r.Y+editor.RulerH-1, 1, colFaint)
 				continue
 			}
-			p.Line(x, r.Y+editor.RulerH-11, x, r.Y+editor.RulerH-1, 1, s.Palette.TextMuted)
+			p.Line(x, r.Y+editor.RulerH-11, x, r.Y+editor.RulerH-1, 1, colFaint)
 			if l := v.figure(editor.FormatRuler(t, step), 10, s.Regular); x+tickLabel+l.Width <= right-8 {
 				p.Text(l, x+tickLabel, r.Y+6, s.Palette.TextMuted)
 			}
@@ -204,7 +206,7 @@ func (v *view) paintTimeline(p *gui.Painter, r gui.Rect) {
 			v.cap.Reset().MoveTo(x-capW/2, top+2).QuadTo(x-capW/2, top, x-capW/2+2, top).LineTo(x+capW/2-2, top).
 				QuadTo(x+capW/2, top, x+capW/2, top+2).LineTo(x+capW/2, top+capH-7).LineTo(x, top+capH).LineTo(x-capW/2, top+capH-7).Close()
 			p.FillPath(&v.cap, colHead)
-			p.Line(x, top+capH-2, x, r.Y+r.H-4, 2, colHead)
+			p.Line(x, top+capH-2, x, r.Y+r.H-4, 1.5, colHead)
 		}
 	})
 }
@@ -218,7 +220,7 @@ func (v *view) paintHeader(p *gui.Painter, x, y float32, proj timeline.Project, 
 	if tr.Kind.Overlay() && tr.Muted {
 		barCol = barCol.Alpha(0.45)
 	}
-	p.Fill(gui.Rect{X: x + 8, Y: y + 9, W: 3, H: editor.LaneH - 18}, barCol, 1.5)
+	p.Fill(gui.Rect{X: x + 8, Y: y + 9, W: 2, H: editor.LaneH - 18}, barCol, 1)
 	col := s.Palette.Text
 	if tr.Muted {
 		col = s.Palette.TextMuted
@@ -233,11 +235,11 @@ func (v *view) paintHeader(p *gui.Painter, x, y float32, proj timeline.Project, 
 	mark := gui.Rect{X: box.X + 3, Y: box.Y + 3, W: muteBox - 6, H: muteBox - 6}
 	if tr.Kind.Overlay() {
 		if tr.Muted {
-			p.Fill(box, s.Palette.Accent, 3)
+			p.Fill(box, s.Palette.Accent, 2)
 			p.Icon(iconEyeOff, mark, s.Palette.AccentText)
 			return
 		}
-		p.Border(box, s.Palette.Border, 1, 3)
+		p.Border(box, s.Palette.BorderStrong, 1, 2)
 		p.Icon(iconEye, mark, s.Palette.TextMuted)
 		return
 	}
@@ -246,18 +248,18 @@ func (v *view) paintHeader(p *gui.Painter, x, y float32, proj timeline.Project, 
 	letter := v.shaped("S", 10.5, s.Semibold, muteBox, false)
 	lx, ly := sbox.X+(sbox.W-letter.Width)/2, sbox.Y+(sbox.H-letter.Height)/2
 	if tr.Solo {
-		p.Fill(sbox, s.Hex(palette.MarkTile), 3)
-		p.Text(letter, lx, ly, s.Hex(palette.MarkInk))
+		p.Fill(sbox, s.Palette.Accent, 2)
+		p.Text(letter, lx, ly, s.Palette.AccentText)
 	} else {
-		p.Border(sbox, s.Palette.Border, 1, 3)
+		p.Border(sbox, s.Palette.BorderStrong, 1, 2)
 		p.Text(letter, lx, ly, s.Palette.TextMuted)
 	}
 	if tr.Muted {
-		p.Fill(box, s.Palette.Accent, 3)
+		p.Fill(box, s.Palette.Accent, 2)
 		p.Icon(iconQuiet, mark, s.Palette.AccentText)
 		return
 	}
-	p.Border(box, s.Palette.Border, 1, 3)
+	p.Border(box, s.Palette.BorderStrong, 1, 2)
 	p.Icon(iconSound, mark, s.Palette.TextMuted)
 }
 
@@ -308,6 +310,8 @@ func (v *view) paintClip(p *gui.Painter, cr, lanes gui.Rect, g editor.Geometry, 
 		}
 		v.paintFades(p, cr, g, look.fadeIn, look.fadeOut)
 	})
+	// A crisp edge to the block, a little lighter than its face.
+	p.Border(cr, colOnClip.Alpha(0.18), 1, round)
 
 	// The name and the length stand clear of the handles: those that trim,
 	// at the ends of the selected clip, and those of the fades, which a

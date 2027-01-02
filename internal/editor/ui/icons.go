@@ -45,6 +45,12 @@ var (
 	// waveform, and a note for music.
 	iconWave = line("M4 10.5v3M8 7v10M12 9.5v5M16 5v14M20 10.5v3")
 	iconNote = icon(stroke("M9 17.5V6l10-2v11.5") + `<path d="M6.5 15a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5zM16.5 13a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z"/>`)
+	// The keys of the rail of the bin: the pool of media (four frames), a
+	// title (a T), the captions (a line of subtitles on a screen) and the
+	// sound (iconWave, below).
+	iconMedia    = icon(stroke("M4 4.5h6.5v6.5H4zM13.5 4.5H20v6.5h-6.5zM4 13H10.5v6.5H4zM13.5 13H20v6.5h-6.5z"))
+	iconTitle    = line("M5.5 7V5h13v2M12 5v14M9 19h6")
+	iconCaptions = icon(stroke("M3.5 5.5h17v13h-17z") + stroke("M7 10.5h4M13 10.5h4M7 14h2.5M12 14h5"))
 	// A picture with no small picture of it yet: a frame of film.
 	iconFrame = icon(stroke("M4 5.5h16v13H4zM4 9.5h16M4 14.5h16M8 5.5v4M12 5.5v4M16 5.5v4M8 14.5v4M12 14.5v4M16 14.5v4"))
 	// Turning and mirroring a video or image clip in the inspector.

@@ -1,7 +1,8 @@
-// Package ui draws the editor in a MyGo window: the media list, the stage
-// the preview stands on with its transport, the inspector, the mixer and
-// the timeline under its row of tools. It holds no editing state of its
-// own. What it shows it reads from an editor.Controller, and what the user
+// Package ui draws the editor in a MyGo window: a bin on the left behind an
+// icon rail (media, titles, captions, audio), the monitor the preview
+// stands on, a tabbed panel on the right (the clip, the captions, the
+// mix), and under them one bar of tools and transport, the overview of the
+// whole film and the timeline. It holds no editing state of its own. What it shows it reads from an editor.Controller, and what the user
 // does it passes on to it.
 package ui
 
@@ -47,9 +48,17 @@ type view struct {
 	toolSig      *gui.Signal[int] // the tool in hand, and whether edges snap
 	langSig      *gui.Signal[int] // the language everything is written in
 
+	// binTab and sideTab are the tab of the bin (see bin) and that of the
+	// panel on the right (see side) that show: they are the window's, not
+	// the project's, and are kept across a change of language.
+	binTab, sideTab *gui.Signal[int]
+	// sideFor is the clip the tab of the side was last chosen for.
+	sideFor string
 	// over is the shape of the pointer over the timeline: it says what a
 	// press there would do.
 	over *gui.Signal[s.CursorShape]
+	// overviewOver is the same over the overview strip.
+	overviewOver *gui.Signal[s.CursorShape]
 	// renameTrack holds the ID of the track currently being renamed inline,
 	// or "" when no rename bar is open.
 	renameTrack *gui.Signal[string]
@@ -73,9 +82,11 @@ type view struct {
 	// menu is what the last right click on the timeline offers, until the
 	// menu it opens is made of it.
 	menu []editor.MenuItem
-	// timeline is the box the timeline is drawn in, and named the parts
-	// around it whose places the editor is told.
+	// timeline is the box the timeline is drawn in, overview that of the
+	// strip above it, and named the parts around it whose places the editor
+	// is told.
 	timeline gui.Element
+	overview gui.Element
 	named    map[string]gui.Element
 
 	// mediaIn and sideIn are the widths inside the panel of the media and
@@ -122,6 +133,8 @@ func View(c *editor.Controller, o Options) func() {
 		v.statusSig, v.viewSig, v.transportSig, v.mediaSig = gui.NewSignal(0), gui.NewSignal(0), gui.NewSignal(0), gui.NewSignal(0)
 		v.listSig, v.toolSig, v.langSig = gui.NewSignal(0), gui.NewSignal(0), gui.NewSignal(0)
 		v.over = gui.NewSignal(s.CursorDefault)
+		v.overviewOver = gui.NewSignal(s.CursorDefault)
+		v.binTab, v.sideTab = gui.NewSignal(0), gui.NewSignal(0)
 		v.renameTrack = gui.NewSignal("")
 		c.OnChange(v.changed)
 		gui.OnCleanup(func() { c.OnChange(nil) })
@@ -208,7 +221,7 @@ func (v *view) build() {
 	gui.Shortcut(0, gui.KeyF1, once(c.Help))
 
 	size := gui.Current().Size()
-	gui.Column().Style(s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background), s.Padding(gap), s.Gap(gap))).OnPressInside(v.pressed).Children(func() {
+	gui.Column().Style(s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Background(colSeam), s.Gap(gap))).OnPressInside(v.pressed).Children(func() {
 		// Everything that is written is made anew in another language.
 		gui.DynamicOn(func() int { return v.langSig.Get() }, func(int) {
 			clear(v.labels)
@@ -217,10 +230,10 @@ func (v *view) build() {
 			}
 			// The panels are laid out anew when the window gets room for
 			// another shape, and only then.
-			gui.DynamicOn(func() shape { return shapeOf(size.Get().Width) }, func(sh shape) { v.panels(sh, size) })
+			gui.DynamicOn(func() shape { return shapeOf(size.Get().Width) }, func(sh shape) { v.panels(sh) })
 			v.timelinePanel(size)
 			if v.o.Chrome {
-				gui.Text(func() string { v.statusSig.Get(); return c.Status() }).Style(s.Of(muted, s.SingleLine(true), s.Width(s.Fill)))
+				gui.Text(func() string { v.statusSig.Get(); return c.Status() }).Style(s.Of(muted, s.SingleLine(true), s.Width(s.Fill), s.Background(s.Palette.Surface), s.Padding(4, panelPad)))
 			}
 		})
 	})
@@ -263,61 +276,41 @@ func (v *view) hold(down bool) {
 }
 
 // shape is how the panels above the timeline are laid out, which the width
-// of the window decides.
+// of the window decides: the bin, the monitor and the panel on the right
+// side by side, each at its full width or, in a narrower window, at a
+// narrower one.
 type shape int
 
 const (
-	// shapeWide has the media, the stage and the inspector with the mixer
-	// side by side, each at its full width.
 	shapeWide shape = iota
-	// shapeMedium is the same with narrower sides.
-	shapeMedium
-	// shapeStacked has the stage beside one column of media, inspector and
-	// mixer: a window too narrow for three columns.
-	shapeStacked
+	shapeNarrow
 )
 
 // shapeOf is the shape a window of a width has room for.
 func shapeOf(width float32) shape {
-	switch {
-	case width >= wideFrom:
+	if width >= wideFrom {
 		return shapeWide
-	case width >= mediumFrom:
-		return shapeMedium
 	}
-	return shapeStacked
+	return shapeNarrow
 }
 
-// panels lays out the media, the stage with its transport, the inspector
-// and the mixer in a shape, in a window of a size.
-func (v *view) panels(sh shape, size gui.Reader[gui.Size]) {
-	media, side := float32(mediaW), float32(sideW)
-	if sh != shapeWide {
-		media, side = mediaNarrow, sideNarrow
+// widths are the widths of the bin (without its rail) and of the panel on
+// the right in a shape.
+func (sh shape) widths() (bin, side float32) {
+	if sh == shapeWide {
+		return mediaW, sideW
 	}
+	return mediaNarrow, sideNarrow
+}
+
+// panels lays out the bin, the monitor and the panel on the right in a shape.
+func (v *view) panels(sh shape) {
+	media, side := sh.widths()
 	v.mediaIn, v.sideIn = media-panelEdge, side-panelEdge
-	if sh == shapeStacked {
-		v.mediaIn = v.sideIn
-	}
 	gui.Row().Style(s.Of(s.Width(s.Fill), s.Grow(1), s.Height(0), s.Gap(gap))).Children(func() {
-		if sh != shapeStacked {
-			v.mediaPanel(s.Of(s.Width(media), s.Height(s.Fill)))
-		}
-		gui.Column().Style(s.Of(s.Grow(1), s.Width(0), s.Height(s.Fill), s.Gap(gap))).Children(func() {
-			v.stage()
-			v.transport(size)
-		})
-		gui.Column().Style(s.Of(s.Width(side), s.Height(s.Fill), s.Gap(gap))).Children(func() {
-			if sh == shapeStacked {
-				// The media and the inspector share what the mixer
-				// leaves of the column, two parts to three.
-				v.mediaPanel(s.Of(s.Width(s.Fill), s.Height(0), s.Grow(2)))
-				v.inspector(s.Of(s.Height(0), s.Grow(3)))
-			} else {
-				v.inspector(s.Of(s.Height(0), s.Grow(1)))
-			}
-			v.mixerPanel()
-		})
+		v.bin(media)
+		gui.Column().Style(s.Of(s.Grow(1), s.Width(0), s.Height(s.Fill), s.Gap(gap))).Children(v.monitor)
+		v.side(side)
 	})
 }
 
@@ -375,11 +368,11 @@ func (v *view) mediaKey() string {
 	return b.String()
 }
 
-// mediaPanel lists the files of the project, in the room that place gives
-// it: a field to search them by name, the kinds to show, and a card each.
-func (v *view) mediaPanel(place s.Attr) {
+// mediaTab lists the files of the project in the bin: a field to search
+// them by name, the kinds to show, and a card each.
+func (v *view) mediaTab() {
 	c := v.c
-	gui.Column().Style(s.Of(panel, place)).Children(func() {
+	gui.Column().Style(s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Gap(8))).Children(func() {
 		gui.Row().Style(rowStyle).Children(func() {
 			gui.Text(caps(v.t("Media"))).Style(heading)
 			gui.Text(func() string {
@@ -395,10 +388,10 @@ func (v *view) mediaPanel(place s.Attr) {
 				return fmt.Sprint(all)
 			}).Style(s.Of(small, mono))
 			gui.Spacer()
-			gui.Button(v.t("Open media…")).Style(compact).OnClick(c.OpenMedia)
+			v.name("bin-open", gui.Button(v.t("Open media…")).Style(compact).OnClick(c.OpenMedia))
 		})
 		query := gui.NewSignal(c.MediaQuery())
-		v.name("search", gui.SearchField(query).Placeholder(v.t("Search media")).Label(v.t("Search media")).Style(s.Of(s.Width(s.Fill), s.FontSize(12))))
+		v.name("search", gui.SearchField(query).Placeholder(v.t("Search media")).Label(v.t("Search media")).Style(s.Of(s.Width(s.Fill), s.FontSize(12), s.Background(colWell))))
 		gui.Watch(func() string { return query.Get() }, func(now, _ string) { c.SetMediaQuery(now) })
 		filter := gui.NewSignal(int(c.MediaFilter()))
 		kinds := editor.MediaFilters()
@@ -605,7 +598,7 @@ func (v *view) stage() {
 			}
 			return ""
 		}).
-		Style(s.Of(s.Grow(1), s.Height(0), s.Width(s.Fill), s.Background(colMatte), s.Radius(palette.Panel), s.BorderWidth(1), s.BorderColor(s.Palette.Border)))
+		Style(s.Of(s.Grow(1), s.Height(0), s.Width(s.Fill), s.Background(colMatte)))
 	box.Draw(func(p *gui.Painter, r gui.Rect) {
 		proj := c.Project()
 		fit := fitRect(inset(r, 14), float32(proj.Width), float32(proj.Height))
@@ -613,8 +606,8 @@ func (v *view) stage() {
 			placed = fit
 			c.PlacePreview(fit.X, fit.Y, fit.W, fit.H)
 		}
-		p.Fill(fit, colFilm, 2)
-		p.Border(fit, colOnMat.Alpha(0.28), 1, 2)
+		p.Fill(fit, colFilm, 0)
+		p.Border(fit, colOnMat.Alpha(0.28), 1, 0)
 		switch {
 		case proj.Duration() == 0:
 			v.paintStageHint(p, fit)
@@ -628,6 +621,39 @@ func (v *view) stage() {
 			v.playheadSig.Get()
 		}
 		box.Repaint()
+	})
+}
+
+// monitor is the column of the middle: the title of the monitor with the
+// size and the rate of the film, the stage the preview stands on, and under
+// it a line that names what is shown and has the switch for the guides.
+func (v *view) monitor() {
+	c := v.c
+	gui.Row().Style(s.Of(bar, s.Width(s.Fill), s.Height(headH))).Children(func() {
+		gui.Text(caps(v.t("Preview"))).Style(s.Of(heading, s.NoShrink(true)))
+		gui.Spacer()
+		gui.Text(func() string {
+			v.projectRev.Get()
+			p := c.Project()
+			rate := fmt.Sprintf("%.4g", float64(p.FPSNum)/float64(max(p.FPSDen, 1)))
+			return fmt.Sprintf("%s · %d×%d · %s fps", v.t("Timeline"), p.Width, p.Height, rate)
+		}).Style(s.Of(small, mono, s.SingleLine(true)))
+	})
+	v.stage()
+	gui.Row().Style(s.Of(bar, s.Width(s.Fill), s.Height(footH))).Children(func() {
+		gui.Text(func() string {
+			v.projectRev.Get()
+			v.playheadSig.Get()
+			if p := c.Project(); p.Duration() > 0 {
+				return v.showing(p)
+			}
+			return ""
+		}).Style(s.Of(small, mono, s.SingleLine(true), s.Width(0), s.Grow(1)))
+		on := gui.NewSignal(c.Guides())
+		gui.Watch(func() bool { v.toolSig.Get(); return c.Guides() }, func(now, _ bool) { on.Set(now) })
+		v.name("guides", gui.Checkbox(on, v.t("Guides")).Tooltip(v.t("Show the title and action safe areas, and the centre of the frame")).
+			Style(s.Of(s.FontSize(12), s.NoShrink(true))).
+			OnChange(func() { c.SetGuides(on.Peek()) }))
 	})
 }
 
@@ -655,147 +681,6 @@ func (v *view) showing(p timeline.Project) string {
 		return a.Name
 	}
 	return top.AssetID
-}
-
-// says is how much the transport says in the room it has.
-type says int
-
-const (
-	// saysAll is everything: the words of its buttons, and the name of the
-	// zoom.
-	saysAll says = iota
-	// saysWords is the words of its buttons, the zoom unnamed.
-	saysWords
-	// saysFit is the word of the button that fits the film, with play as
-	// its mark alone.
-	saysFit
-	// saysMarks is marks alone.
-	saysMarks
-)
-
-// The measures of the transport, in window units.
-const (
-	// playChrome is what the play button has around its word: its edges
-	// and padding, its icon, and the gap between the two.
-	playChrome = 2*(1+10) + 14 + 6 + 2
-	// playMark is the width of the play button that shows its mark alone,
-	// and playMin the least of the one that says what it does.
-	playMark = 40
-	playMin  = 96
-	// markW is the width of a button of the transport that is a mark, and
-	// zoomW that of the two that zoom.
-	markW = 32
-	zoomW = 30
-	// transportGap is between two things of the transport.
-	transportGap = 6
-)
-
-// stageWidth is the width of the column of the stage, with the transport
-// under it, in a window of a width.
-func stageWidth(width float32) float32 {
-	switch shapeOf(width) {
-	case shapeWide:
-		return width - 4*gap - mediaW - sideW
-	case shapeMedium:
-		return width - 4*gap - mediaNarrow - sideNarrow
-	}
-	return width - 3*gap - sideNarrow
-}
-
-// playWidth is the width of the play button that says what it does: that
-// of the longer of its two words in the language spoken, so that it keeps
-// its size as the film starts.
-func (v *view) playWidth() float32 {
-	return max(playMin, max(v.wide(v.t("Play"), 12, s.Semibold), v.wide(v.t("Pause"), 12, s.Semibold))+playChrome)
-}
-
-// transportSays is how much the transport says in a room of a width: all
-// that fits there in the language spoken. What goes first is the name of
-// the zoom, then the word of play, whose mark everyone knows, then that of
-// the button that fits the film.
-func (v *view) transportSays(room float32) says {
-	// What is there whatever it says: the edge and the padding of its
-	// panel, four marks (the snapshot is one), the clock with the room
-	// before it, the two buttons that zoom, and the gaps between eleven
-	// things.
-	need := float32(panelEdge + 4*markW + 6 + clockW + 2*zoomW + 10*transportGap)
-	fit := v.wide(v.t("Fit"), 12, s.Regular) + 2*(1+10)
-	name := caps(v.t("Zoom"))
-	zoom := v.wide(name, 10.5, s.Semibold) + 1.1*float32(len([]rune(name))) + transportGap
-	switch {
-	case need+v.playWidth()+fit+zoom <= room:
-		return saysAll
-	case need+v.playWidth()+fit <= room:
-		return saysWords
-	case need+playMark+fit <= room:
-		return saysFit
-	}
-	return saysMarks
-}
-
-// transport is the bar under the stage: to the start, a frame back, play
-// or pause, a frame on, a snapshot of the frame, the time, and the zoom of the timeline. It says as
-// much as the width of the window leaves it room for (transportSays), and
-// is made anew when that changes.
-func (v *view) transport(size gui.Reader[gui.Size]) {
-	c := v.c
-	// A mark of the transport is a button of an icon; where the room is
-	// least, its padding is narrower.
-	glyphs := func(pad float32) func(*gui.SVG, string, string, func()) {
-		return func(svg *gui.SVG, label, tip string, do func()) {
-			gui.Button("").Label(label).Tooltip(tip).Style(s.Of(compact, s.Padding(5, pad))).OnClick(do).
-				Children(func() { gui.Icon(svg).Style(s.Of(s.Width(16), s.Height(16))) })
-		}
-	}
-	playing := func() bool { v.transportSig.Get(); return c.Playing() }
-	name := func() string {
-		if playing() {
-			return v.t("Pause")
-		}
-		return v.t("Play")
-	}
-	gui.DynamicOn(func() says { return v.transportSays(stageWidth(size.Get().Width)) }, func(sy says) {
-		glyph := glyphs(7)
-		if sy == saysMarks {
-			glyph = glyphs(5)
-		}
-		gui.Row().Style(s.Of(rowStyle, panel, s.Width(s.Fill), s.Padding(8, panelPad), s.Gap(transportGap))).Children(func() {
-			glyph(iconStart, v.t("Go to start"), v.t("Go to the start (Home)"), c.Home)
-			glyph(iconBack, v.t("Step back"), v.t("Back one frame (Left)"), func() { c.StepFrames(-1) })
-			playW := float32(playMark)
-			if sy <= saysWords {
-				playW = v.playWidth()
-			}
-			gui.Button("").Label(name).Tooltip(v.t("Play or pause (Space)")).Style(s.Of(compact, s.Padding(5, 10), s.Width(playW), s.FontWeight(s.Semibold))).
-				OnClick(c.TogglePlay).
-				Children(func() {
-					gui.Icon(func() *gui.SVG {
-						if playing() {
-							return iconPause
-						}
-						return iconPlay
-					}).Style(s.Of(s.Width(14), s.Height(14)))
-					if sy <= saysWords {
-						gui.Text(name).Style(s.SingleLine(true))
-					}
-				})
-			glyph(iconForward, v.t("Step forward"), v.t("Forward one frame (Right)"), func() { c.StepFrames(1) })
-			glyph(iconSnapshot, v.t("Snapshot"), v.t("Save this frame as a PNG image"), c.Snapshot)
-			gui.Box().Style(s.Width(6))
-			v.clock()
-			gui.Spacer()
-			if sy == saysAll {
-				gui.Text(caps(v.t("Zoom"))).Style(heading)
-			}
-			if sy == saysMarks {
-				glyph(iconFit, v.t("Fit the timeline"), v.t("Show the whole timeline (F)"), c.Fit)
-			} else {
-				gui.Button(v.t("Fit")).Label(v.t("Fit the timeline")).Tooltip(v.t("Show the whole timeline (F)")).Style(compact).OnClick(c.Fit)
-			}
-			gui.Button("−").Label(v.t("Zoom out")).Tooltip(v.t("Zoom out (-)")).Style(s.Of(compact, s.Width(zoomW))).OnClick(func() { c.Zoom(0.8) })
-			gui.Button("+").Label(v.t("Zoom in")).Tooltip(v.t("Zoom in (+)")).Style(s.Of(compact, s.Width(zoomW))).OnClick(func() { c.Zoom(1.25) })
-		})
-	})
 }
 
 // The clock's type, and the room it is given: two times of up to a
@@ -853,13 +738,13 @@ func (v *view) clock() {
 // maxLanes is how many lanes show without scrolling.
 const maxLanes = 6
 
-// timelinePanel is the timeline under its row of tools, in one frame.
+// timelinePanel is the timeline under its bar of tools and transport and
+// the overview of the whole film, in one frame.
 func (v *view) timelinePanel(size gui.Reader[gui.Size]) {
-	gui.Column().Style(s.Of(s.Width(s.Fill), s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border),
-		s.Radius(palette.Panel), s.NoShrink(true))).Children(func() {
-		v.rail(size)
+	gui.Column().Style(s.Of(s.Width(s.Fill), s.Background(colSeam), s.Gap(gap), s.NoShrink(true))).Children(func() {
+		v.bar(size)
 		gui.DynamicOn(func() string { return v.renameTrack.Get() }, v.trackRenameBar)
-		gui.Box().Style(hairline)
+		v.overviewStrip()
 		v.timelineView()
 	})
 }
@@ -922,121 +807,13 @@ func (v *view) unname(prefix string) {
 	}
 }
 
-// keycap is the key that does what a button of the rail does, written
-// small after its name.
-func keycap(key string) {
-	gui.Text(key).Style(s.Of(mono, s.FontSize(9.5), s.Opacity(0.62), s.SingleLine(true)))
-}
-
-// rail is the row of tools above the timeline: the tool in hand, whether
-// edges snap, the one place a clip is deleted from, and a button to add a
-// track of each kind that takes media. A tool in hand, and snapping while
-// it is on, show lit.
-func (v *view) rail(size gui.Reader[gui.Size]) {
-	c := v.c
-	// lamp is a button that is lit while is holds: a click runs do, and
-	// the lamp then shows what the editor made of it.
-	lamp := func(name string, mark *gui.SVG, label, key, tip string, is func() bool, do func()) {
-		on := gui.NewSignal(is())
-		gui.Watch(func() bool { v.toolSig.Get(); return is() }, func(now, _ bool) { on.Set(now) })
-		v.name(name, gui.Toggle(on, "").Label(label).Tooltip(tip).
-			Style(s.Of(compact, s.Padding(4, 8), s.Gap(6), s.NoShrink(true), pressedOn)).
-			OnChange(func() {
-				do()
-				on.Set(is())
-			}).
-			Children(func() {
-				gui.Icon(mark).Style(s.Of(s.Width(14), s.Height(14)))
-				gui.Text(label).Style(s.SingleLine(true))
-				keycap(key)
-			}))
-	}
-	holds := func(t editor.Tool) func() bool { return func() bool { return c.Tool() == t } }
-	gui.Row().Style(s.Of(rowStyle, s.Width(s.Fill), s.Height(railH), s.Padding(0, 8), s.Gap(4), s.NoShrink(true))).Children(func() {
-		lamp("select", iconSelect, v.t("Select"), "V", v.t("Selection tool: move clips, trim their ends, draw out their fades (V)"),
-			holds(editor.ToolSelect), func() { c.SetTool(editor.ToolSelect) })
-		lamp("blade", iconBlade, v.t("Blade"), "C", v.t("Blade: click a clip to cut it there (C)"),
-			holds(editor.ToolBlade), func() { c.SetTool(editor.ToolBlade) })
-		divider()
-		lamp("snap", iconSnap, v.t("Snap"), "N", v.t("Snap edges and cuts to the playhead and to other clips (N)"), c.Snap, c.ToggleSnap)
-		divider()
-		canDelete := v.can(c.CanDelete)
-		v.name("delete", gui.Button("").Label(v.t("Delete")).Tooltip(v.t("Delete the selected clip (Delete)")).
-			Style(s.Of(compact, s.Padding(4, 8), s.Gap(6), s.NoShrink(true))).
-			Disabled(func() bool { return !canDelete() }).
-			OnClick(c.DeleteSelected).
-			Children(func() {
-				gui.Icon(iconBin).Style(s.Of(s.Width(14), s.Height(14)))
-				gui.Text(v.t("Delete")).Style(s.SingleLine(true))
-				keycap(v.t("Del"))
-			}))
-		gui.Spacer()
-		gui.DynamicOn(func() bool { return size.Get().Width >= tracksWordFrom }, func(show bool) {
-			if show {
-				gui.Text(caps(v.t("Tracks"))).Style(s.Of(heading, s.NoShrink(true)))
-			}
-		})
-		v.name("add-text", gui.Button(v.t("+ Text")).Label(v.t("Add text track")).Tooltip(v.t("Add a text track above the others")).
-			Style(s.Of(compact, s.NoShrink(true))).OnClick(func() { c.AddTrack(timeline.TrackText) }))
-		v.name("add-video", gui.Button(v.t("+ Video")).Label(v.t("Add video track")).Tooltip(v.t("Add a video track above the others")).
-			Style(s.Of(compact, s.NoShrink(true))).OnClick(func() { c.AddTrack(timeline.TrackVideo) }))
-		v.name("add-audio", gui.Button(v.t("+ Audio")).Label(v.t("Add audio track")).Tooltip(v.t("Add an audio track")).
-			Style(s.Of(compact, s.NoShrink(true))).OnClick(func() { c.AddTrack(timeline.TrackAudio) }))
-		// The word of the button that records is left out of a window too
-		// narrow to give the rail room for it: its red mark says as much.
-		gui.DynamicOn(func() bool { return size.Get().Width >= recordWordFrom }, v.recordButton)
-	})
-}
-
-// tracksWordFrom and recordWordFrom are the window widths from which the
-// Tracks heading and the Record voice button word appear on the timeline rail.
-const (
-	tracksWordFrom = 840
-	recordWordFrom = 1020
-)
-
-// recordButton is the button that records a voice-over from the microphone
-// and, while one is recorded, stops it: its mark is red, and it says Stop
-// with the time of the recording.
-func (v *view) recordButton(word bool) {
-	c := v.c
-	on := func() bool { v.transportSig.Get(); v.statusSig.Get(); return c.Recording() }
-	v.name("record-voice", gui.Button("").Label(v.t("Record voice")).
-		Tooltip(v.t("Record a voice-over from the microphone, at the playhead")).
-		Style(s.Of(compact, s.Padding(4, 8), s.Gap(6), s.NoShrink(true))).
-		OnClick(c.RecordVoice).
-		Children(func() {
-			gui.Box().Style(s.Of(s.Width(9), s.Height(9), s.Radius(4.5), s.NoShrink(true), s.Dynamic(func() s.Attr {
-				if on() {
-					return s.Background(s.Palette.Danger)
-				}
-				return s.Background(s.Palette.Danger.Alpha(0.6))
-			})))
-			if !word {
-				gui.Text(func() string {
-					if on() {
-						return editor.FormatRuler(c.VoiceElapsed(), timeline.Second)
-					}
-					return ""
-				}).Style(s.Of(mono, s.FontSize(11), s.SingleLine(true)))
-				return
-			}
-			gui.Text(func() string {
-				if on() {
-					return v.t("Stop") + " " + editor.FormatRuler(c.VoiceElapsed(), timeline.Second)
-				}
-				return v.t("Record voice")
-			}).Style(s.SingleLine(true))
-		}))
-}
-
 func (v *view) timelineView() {
 	c := v.c
 	lanes := func() int { v.projectRev.Get(); return len(c.Project().Tracks) }
-	gui.ScrollView().Style(s.Of(s.Width(s.Fill), s.Dynamic(func() s.Attr {
+	gui.ScrollView().Style(s.Of(s.Width(s.Fill), s.Background(s.Palette.Surface), s.Dynamic(func() s.Attr {
 		return s.Height(editor.Height(min(lanes(), maxLanes)))
 	}))).Children(func() {
-		box := gui.Box().Label(v.t("Timeline")).Style(s.Of(s.Width(s.Fill),
+		box := gui.Box().Label(v.t("Timeline")).Style(s.Of(s.Width(s.Fill), s.Background(s.Palette.Surface),
 			s.Dynamic(func() s.Attr { return s.Height(editor.Height(lanes())) }),
 			s.Dynamic(func() s.Attr { return s.Cursor(v.over.Get()) })))
 		v.timeline = box
@@ -1046,6 +823,10 @@ func (v *view) timelineView() {
 				case gui.PointerPress:
 					if ev.Button == 0 {
 						c.Press(ev.X, ev.Y)
+						// a press on a clip brings up what is about it, the tab chosen before or not
+						if id := c.Selected(); id != "" {
+							v.bringUp(id)
+						}
 					}
 				case gui.PointerMove:
 					c.Move(ev.X, ev.Y)
@@ -1107,6 +888,8 @@ func (v *view) timelineView() {
 			v.toolSig.Get()
 			v.listSig.Get()  // a waveform came
 			v.mediaSig.Get() // the cards of the media list were made anew: their places are told
+			v.binTab.Get()   // so are those of the tab the bin or the side has come to show
+			v.sideTab.Get()
 			box.Repaint()
 		})
 	})

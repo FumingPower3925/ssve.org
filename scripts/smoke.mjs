@@ -130,7 +130,13 @@
 //      picture of the film that was not allowed are refused as answers; an
 //      export and an auto-caption are only asked of the user, in their
 //      dialogs, with not one request to Hugging Face; turning it off, leaving
-//      the page or the editor dying takes every tool back.
+//      the page or the editor dying takes every tool back;
+//  23. the layout of the editor: the overview strip above the timeline pans
+//      it with a press or a drag of its bracket and zooms it with a drag of
+//      an edge; the rail on the left (Media, Titles, Captions, Audio) and the
+//      tabs on the right (Clip, Captions, Mix) change what they hold; the
+//      guides are drawn over the preview on request; the shapes of the
+//      header set the size of the film.
 //
 // Any error on a page fails the check: an exception, console.error, a failed
 // or refused request, a crash of the Go program.
@@ -612,7 +618,23 @@ async function drawn() {
 // named is the middle of a part of the editor that has a name: a button of
 // the rail above the timeline, or a part of the media list. A part that was
 // just made, as the cards of a list that changed, is waited for.
+// reveal brings up the tab of the bin or of the side panel that holds a
+// named part of the editor, when another tab is showing: a tab tells the
+// places of its parts only while it shows.
+const BIN_PARTS = /^(search$|filter-|card:|add:|bin-)/, SIDE_PARTS = /^(format-|transform-|color-|speed-|gain-|transition-|text-|captions-|cue-|solo:|add-)/;
+async function reveal(name) {
+  const here = () => ev(`${JSON.stringify(name)} in ${inPage.state}.places`);
+  const tabs = BIN_PARTS.test(name) ? ['rail-media', 'rail-titles', 'rail-captions', 'rail-audio'] : SIDE_PARTS.test(name) ? ['tab-clip', 'tab-mix', 'tab-captions'] : [];
+  for (const tab of tabs) {
+    if (await here()) return;
+    await until(`${JSON.stringify(tab)} in ${inPage.state}.places`, 10000, 'the editor to draw its tab ' + tab);
+    const { s, at } = await drawn(), r = s.places[tab];
+    await clickAt({ x: at.x + r.x + r.w / 2, y: at.y + r.y + r.h / 2 });
+    await sleep(250);
+  }
+}
 async function named(name) {
+  await reveal(name);
   await until(`${JSON.stringify(name)} in ${inPage.state}.places`, 10000, 'the editor to draw what it names ' + name);
   const { s, at } = await drawn(), r = s.places[name];
   if (!r) throw new Error('the editor drew nothing named ' + name + ': ' + Object.keys(s.places).sort().join(' '));
@@ -940,7 +962,7 @@ async function run() {
   await until(`document.getElementById('btn-play').textContent === 'Pause' && ${inPage.state}.playing`, 10000, 'Play to play');
   await click('#btn-play');
   await until(`document.getElementById('btn-play').textContent === 'Play' && !${inPage.state}.playing`, 10000, 'Pause to pause');
-  await click('button[data-cmd="text"]');
+  await ev("SSVEGo.command('text')", true);
   await until(`${inPage.state}.clips === 2`, 10000, 'Add text to add a clip');
   await click('button[data-cmd="undo"]');
   await until(`${inPage.state}.clips === 1 && ${inPage.state}.canRedo`, 10000, 'Undo to take the text away');
@@ -1045,7 +1067,7 @@ async function run() {
     if (how === 'Escape') await press('Escape'); else await click(how);
     await until(`${exportClosed} && !document.querySelector('#bar button[data-cmd]:disabled')`, 20000, 'the export to be cancelled with ' + how);
     check(await ev(inPage.status) === 'Export cancelled.', 'an export cancelled with ' + how + ' says: ' + await ev(inPage.status));
-    await click('button[data-cmd="text"]'); // the status of the next one is told apart from this one's
+    await ev("SSVEGo.command('text')", true); // the status of the next one is told apart from this one's
     await until(`${inPage.state}.clips === 4`, 10000, 'Add text to add a clip');
     await click('button[data-cmd="undo"]');
     await until(`${inPage.state}.clips === 3`, 10000, 'Undo to take the text away');
@@ -1128,7 +1150,7 @@ async function run() {
   // A project of another kind is refused in words, and nothing is lost.
   const legacy = path.join(profile, 'old.ssve');
   fs.writeFileSync(legacy, JSON.stringify({ name: 'old', tracks: [], textOverlays: [], exportSettings: {}, assets: [] }));
-  await click('button[data-cmd="text"]'); // the project now differs from the saved one: opening another asks first
+  await ev("SSVEGo.command('text')", true); // the project now differs from the saved one: opening another asks first
   await until(`${inPage.state}.clips === 3 && ${inPage.state}.dirty`, 10000, 'Add text to add a clip');
   await setFiles('#project-input', [legacy]);
   await until(`/older version of SSVE/.test(${inPage.status})`, 10000, 'the old project to be refused');
@@ -1841,7 +1863,7 @@ async function run() {
     // The same text, from the bar, at the start of the film: it is selected, and the inspector is its own.
     await toEditor();
     await key('Home', 0, 's.playhead === 0', what + ': Home to go to the start');
-    await click('button[data-cmd="text"]');
+    await ev("SSVEGo.command('text')", true);
     await did('s.clips === 2', what + ': Add text to add a text');
     const id = clipsOn(await state(), 'text-1')[0].id;
     await did(`s.selected === ${JSON.stringify(id)} && 'text-preset-1' in s.places && !('transform-fit' in s.places)`, what + ': the inspector of a text, which has no transform');
@@ -1932,7 +1954,7 @@ async function run() {
     await toEditor();
     await key('Home', 0, 's.playhead === 0', what + ': Home to go to the start');
     for (let i = 0; i < 3; i++) await key('ArrowRight', SHIFT, `s.playhead === ${(i + 1) * SECOND}`, what + ': a second on');
-    await click('button[data-cmd="text"]');
+    await ev("SSVEGo.command('text')", true);
     await did('s.clips === 3', what + ': Add text to add a title');
     const titleId = clipsOn(await state(), 'text-1').find((c) => c.start === 3 * SECOND).id;
     await did(`s.selected === ${JSON.stringify(titleId)} && 'text-preset-0' in s.places`, what + ': the title to be selected');
@@ -2202,7 +2224,7 @@ async function run() {
     await clickAt(await named('transition-dissolve'));
     await clickAt(await named('transition-1'));
     await did(`s.tracks.find((t) => t.id === 'video-1').clips[1].transition?.kind === 'dissolve' && s.tracks.find((t) => t.id === 'video-1').clips[1].transition.duration === ${SECOND}`, what + ': 1s cross-dissolve applied');
-    await click('button[data-cmd="text"]');
+    await ev("SSVEGo.command('text')", true);
     await did(`s.clips === 3`, what + ': text overlay added');
 
     // Wait for debounced autosave (~1.5s) to persist project JSON + cached media.
@@ -2243,7 +2265,7 @@ async function run() {
     check(await ev(`document.getElementById('recovery').hidden && document.getElementById('autosave-clear').hidden && SSVE.autosave.status().savedAt === 0`), what + ': recovery banner appeared after Clear local autosave');
 
     // Discard wipes IndexedDB and reloads clean with no recovery banner.
-    await click('button[data-cmd="text"]');
+    await ev("SSVEGo.command('text')", true);
     await did(`s.clips === 1`, what + ': add text before discard test');
     await until(`SSVE.autosave.status().state === 'saved'`, 15000, what + ': autosave before discard test');
     await editor(base);
@@ -2264,7 +2286,7 @@ async function run() {
     // Verify corrupt entry was removed from IndexedDB and the editor stays completely functional.
     const dbEntry = await ev(`new Promise((res, rej) => { const rq = indexedDB.open('ssve-autosave', 1); rq.onerror = rej; rq.onsuccess = () => { const db = rq.result, tx = db.transaction('session', 'readonly'), g = tx.objectStore('session').get('current'); g.onsuccess = () => { const v = g.result; db.close(); res(v === undefined ? null : v); }; tx.onerror = rej; }; })`);
     check(dbEntry === null, what + ': corrupted entry was not cleared from IndexedDB: ' + JSON.stringify(dbEntry));
-    await click('button[data-cmd="text"]');
+    await ev("SSVEGo.command('text')", true);
     await did(`s.clips === 1`, what + ': editor still works after corrupted autosave');
     await ev(`SSVE.autosave.clear()`);
     results.autosave = { savedAt: savedStatus.savedAt, cachedMedia: savedStatus.cachedMedia, banner, restoredClips: restored.clips, exportedSeconds: restoredDesc.tracks.vide?.seconds, afterCorrupt };
@@ -2509,7 +2531,9 @@ async function run() {
 
     // Inspect film: Captions controls appear, and exporting with no captions reports cleanly.
     await toEditor();
-    await key('Escape', 0, `s.selected === '' && 'captions-import' in s.places && 'captions-export-srt' in s.places && 'captions-export-vtt' in s.places`, what + ': captions controls in Inspector');
+    await key('Escape', 0, `s.selected === ''`, what + ': nothing selected');
+    await reveal('captions-import'); // the Captions tab of the Inspector holds them
+    await did(`'captions-import' in s.places && 'captions-export-srt' in s.places && 'captions-export-vtt' in s.places`, what + ': captions controls in Inspector');
     const dlBefore = downloaded.size;
     await clickAt(await named('captions-export-srt'));
     await until(`${inPage.status} === 'There are no captions to export.'`, 10000, what + ': empty caption export message');
@@ -2593,7 +2617,9 @@ async function run() {
       what + ': exported .srt content mismatch:\n' + exportedSRT);
 
     await toEditor();
-    await key('Escape', 0, `s.selected === '' && 'captions-export-vtt' in s.places`, what + ': deselect to inspect captions export button');
+    await key('Escape', 0, `s.selected === ''`, what + ': deselect to inspect captions export button');
+    await reveal('captions-export-vtt');
+    await did(`'captions-export-vtt' in s.places`, what + ': the VTT export button in the Captions tab');
     await clickAt(await named('captions-export-vtt'));
     const exportedVTTFile = await download(seen, 'captions.vtt', 20000);
     const exportedVTT = fs.readFileSync(exportedVTTFile, 'utf8');
@@ -2646,7 +2672,7 @@ async function run() {
     const tone = wave(path.join(profile, 'soundtrack.wav'), { seconds: 3, hertz: 990, channels: 2, level: 16000 });
     await setFiles('#file-input', [tone]);
     await did(`s.clips === 2 && s.tracks.find((t) => t.id === 'music-1').clips.length === 1`, what + ': the tone to be added', 60000);
-    await click('button[data-cmd="text"]');
+    await ev("SSVEGo.command('text')", true);
     await did('s.clips === 3', what + ': the text to be added');
 
     /* The quality presets: the dialog names each one's bitrate for the size of film, and the encoder is given it. */
@@ -2843,7 +2869,9 @@ async function run() {
 
     const redId = clipsOn(await state(), 'video-1')[0].id;
     await clickAt(await spot('video-1', 2 * SECOND));
-    await did(`s.selected === ${JSON.stringify(redId)} && 'color-saturation' in s.places && 'color-reset' in s.places`, what + ': COLOR controls in inspector');
+    await did(`s.selected === ${JSON.stringify(redId)}`, what + ': the red clip selected');
+    await reveal('color-saturation'); // a tab chosen by hand stays while the same clip is selected
+    await did(`'color-saturation' in s.places && 'color-reset' in s.places`, what + ': COLOR controls in inspector');
     {
       const r = await rectOf('color-saturation');
       await clickAt({ x: r.x + 2, y: r.y + r.h / 2 });
@@ -2887,7 +2915,9 @@ async function run() {
 
     // Select V2 green clip and click Bottom-Right PiP preset.
     await clickAt(await spot(v2Id, 2 * SECOND));
-    await did(`s.selected === ${JSON.stringify(greenId)} && 'transform-pip-br' in s.places && 'transform-pip-full' in s.places && 'transform-pip-size' in s.places`, what + ': PiP controls in inspector');
+    await did(`s.selected === ${JSON.stringify(greenId)}`, what + ': the green clip selected');
+    await reveal('transform-pip-br');
+    await did(`'transform-pip-br' in s.places && 'transform-pip-full' in s.places && 'transform-pip-size' in s.places`, what + ': PiP controls in inspector');
     await clickAt(await named('transform-pip-br'));
     await did(`(() => { const t = s.tracks.find((x) => x.id === ${JSON.stringify(v2Id)}).clips[0].transform; return !!t && t.size === 0.3 && t.posX === 1 && t.posY === 1; })()`, what + ': Bottom-Right PiP preset');
     await until(`(() => { const p = ${seenPiP}; return !!p && p.spots[0][2] > 160 && p.spots[0][1] < 60 && p.spots[1][1] > 140 && p.spots[1][2] < 60; })()`, 20000, what + ': preview shows blue top-left and green bottom-right PiP');
@@ -3111,7 +3141,9 @@ async function run() {
       if (button) {
         // Nothing selected: the inspector is the film's, which offers Auto-caption.
         await clickAt(await spot('music-1', 4 * SECOND));
-        await did(`!s.selected && 'captions-auto' in s.places`, what + ': the inspector offers Auto-caption', 15000);
+        await did(`!s.selected`, what + ': nothing selected', 15000);
+        await reveal('captions-auto');
+        await did(`'captions-auto' in s.places`, what + ': the inspector offers Auto-caption', 15000);
         await sleep(500); // the inspector of the film is drawn, where the one of a caption was
         await clickAt(await named('captions-auto'));
       } else {
@@ -3558,6 +3590,102 @@ async function run() {
     paused = (p) => { send('Fetch.failRequest', { requestId: p.requestId, errorReason: 'Failed' }).catch(() => {}); };
     await send('Fetch.disable');
   }
+
+  /* 23. The layout of the editor: the strip that shows the whole film above the
+     timeline pans and zooms the timeline's view; the rail on the left and the tabs on the
+     right change what they hold; the guides are drawn over the preview on request; the
+     shapes of the header set the size of the film. */
+  {
+    const what = 'layout';
+    results[what] = {};
+    await editor(base);
+    // three pictures of five seconds make a film of fifteen
+    await ev(`(async () => ${inPage.choose}('file-input', [await ${inPage.png}('a.png', '#3c82d2'), await ${inPage.png}('b.png', '#d2823c'), await ${inPage.png}('c.png', '#3cd282')]))()`);
+    await did('s.clips === 3', what + ': three pictures added', 30000);
+    await ev(`SSVEGo.command('fit')`);
+    await ev(`SSVEGo.command('zoomin')`);
+    await ev(`SSVEGo.command('zoomin')`);
+    await did('s.zoom > 0', what + ': the timeline zoomed');
+
+    // the strip: its box is named, and is as wide as the timeline, above it
+    const strip = await rectOf('overview'), line = await rectOf('timeline');
+    check(strip.w === line.w && strip.h >= 26 && strip.h <= 34 && strip.y + strip.h <= line.y + 1, what + ': the strip is at ' + JSON.stringify(strip) + ' and the timeline at ' + JSON.stringify(line));
+    const lanes = strip.w - HEADER;
+    const whole = async () => { const s = await state(); return Math.max(s.duration, SECOND); };
+    const bracket = async () => {
+      const s = await state(), all = await whole(), view = (lanes / s.zoom) * SECOND;
+      return { x0: HEADER + (s.scroll / all) * lanes, x1: HEADER + ((s.scroll + view) / all) * lanes, scroll: s.scroll, zoom: s.zoom, view };
+    };
+    const at = (x) => ({ x: strip.x + x, y: strip.y + strip.h / 2 });
+    let b = await bracket();
+    check(b.x1 - b.x0 > 10 && b.x1 - b.x0 < lanes - 10, what + ': the view does not show part of the film: ' + JSON.stringify(b));
+
+    // a press beside the bracket centres the view there, and does not zoom
+    const target = HEADER + lanes * 0.85, wanted = ((target - HEADER) / lanes) * (await whole());
+    await clickAt(at(target));
+    await did(`s.scroll > ${b.scroll + 1000}`, what + ': a press on the strip to pan the timeline');
+    let now = await bracket();
+    check(Math.abs(now.scroll + now.view / 2 - wanted) < SECOND * 0.3 || now.x1 >= HEADER + lanes - 2, what + ': a press at ' + target + ' centred the view on ' + (now.scroll + now.view / 2) + ', not on ' + wanted);
+    check(Math.abs(now.zoom - b.zoom) < 1e-3, what + ': a press on the strip zoomed the timeline: ' + b.zoom + ' to ' + now.zoom);
+
+    // a press at the left end brings the start of the film back
+    await clickAt(at(HEADER + 2));
+    await did('s.scroll === 0', what + ': a press at the left end of the strip to show the start');
+
+    // a drag of the bracket pans it
+    b = await bracket();
+    await dragTo(at((b.x0 + b.x1) / 2), at((b.x0 + b.x1) / 2 + 60));
+    await did(`s.scroll > ${b.scroll + 1000}`, what + ': a drag of the bracket to pan the timeline');
+    now = await bracket();
+    check(Math.abs(now.zoom - b.zoom) < 1e-3, what + ': a drag of the bracket zoomed the timeline');
+
+    // a drag of its right edge zooms
+    b = now;
+    await dragTo(at(b.x1), at(b.x1 + 40));
+    await did(`s.zoom < ${b.zoom - 1e-3}`, what + ': a drag of the right edge to zoom the timeline out');
+    now = await bracket();
+    check(now.view > b.view, what + ': the view after the drag of an edge is ' + now.view + ', before ' + b.view);
+    results[what].strip = { strip, before: b, after: now };
+
+    // the rail on the left: each button brings up its own tab of the bin
+    for (const [rail, parts, gone] of [['rail-titles', 'bin-title-0', 'search'], ['rail-captions', 'bin-captions-auto', 'bin-title-0'], ['rail-audio', 'bin-record', 'bin-captions-auto'], ['rail-media', 'search', 'bin-record']]) {
+      await clickAt(await named(rail));
+      await did(`${JSON.stringify(parts)} in s.places && !(${JSON.stringify(gone)} in s.places)`, what + ': ' + rail + ' to bring up its tab');
+    }
+    // a title is put on the timeline from its tab, at the playhead, and is one step to undo
+    await clickAt(await named('rail-titles'));
+    const texts = (await state()).clips;
+    await clickAt(await named('bin-title-0'));
+    await did(`s.clips === ${texts + 1}`, what + ': a title to be added from the Titles tab');
+    await ev(`SSVEGo.command('undo')`);
+    await did(`s.clips === ${texts}`, what + ': one undo to take the title away');
+    await clickAt(await named('rail-media'));
+
+    // the tabs on the right
+    for (const [tab, want] of [['tab-captions', `'captions-add' in s.places && !('add-video' in s.places)`], ['tab-mix', `'add-video' in s.places && !('captions-add' in s.places)`], ['tab-clip', `!('add-video' in s.places) && !('captions-add' in s.places)`]]) {
+      await clickAt(await named(tab));
+      await did(want, what + ': ' + tab + ' to bring up its tab');
+    }
+
+    // the guides: off, drawn over the preview on request, and gone again
+    const guides = () => ev(`(() => { const g = document.getElementById('guides'); const r = g.getBoundingClientRect(), p = document.getElementById('preview').getBoundingClientRect(); return { shown: getComputedStyle(g).display !== 'none', near: Math.abs(r.x - p.x) < 2 && Math.abs(r.y - p.y) < 2 && Math.abs(r.width - p.width) < 2, inline: !!g.querySelector('[style]') }; })()`);
+    check(!(await guides()).shown, what + ': the guides are on in a new editor');
+    await clickAt(await named('guides'));
+    await until(`getComputedStyle(document.getElementById('guides')).display !== 'none'`, 10000, what + ': the guides to show');
+    const on = await guides();
+    check(on.shown && on.near && !on.inline, what + ': the guides are not over the preview: ' + JSON.stringify(on));
+    await clickAt(await named('guides'));
+    await until(`getComputedStyle(document.getElementById('guides')).display === 'none'`, 10000, what + ': the guides to hide');
+
+    // the shapes of the header set the size of the film, and say which is in force
+    for (const [shape, w, h] of [['9:16', 1080, 1920], ['1:1', 1080, 1080], ['16:9', 1920, 1080]]) {
+      await click(`#ratios button[data-size="${w}x${h}"]`);
+      await did(`s.width === ${w} && s.height === ${h}`, what + ': the shape ' + shape + ' to set the size of the film');
+      check(await ev(`document.querySelector('#ratios button[data-size="${w}x${h}"]').getAttribute('aria-pressed') === 'true' && document.querySelectorAll('#ratios button[aria-pressed="true"]').length === 1`), what + ': ' + shape + ' is not the one shape marked');
+    }
+    check(await ev(`document.getElementById('fatal').hidden`), what + ': the editor broke');
+    results[what].ok = true;
+  }
 }
 
 // group says whether a process of the browser is still there, and ends
@@ -3608,5 +3736,5 @@ console.log(JSON.stringify(results, null, 2));
 if (process.env.SMOKE_LOGS) console.log(consoleLines.join('\n'));
 if (problems.length) console.log('ERRORS ON THE PAGES:\n  ' + [...new Set(problems)].join('\n  '));
 if (failures.length) console.log('FAILED:\n  ' + failures.join('\n  '));
-if (!problems.length && !failures.length) console.log('ok: headers, start, look, hand-over, bar, keys, malformed calls, exports that play (with sound, square with text, cut by hand, lower third, title, 2x speed, freeze frame, cross-dissolve, dip to black, video into picture, restored autosave, captions burned in or hidden, grayscale color and PiP bottom-right), track solo, clip gain and normalize, a voice-over recorded from the microphone (and one that is refused), subtitles (.srt/.vtt import, edit, burn-in toggle, export, and malformed error handling), cancel, save, open and relink, a project of the first format, the media list, the blade, snapping, the menus, tracks, fades, a silent playhead, speed control, freeze frames, transitions (cross-dissolve and dip to black), local autosave and session recovery, color adjustments and PiP overlays, texts with looks, fades and backdrops, the Captions track, Auto-caption (the recognizer in its worker under Trusted Types, the models kept only on a click, the captions made in one undo step), AI agent access offered only when the user turns it on in the tab, in both shapes of the API, and eleven languages');
+if (!problems.length && !failures.length) console.log('ok: headers, start, look, hand-over, bar, keys, malformed calls, exports that play (with sound, square with text, cut by hand, lower third, title, 2x speed, freeze frame, cross-dissolve, dip to black, video into picture, restored autosave, captions burned in or hidden, grayscale color and PiP bottom-right), track solo, clip gain and normalize, a voice-over recorded from the microphone (and one that is refused), subtitles (.srt/.vtt import, edit, burn-in toggle, export, and malformed error handling), cancel, save, open and relink, a project of the first format, the media list, the blade, snapping, the menus, tracks, fades, a silent playhead, speed control, freeze frames, transitions (cross-dissolve and dip to black), local autosave and session recovery, color adjustments and PiP overlays, texts with looks, fades and backdrops, the Captions track, Auto-caption (the recognizer in its worker under Trusted Types, the models kept only on a click, the captions made in one undo step), AI agent access offered only when the user turns it on in the tab, in both shapes of the API, the layout (the overview strip that pans and zooms the timeline, the rail and the tabs, the guides and the shapes of the header), and eleven languages');
 process.exitCode = problems.length || failures.length ? 1 : 0;

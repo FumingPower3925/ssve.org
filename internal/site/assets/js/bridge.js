@@ -127,6 +127,7 @@
     const l = $('loading');
     if (l) l.hidden = true;
     later(() => {
+      try { const st = go('state'); refreshBar(st.width + 'x' + st.height, timeText(st.duration)); } catch (e) { /* the editor is not there */ }
       if (!$('status').textContent) say(t('Ready. Press ? for the keyboard shortcuts.'));
       const waiting = queued; queued = []; waiting.forEach(offer);
       pendingDone.then(checkRecovery);
@@ -919,7 +920,29 @@
     return autosaveQueue;
   }
 
+  // The bar says how the film is shaped (the four shapes that are one
+  // click away light when the film has one of them) and how long it is.
+  // It is asked after a change of the project and whenever a picture is
+  // sent, which is when a project is opened or restored too.
+  let barShape = '', barLength = '';
+  function refreshBar(shape, length) {
+    if (shape !== undefined && shape !== barShape) {
+      barShape = shape;
+      for (const b of document.querySelectorAll('#ratios button')) b.setAttribute('aria-pressed', String(b.dataset.size === shape));
+    }
+    if (length !== undefined && length !== barLength) {
+      barLength = length;
+      const i = $('info');
+      if (i) i.textContent = length;
+    }
+  }
+  const timeText = (us) => { const t = Math.max(0, Math.floor(us / 100000)); return Math.floor(t / 600) + ':' + String(Math.floor(t / 10) % 60).padStart(2, '0') + '.' + (t % 10); };
+
   SSVE.projectChanged = entry(() => {
+    later(() => {
+      if (!goReady || dead) return;
+      try { const st = go('state'); refreshBar(st.width + 'x' + st.height, timeText(st.duration)); } catch (e) { /* the editor is not there */ }
+    });
     if (autosaveBusy) return;
     later(() => {
       if (autosaveBusy || !goReady || dead) return;
@@ -1136,11 +1159,20 @@
   // has the place, and says in it how to start.
   const blank = () => !picture || !!picture.empty;
 
+  // The guides of the monitor (the title and action safe areas and the
+  // centre of the frame) are drawn by the page over the picture, where the
+  // editor's switch for them puts them.
+  let guidesOn = false;
+  SSVE.guides = entry((on) => { guidesOn = !!on; place(); });
+
   function place() {
     const c = $('preview'), host = $('mygo');
     if (!c || !host || !rect) return;
     const b = host.getBoundingClientRect(), r = window.devicePixelRatio || 1;
-    Object.assign(c.style, { left: b.left + rect.x + 'px', top: b.top + rect.y + 'px', width: rect.w + 'px', height: rect.h + 'px', display: rect.w > 0 && rect.h > 0 && !blank() ? 'block' : 'none' });
+    const shown = rect.w > 0 && rect.h > 0 && !blank();
+    Object.assign(c.style, { left: b.left + rect.x + 'px', top: b.top + rect.y + 'px', width: rect.w + 'px', height: rect.h + 'px', display: shown ? 'block' : 'none' });
+    const g = $('guides');
+    if (g) Object.assign(g.style, { left: b.left + rect.x + 'px', top: b.top + rect.y + 'px', width: rect.w + 'px', height: rect.h + 'px', display: shown && guidesOn ? 'block' : 'none' });
     const W = Math.max(1, Math.round(rect.w * r)), H = Math.max(1, Math.round(rect.h * r));
     if (c.width !== W || c.height !== H) { c.width = W; c.height = H; }
     redraw();
@@ -1304,6 +1336,7 @@
   SSVE.present = entry((json) => {
     const was = blank();
     picture = JSON.parse(json);
+    refreshBar(picture.width + 'x' + picture.height);
     if (was !== blank()) place();
     const f = picture.frame, active = new Set();
     const play = (layer, gain, heard) => {
@@ -3208,6 +3241,14 @@
     for (const b of document.querySelectorAll('button[data-cmd]')) {
       b.addEventListener('click', (e) => {
         command(b.dataset.cmd);
+        if (e.detail > 0) focusEditor();
+      });
+    }
+    // The four shapes of film in the middle of the bar are one click each.
+    for (const b of document.querySelectorAll('#ratios button[data-size]')) {
+      b.addEventListener('click', (e) => {
+        const [w, h] = b.dataset.size.split('x').map(Number);
+        try { go('setFormat', w, h); } catch (err) { showStatus(reason(err)); }
         if (e.detail > 0) focusEditor();
       });
     }

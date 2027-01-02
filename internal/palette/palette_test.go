@@ -29,9 +29,13 @@ func TestEveryColourIsWritten(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	// The mark is the accent with its text on it, in both appearances.
-	if MarkTile != Light.Accent || MarkTile != Dark.Accent || MarkInk != Light.AccentText || MarkInk != Dark.AccentText {
-		t.Errorf("the mark is %s on %s, not the accent and its text", MarkInk, MarkTile)
+	// The mark is amber with ink on it, and is the one amber of the site:
+	// the chrome is neutral, so the accent is not it.
+	if r := ratio(t, MarkInk, MarkTile); r < 4.5 {
+		t.Errorf("the mark's ink on its tile is %.2f:1", r)
+	}
+	if MarkTile == Light.Accent || MarkTile == Dark.Accent {
+		t.Errorf("the accent of the chrome is the amber of the mark, %s", MarkTile)
 	}
 	for _, bad := range []string{"", "#fff", "2563eb0", "#25 3eb", "#2563ebff", "#gggggg"} {
 		if _, _, _, err := RGB(bad); err == nil {
@@ -93,7 +97,8 @@ func TestContrast(t *testing.T) {
 // is not text, as a focus ring or the playhead, needs 3:1 (1.4.11).
 func TestColoursMeetAA(t *testing.T) {
 	for name, c := range map[string]Colors{"light": Light, "dark": Dark} {
-		faces := map[string]string{"Background": c.Background, "Surface": c.Surface, "SurfaceHover": c.SurfaceHover, "SurfacePressed": c.SurfacePressed}
+		faces := map[string]string{"Background": c.Background, "Surface": c.Surface, "SurfaceHover": c.SurfaceHover, "SurfacePressed": c.SurfacePressed,
+			"Raised": c.Raised, "Well": c.Well, "Active": c.Active}
 		for what, text := range map[string]string{"Text": c.Text, "TextMuted": c.TextMuted} {
 			for on, face := range faces {
 				if r := ratio(t, text, face); r < 4.5 {
@@ -116,10 +121,18 @@ func TestColoursMeetAA(t *testing.T) {
 		if r := ratio(t, c.MatteText, c.Matte); r < 4.5 {
 			t.Errorf("%s: MatteText on Matte is %.2f:1", name, r)
 		}
-		for _, on := range []string{"Background", "Surface"} {
+		for _, on := range []string{"Background", "Surface", "Well", "Raised"} {
 			if r := ratio(t, c.Focus, faces[on]); r < 3 {
 				t.Errorf("%s: the focus ring on %s is %.2f:1", name, on, r)
 			}
+			if r := ratio(t, c.Faint, faces[on]); r < 3 {
+				t.Errorf("%s: the faint marks on %s are %.2f:1", name, on, r)
+			}
+		}
+		// The recess is below the panel and the bar above it: in the dark
+		// the wells are the darker, in the light the wells are.
+		if c.Well == c.Surface || c.Raised == c.Surface || c.Active == c.Surface {
+			t.Errorf("%s: a recess, a bar or a key that is down is the colour of a panel", name)
 		}
 		// The steps of a control's face are told apart by eye, not by
 		// contrast, but they must be steps: each differs from the one before.
@@ -134,7 +147,7 @@ func TestColoursMeetAA(t *testing.T) {
 	}
 	// The playhead and the warning that marks a snap are drawn over the
 	// lanes, which are Background, and over the ruler, which is Surface.
-	for _, pair := range [][2]string{{PlayheadLight, Light.Background}, {PlayheadLight, Light.Surface}, {PlayheadDark, Dark.Background}, {PlayheadDark, Dark.Surface}} {
+	for _, pair := range [][2]string{{PlayheadLight, Light.Background}, {PlayheadLight, Light.Surface}, {PlayheadLight, Light.Well}, {PlayheadDark, Dark.Background}, {PlayheadDark, Dark.Surface}, {PlayheadDark, Dark.Well}} {
 		if r := ratio(t, pair[0], pair[1]); r < 3 {
 			t.Errorf("the playhead %s on %s is %.2f:1", pair[0], pair[1], r)
 		}

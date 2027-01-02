@@ -197,29 +197,29 @@ func (v *view) choice(name, label string, chosen *gui.Signal[int], labels []stri
 // The measures of a slider, in window units.
 const (
 	sliderH = 20 // the room it takes
-	knobW   = 14 // across its knob
-	trackH  = 4
+	knobW   = 14 // across the room its marker is kept clear of the ends by
+	trackH  = 12 // the height of its recess
 )
 
 // slider is a slider from lo to hi in steps, drawn in the colours of the
-// theme: a track, filled up to its value, and a round knob with an edge in
-// the accent, which stands out on a light panel as on a dark one.
+// theme as a recess with a fill up to its value and a marker where it is:
+// no round knob, as a scrub field of a grading panel has it.
 func slider(value *gui.Signal[float64], lo, hi, step float64) gui.Element {
 	el := gui.SliderBase(value, lo, hi, gui.SliderOptions{Step: step}).
-		Style(s.Of(s.Height(sliderH), s.MinWidth(60), s.Padding(0, knobW/2), s.Radius(sliderH/2), s.Cursor(s.CursorPointer)))
+		Style(s.Of(s.Height(sliderH), s.MinWidth(60), s.Padding(0, knobW/2), s.Radius(2), s.Cursor(s.CursorPointer)))
 	el.Draw(func(p *gui.Painter, r gui.Rect) {
 		var f float32
 		if hi > lo {
 			f = float32(max(0, min((value.Peek()-lo)/(hi-lo), 1)))
 		}
-		// The knob's middle goes from half a knob inside one end to half a
-		// knob inside the other: where the pointer sets the value.
+		// The marker's middle goes from half a knob inside one end to half
+		// a knob inside the other: where the pointer sets the value.
 		x, y := r.X+knobW/2+(r.W-knobW)*f, r.Y+r.H/2
-		p.Fill(gui.Rect{X: r.X, Y: y - trackH/2, W: r.W, H: trackH}, s.Palette.SurfacePressed, trackH/2)
-		p.Fill(gui.Rect{X: r.X, Y: y - trackH/2, W: x - r.X, H: trackH}, s.Palette.Accent, trackH/2)
-		k := gui.Rect{X: x - knobW/2, Y: y - knobW/2, W: knobW, H: knobW}
-		p.Fill(k, colKnob, knobW/2)
-		p.Border(k, s.Palette.Accent, 2, knobW/2)
+		well := gui.Rect{X: r.X, Y: y - trackH/2, W: r.W, H: trackH}
+		p.Fill(well, colWell, 2)
+		p.Border(well, s.Palette.Border, 1, 2)
+		p.Fill(gui.Rect{X: well.X + 1, Y: well.Y + 1, W: max(0, x-well.X-1), H: well.H - 2}, s.Palette.TextMuted.Alpha(0.34), 1)
+		p.Fill(gui.Rect{X: x - 1, Y: y - trackH/2 - 1, W: 2, H: trackH + 2}, s.Palette.Text, 0)
 	})
 	gui.Effect(func() { value.Get(); el.Repaint() })
 	return el
@@ -255,28 +255,8 @@ func (v *view) inspectFilm() {
 		rate := fmt.Sprintf("%.4g", float64(p.FPSNum)/float64(max(p.FPSDen, 1)))
 		return fmt.Sprintf("%s · %d×%d · %s fps", name, p.Width, p.Height, rate)
 	}).Style(s.Of(small, mono, s.FontSize(10.5)))
-	v.captionsSection()
 	gui.Box().Style(hairline)
 	gui.Text(v.t("Select a clip on the timeline to change it here. Right-click a clip or a track for everything that can be done with it.")).Style(s.Of(muted, s.LineHeight(1.5)))
-}
-
-// captionsSection shows subtitle/caption quick-add, import/export actions,
-// and the scrollable cue list (used when inspecting the film).
-func (v *view) captionsSection() {
-	c := v.c
-	legendWith(v.t("Captions"), func() string {
-		v.projectRev.Get()
-		if n := c.CaptionCount(); n > 0 {
-			return strconv.Itoa(n)
-		}
-		return ""
-	})
-	v.name("captions-add", gui.Button(v.t("+ Add caption")).Label(v.t("Add caption")).
-		Tooltip(v.t("Add a caption at the playhead (Shift+C)")).
-		Style(s.Of(tiny, s.Width(s.Fill), s.Padding(4, 8), s.FontWeight(s.Semibold))).
-		OnClick(c.AddCaption))
-	v.captionsIO()
-	v.captionsCueList()
 }
 
 // captionsIO shows the Auto-caption, Import .srt / .vtt and Export .srt /
@@ -318,7 +298,7 @@ func (v *view) cueListKey() string {
 
 // captionsCueList draws a scrollable list of all cues on the Captions track,
 // sorted by start time, with click-to-seek+select and a delete action per cue.
-func (v *view) captionsCueList() {
+func (v *view) captionsCueList(maxVisible int) {
 	c := v.c
 	gui.DynamicOn(v.cueListKey, func(string) {
 		v.unname("cue-row-")
@@ -328,7 +308,7 @@ func (v *view) captionsCueList() {
 			return
 		}
 		sel := c.Selected()
-		const rowH, maxVisible = 44, 4
+		const rowH = 44
 		listH := float32(min(len(items), maxVisible))*rowH + float32(max(0, min(len(items), maxVisible)-1))*4
 		gui.ScrollView().Style(s.Of(s.Width(s.Fill), s.Height(listH))).Children(func() {
 			gui.Column().Style(s.Of(s.Width(s.Fill), s.Gap(4))).Children(func() {
@@ -880,13 +860,19 @@ func (v *view) inspectClip() {
 	gui.Text(v.t("Drag the clip to move it, an end to trim it, a top corner to fade it. Right-click it to split, duplicate or delete it.")).Style(s.Of(small, s.LineHeight(1.5)))
 }
 
-// inspectCaption is the fast subtitle authoring and proofreading editor shown
-// when a caption clip on the Captions track is selected: live inline cue text,
-// -0.1s/+0.1s start and end nudges, Split/+Next/Delete cue actions, the
-// scrollable cue list, import/export actions, and optional style/fades below.
-func (v *view) inspectCaption() {
+// captionOf is the selected caption as the project has it, for a handler to
+// read (now), for a binding to follow (overlay and look), and as it was when
+// its panel was made (first, chosen).
+type captionOf struct {
+	now     func() timeline.Overlay
+	overlay func() timeline.Overlay
+	look    func() editor.TextLook
+	first   timeline.Overlay
+	chosen  editor.TextLook
+}
+
+func (v *view) selectedCaption() captionOf {
 	c := v.c
-	id := c.Selected()
 	now := func() timeline.Overlay {
 		if cl, ok := c.SelectedText(); ok {
 			return *cl.Overlay
@@ -896,31 +882,55 @@ func (v *view) inspectCaption() {
 	overlay := func() timeline.Overlay { v.projectRev.Get(); return now() }
 	look := func() editor.TextLook { return editor.LookOf(overlay()) }
 	first := now()
-	chosen := editor.LookOf(first)
+	return captionOf{now: now, overlay: overlay, look: look, first: first, chosen: editor.LookOf(first)}
+}
 
+// inspectCaption is what the Clip tab holds for a caption clip: the look of
+// its words, and the fades. The words and the timing of a cue are proofread
+// in the Captions tab, which a selected caption brings up (cueEditor).
+func (v *view) inspectCaption() {
+	id := v.c.Selected()
+	sel := v.selectedCaption()
 	gui.Column().Style(s.Of(s.Width(s.Fill), s.Gap(4))).Children(func() {
-		legendWith(v.t("Caption"), func() string {
-			v.projectRev.Get()
-			items := c.CaptionItems()
-			pos := 0
-			for i, it := range items {
-				if it.ID == id {
-					pos = i + 1
-					break
-				}
-			}
-			_, cl := v.selectedClip()
-			if pos > 0 {
-				return fmt.Sprintf("#%d/%d · %s", pos, len(items), c.Length(cl.Duration))
-			}
-			return c.Length(cl.Duration)
-		})
+		legendWith(v.t("Caption"), func() string { return v.cuePlace(id) })
+		v.inspectOverlayStyle(sel.now, sel.overlay, sel.look, sel.first, sel.chosen)
+	})
+}
+
+// cuePlace says which cue of the captions the clip id is, and how long it lasts.
+func (v *view) cuePlace(id string) string {
+	v.projectRev.Get()
+	items := v.c.CaptionItems()
+	pos := 0
+	for i, it := range items {
+		if it.ID == id {
+			pos = i + 1
+			break
+		}
+	}
+	_, cl := v.selectedClip()
+	if pos > 0 {
+		return fmt.Sprintf("#%d/%d · %s", pos, len(items), v.c.Length(cl.Duration))
+	}
+	return v.c.Length(cl.Duration)
+}
+
+// cueEditor is the fast subtitle authoring and proofreading editor for the
+// selected cue: live inline cue text, -0.1s/+0.1s start and end nudges, and
+// the Split, + Next and Delete cue actions.
+func (v *view) cueEditor() {
+	c := v.c
+	id := c.Selected()
+	sel := v.selectedCaption()
+	now, overlay, first := sel.now, sel.overlay, sel.first
+	gui.Column().Style(s.Of(s.Width(s.Fill), s.Gap(4))).Children(func() {
+		legendWith(v.t("Caption"), func() string { return v.cuePlace(id) })
 
 		words := gui.NewSignal(first.Text)
 		gui.Watch(func() string { return overlay().Text }, func(now, _ string) { words.Set(now) })
 		v.name("text-words", gui.TextArea(words).Placeholder(v.t(editor.DefaultCaption)).MaxLength(1000).Lines(2, 4).
 			OnChange(func() { c.SetCaptionText(id, words.Peek()) }).
-			Label(v.t("Caption text")).Style(s.Of(s.Width(s.Fill), s.FontSize(13), s.MinHeight(0))).
+			Label(v.t("Caption text")).Style(s.Of(s.Width(s.Fill), s.FontSize(13), s.MinHeight(0), s.Background(colWell))).
 			OnFocus(func(in bool) {
 				if !in {
 					c.EndEdit()
@@ -970,17 +980,6 @@ func (v *view) inspectCaption() {
 				Style(s.Of(tiny, s.Padding(4, 2), s.Width(0), s.Grow(eachAct[2]), s.SingleLine(true))).
 				OnClick(func() { c.DeleteClip(id) }))
 		})
-
-		legendWith(v.t("Captions"), func() string {
-			v.projectRev.Get()
-			if n := c.CaptionCount(); n > 0 {
-				return strconv.Itoa(n)
-			}
-			return ""
-		})
-		v.captionsCueList()
-		v.captionsIO()
-		v.inspectOverlayStyle(now, overlay, look, first, chosen)
 	})
 }
 
@@ -1138,7 +1137,7 @@ func (v *view) nameAll(prefix string, ch *gui.ChoiceElement, n int) {
 // names of its tracks have a column between mixerNameMin and mixerNameMax
 // wide.
 const (
-	mixerRows    = 4
+	mixerRows    = 8
 	mixerNameMin = 30
 	mixerNameMax = 84
 )
@@ -1155,13 +1154,14 @@ func (v *view) mixerKey() string {
 	return b.String()
 }
 
-// mixerPanel has the volume, the solo and the mute of every track that sounds: the
-// video tracks, for the sound of their clips, and the audio and music
-// tracks. More tracks than it has room for scroll.
-func (v *view) mixerPanel() {
-	const rowH, rowGap = 24, 6
-	gui.Column().Style(s.Of(panel, s.Width(s.Fill), s.NoShrink(true))).Children(func() {
-		gui.Text(caps(v.t("Audio mixer"))).Style(heading)
+// mixTab has the volume, the solo and the mute of every track that sounds:
+// the video tracks, for the sound of their clips, and the audio and music
+// tracks. More tracks than it has room for scroll. Under them are the
+// buttons that add a track.
+func (v *view) mixTab() {
+	const rowH, rowGap = 26, 6
+	gui.Column().Style(s.Of(s.Width(s.Fill), s.Gap(8))).Children(func() {
+		legend(v.t("Audio mixer"))
 		gui.DynamicOn(v.mixerKey, func(string) {
 			var rows []timeline.Track
 			for _, t := range v.c.Project().Tracks {
@@ -1184,6 +1184,18 @@ func (v *view) mixerPanel() {
 					}
 				})
 			})
+		})
+		legend(v.t("Tracks"))
+		c := v.c
+		gui.Row().Style(s.Of(s.Width(s.Fill), s.Gap(4))).Children(func() {
+			add := func(name, word, label, tip string, kind timeline.TrackKind) {
+				v.name(name, gui.Button(word).Label(label).Tooltip(tip).
+					Style(s.Of(compact, s.Width(0), s.Grow(1), s.Padding(5, 4), s.SingleLine(true))).
+					OnClick(func() { c.AddTrack(kind) }))
+			}
+			add("add-text", v.t("+ Text"), v.t("Add text track"), v.t("Add a text track above the others"), timeline.TrackText)
+			add("add-video", v.t("+ Video"), v.t("Add video track"), v.t("Add a video track above the others"), timeline.TrackVideo)
+			add("add-audio", v.t("+ Audio"), v.t("Add audio track"), v.t("Add an audio track"), timeline.TrackAudio)
 		})
 	})
 }
