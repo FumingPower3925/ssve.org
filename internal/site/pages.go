@@ -100,14 +100,10 @@ type tool struct {
 
 // The buttons of the bar, in the groups a thin line parts. Play is a button
 // too, for who cannot see the one under the preview: it shows when the
-// keyboard reaches it. Cutting and deleting are not here: they are done on
-// the timeline, where the editor draws their buttons itself.
+// keyboard reaches it. Opening media, adding a text or a caption, cutting and
+// deleting are not here: they are done in the editor, where its bin and its
+// timeline have their buttons.
 var (
-	toolsMedia = []tool{
-		{cmd: "open", label: "Open media", hint: "Add video, pictures or sound"},
-		{cmd: "text", label: "Add text", hint: "Add a text at the playhead"},
-		{cmd: "caption", label: "Add caption", hint: "Add a caption at the playhead (Shift C)"},
-	}
 	toolPlay     = tool{cmd: "play", label: "Play", hint: "Play or pause (Space)"}
 	toolsHistory = []tool{{cmd: "undo", label: "Undo", hint: "Undo (Ctrl/⌘ Z)", idle: true}, {cmd: "redo", label: "Redo", hint: "Redo (Ctrl/⌘ Shift Z)", idle: true}}
 	toolsProject = []tool{{cmd: "save", label: "Save project", hint: "Save the project as a file (Ctrl/⌘ S)"}, {cmd: "load", label: "Load project", hint: "Open a project file"}}
@@ -126,6 +122,17 @@ var formats = []struct {
 	{"Vertical 9:16", 1080, 1920, "r916"},
 	{"Square 1:1", 1080, 1080, "r11"},
 	{"Portrait 4:5", 1080, 1350, "r45"},
+}
+
+// shapes are the four shapes of film one click away in the middle of the
+// bar (bridge.js: the buttons of #ratios), each with the size it gives the
+// film; the others are in the list of formats of the export and of the
+// inspector.
+var shapes = []struct{ name, size string }{
+	{"16:9", "1920x1080"},
+	{"9:16", "1080x1920"},
+	{"4:5", "1080x1350"},
+	{"1:1", "1080x1080"},
 }
 
 // qualities are how finely an MP4 is encoded (bridge.js: QUALITY, and
@@ -426,20 +433,27 @@ func editorPage(r refs) ([]byte, error) {
 		}
 		return out
 	}
-	// The bar has two halves: what makes the film, at its start, and what
-	// keeps and shows it, at its end. A window too narrow for both in one
+	// The bar has three parts: the mark of the site and the length of the
+	// film, at its start; the shape of the film, in the middle; and what
+	// keeps and shows it, at its end. A window too narrow for them in one
 	// row has them in two. The button that plays says what it does now,
 	// which the script writes (bridge.js: playLabel).
-	making := Div(Class("grp"),
-		H1(brand()), sep(),
-		buttons(toolsMedia), barButton(toolPlay, ID("btn-play"), Class("sr")), sep(),
-		buttons(toolsHistory),
+	lead := Div(Class("grp lead"),
+		H1(brand()),
+		Span(ID("info"), Class("info"), Title("Length of the film"), saidIn("title"), g.Text("0:00.0")),
+		barButton(toolPlay, ID("btn-play"), Class("sr")),
 	)
+	ratios := make(g.Group, 0, len(shapes))
+	for i, f := range shapes {
+		ratios = append(ratios, Button(Type("button"), Data("size", f.size), Aria("pressed", fmt.Sprint(i == 0)), g.Text(f.name)))
+	}
+	middle := Div(ID("ratios"), Class("seg"), Role("group"), Aria("label", "Film shape"), saidIn("aria-label"), ratios)
 	keeping := Div(Class("grp grp-end"),
+		buttons(toolsHistory), sep(),
 		buttons(toolsProject), sep(),
 		Button(ID("btn-shortcuts"), Type("button"), Title("Keyboard shortcuts (?)"), saidIn("title"), words("Shortcuts")),
 		languagePicker(),
-		themeButton(), sep(),
+		themeButton(),
 		barButton(toolExport, Class("primary"), said()),
 	)
 
@@ -462,7 +476,7 @@ func editorPage(r refs) ([]byte, error) {
 		head(p, r),
 		Body(
 			noScript(),
-			Header(ID("bar"), making, keeping),
+			Header(ID("bar"), lead, middle, keeping),
 			Div(ID("recovery"), Role("region"), Aria("label", "Session recovery"), saidIn("aria-label"), g.Attr("hidden"),
 				Span(ID("recovery-text")),
 				Div(Class("recovery-actions"),
@@ -475,6 +489,7 @@ func editorPage(r refs) ([]byte, error) {
 				Div(ID("loading"), words("Loading the editor…")),
 			),
 			Canvas(ID("preview"), Aria("hidden", "true")),
+			Div(ID("guides"), Aria("hidden", "true"), Span(Class("g-action")), Span(Class("g-title")), Span(Class("g-cross"))),
 			Footer(ID("foot"),
 				Div(ID("status"), Role("status"), Aria("live", "polite")),
 				Div(ID("agent"), Role("group"), Aria("label", "AI agent access"), saidIn("aria-label"), g.Attr("hidden"),

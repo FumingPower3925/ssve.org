@@ -89,6 +89,10 @@ type Controller struct {
 
 	drag  *drag
 	scrub bool // a press on the ruler or beside the clips is moving the playhead
+	// ov is a press on the overview that goes on; guides says that the
+	// monitor shows its guides.
+	ov     *overviewDrag
+	guides bool
 
 	// extras holds what the host found in the files of the assets: their
 	// waveforms and the small pictures of them. filter and query are which

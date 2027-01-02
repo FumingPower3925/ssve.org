@@ -136,6 +136,30 @@ func named(t *testing.T, tt *gui.Tester, name string) gui.AccessInfo {
 	return info
 }
 
+// pill is the nth element of the window with that name: the rail's
+// "Audio" comes before the "Audio" of the kinds of media.
+func pill(t *testing.T, tt *gui.Tester, name string, nth int) gui.AccessInfo {
+	t.Helper()
+	n := 0
+	for _, info := range tt.AccessAll() {
+		if info.Name == name && info.Bounds.W > 0 {
+			if n == nth {
+				return info
+			}
+			n++
+		}
+	}
+	t.Fatalf("the window has no %dth %q", nth, name)
+	return gui.AccessInfo{}
+}
+
+// clickPill clicks that element.
+func clickPill(t *testing.T, tt *gui.Tester, name string, nth int) {
+	t.Helper()
+	b := pill(t, tt, name, nth).Bounds
+	tt.ClickAt(gui.Point{X: b.X + b.W/2, Y: b.Y + b.H/2})
+}
+
 // count is how many texts of the window are exactly text.
 func count(tt *gui.Tester, text string) (n int) {
 	for _, got := range tt.Texts() {
@@ -237,21 +261,18 @@ func sameRect(a, b gui.Rect) bool {
 
 // TestPanelsFitTheWindow: whatever the width of the window, down to the
 // narrowest the editor is made for, and whatever the language, every panel
-// and every tool is inside it, whole, the transport says as much as it has
-// room for, and no word of a control is cut.
+// and every tool is inside it, whole, the keys of the bar stand in a row none
+// over the next, and no word of a control is cut.
 func TestPanelsFitTheWindow(t *testing.T) {
 	tt, c, h := window(t, Options{}, video, voice)
 	c.AddText("Title", 0, 0) // a text selected: the inspector with the most in it
 	tt.Frame()
-	measure := painter(c) // what the view makes of the words of a language
-	said := map[says]int{}
 	for _, size := range []struct {
 		w, h  float32
 		shape shape
 	}{
 		{1440, 900, shapeWide}, {1280, 800, shapeWide}, {wideFrom, 720, shapeWide},
-		{wideFrom - 1, 720, shapeMedium}, {1024, 768, shapeMedium}, {mediumFrom, 700, shapeMedium},
-		{mediumFrom - 1, 700, shapeStacked}, {768, 1024, shapeStacked}, {760, 720, shapeStacked},
+		{wideFrom - 1, 720, shapeNarrow}, {1024, 768, shapeNarrow}, {768, 1024, shapeNarrow}, {760, 720, shapeNarrow},
 	} {
 		tt.Resize(size.w, size.h)
 		if got := shapeOf(size.w); got != size.shape {
@@ -261,60 +282,45 @@ func TestPanelsFitTheWindow(t *testing.T) {
 			c.SetLanguage(l, false)
 			tt.Frame()
 			say := func(key string, args ...any) string { return i18n.App.Sprintf(l, key, args...) }
-			// The transport says as much as fits the column of the stage:
-			// everything in a wide window, and play as its mark alone in
-			// the narrowest, whatever the language.
-			clear(measure.labels)
-			sy := measure.transportSays(stageWidth(size.w))
-			said[sy]++
-			if size.w == 1440 && sy != saysAll || size.w == 760 && sy < saysFit {
-				t.Errorf("%v × %v, %s: the transport says %d", size.w, size.h, l, sy)
-			}
-			rail := []string{say("Select"), say("Blade"), say("Snap"), say("Delete"), say("Add video track"), say("Add audio track"), say("Record voice")}
+			// The keys of the bar, from its left end to its right end.
+			bar := []string{say("Select"), say("Blade"), say("Snap"), say("Go to start"), say("Step back"), say("Play"), say("Step forward"),
+				say("Delete"), say("Snapshot"), say("Record voice"), say("Fit the timeline"), say("Zoom out"), say("Zoom in")}
 			for _, name := range append([]string{
-				say("Preview"), say("Timeline"), say("Time"), say("Go to start"), say("Step back"), say("Play"), say("Step forward"), say("Snapshot"),
-				say("Fit the timeline"), say("Zoom out"), say("Zoom in"), say("Open media…"), say("Search media"), say("Kind of media"),
-				say("Overlay text"), say("Volume of %s", "V1"), say("Mute %s", say("Music")),
-			}, rail...) {
+				say("Preview"), say("Timeline"), say("Time"), say("Level"), say("Overview"), say("Open media…"), say("Search media"), say("Kind of media"),
+				say("Overlay text"), say("Guides"), say("Media"), say("Titles"), say("Captions"), say("Audio"), say("Clip"), say("Mix"),
+			}, bar...) {
 				info := named(t, tt, name)
 				b := info.Bounds
 				if !sameRect(b, info.UnclippedBounds) || b.W <= 0 || b.H <= 0 || b.X < 0 || b.Y < 0 || b.X+b.W > size.w || b.Y+b.H > size.h {
 					t.Errorf("%v × %v, %s: %s is at %v, of which %v shows", size.w, size.h, l, name, info.UnclippedBounds, b)
 				}
 			}
-			// The tools stand in a row, none over the next, each as wide as
+			// The keys stand in a row, none over the next, each as wide as
 			// what it says.
 			end := float32(0)
-			for _, name := range rail {
+			for _, name := range bar {
 				b := named(t, tt, name).Bounds
 				if b.X < end {
-					t.Errorf("%v × %v, %s: %s starts at %v, before the tool on its left ends at %v", size.w, size.h, l, name, b.X, end)
+					t.Errorf("%v × %v, %s: %s starts at %v, before the key on its left ends at %v", size.w, size.h, l, name, b.X, end)
 				}
 				end = b.X + b.W
 			}
-			// the button is as wide as its mark where its word is left out,
-			// and as the longer of its two words where it is written
-			play := named(t, tt, say("Play")).Bounds.W
-			if got := play > 60; got != (sy <= saysWords) {
-				t.Errorf("%v × %v, %s: play is written out: %v, and the transport says %d", size.w, size.h, l, got, sy)
+			// What the bar writes out is written where the window is wide.
+			if got := tt.HasExactText(say("Fit")); got != (size.w >= barWordsFrom) {
+				t.Errorf("%v × %v, %s: the button that fits the film is written out: %v", size.w, size.h, l, got)
 			}
-			if need := max(width(say("Play"), 12, s.Semibold), width(say("Pause"), 12, s.Semibold)) + playChrome - 2; sy <= saysWords && play < need {
-				t.Errorf("%v × %v, %s: the play button is %v wide, and its words need %v", size.w, size.h, l, play, need)
+			// The bar is flush with the timeline under it, 36 high, and the
+			// overview strip and the timeline are as wide as the window.
+			ov, tl := named(t, tt, say("Overview")).Bounds, named(t, tt, say("Timeline")).Bounds
+			if ov.Y+ov.H > tl.Y || ov.H != editor.OverviewH || ov.W != size.w || tl.W != size.w {
+				t.Errorf("%v × %v, %s: the overview is at %v and the timeline at %v", size.w, size.h, l, ov, tl)
 			}
-			if got := tt.HasExactText(say("Fit")); got != (sy <= saysFit) {
-				t.Errorf("%v × %v, %s: the button that fits the film is written out: %v, and the transport says %d", size.w, size.h, l, got, sy)
-			}
-			// What the transport shows is inside its panel, which is as
-			// wide as the stage above it.
-			stage := named(t, tt, say("Preview")).Bounds
-			for _, name := range []string{say("Go to start"), say("Step back"), say("Play"), say("Step forward"), say("Snapshot"), say("Time"), say("Fit the timeline"), say("Zoom out"), say("Zoom in")} {
-				if b := named(t, tt, name).Bounds; b.X < stage.X+panelEdge/2 || b.X+b.W > stage.X+stage.W-panelEdge/2 {
-					t.Errorf("%v × %v, %s: %s is at %v, outside the transport, which is from %v to %v", size.w, size.h, l, name, b, stage.X, stage.X+stage.W)
-				}
+			if play := named(t, tt, say("Play")).Bounds; play.H < 20 || play.H > railH {
+				t.Errorf("%v × %v, %s: the play key is %v high in a bar %d high", size.w, size.h, l, play.H, railH)
 			}
 			// The segments of a control are each as wide as their word
 			// is when it is chosen, and so heavier: the places of a text,
-			// beside their name or under it, and the kinds of media.
+			// beside their name or under it.
 			type segment struct {
 				name string
 				size float32
@@ -343,23 +349,12 @@ func TestPanelsFitTheWindow(t *testing.T) {
 					t.Errorf("%v × %v, %s: the segment %q is %v wide, and its word needs %v", size.w, size.h, l, seg.name, got[0].UnclippedBounds.W, need)
 				}
 			}
-			if got := tt.HasExactText(caps(say("Zoom"))); got != (sy == saysAll) {
-				t.Errorf("%v × %v, %s: the zoom is named: %v, and the transport says %d", size.w, size.h, l, got, sy)
-			}
 		}
 		c.SetLanguage(i18n.EN, false)
 		tt.Frame()
 		// the stage keeps room for a picture, which the host is told the place of
 		if r := h.rect; r[2] < 200 || r[0] < 0 || r[0]+r[2] > size.w || math.Abs(float64(r[2]/r[3])-16.0/9) > 0.01 {
 			t.Errorf("%v × %v: the preview is at %v", size.w, size.h, r)
-		}
-	}
-	// Every way the transport has of saying less was seen. The tests of a
-	// js build run outside a browser, where words are measured with other
-	// letters: there the windows of this test need not show them all.
-	for sy := saysAll; sy <= saysMarks && runtime.GOOS != "js"; sy++ {
-		if said[sy] == 0 {
-			t.Errorf("no window and no language had the transport say %d: %v", sy, said)
 		}
 	}
 	if got := tt.Untracked(); len(got) != 0 {
@@ -370,12 +365,21 @@ func TestPanelsFitTheWindow(t *testing.T) {
 func TestViewShowsThePanels(t *testing.T) {
 	tt, c, h := window(t, Options{Chrome: true})
 	for _, want := range []string{
-		"SSVE", "MEDIA", "Open media…", "INSPECTOR", "Video size", "AUDIO MIXER", "Play", "Undo", "Redo", "Add text", "EN",
-		"Save", "Load", "Export", "Select", "Blade", "Snap", "Delete", "TRACKS", "+ Video", "+ Audio",
-		"V1", "A1", "Music", "100%", "Fit", "ZOOM", "720p 16:9 · 1280×720 · 30 fps",
+		"SSVE", "MEDIA", "Open media…", "INSPECTOR", "Video size", "Play", "Undo", "Redo", "Add text", "EN",
+		"Save", "Load", "Export", "Select", "Blade", "Snap", "Delete", "Media", "Titles", "Captions", "Audio",
+		"Clip", "Mix", "Guides", "Overview", "Fit", "720p 16:9 · 1280×720 · 30 fps",
 	} {
 		if !tt.HasExactText(want) {
 			t.Errorf("missing %q; have %v", want, tt.Texts())
+		}
+	}
+	// the Mix tab holds the mixer and the tracks
+	if err := tt.Click("Mix"); err != nil {
+		t.Fatalf("Mix: %v", err)
+	}
+	for _, want := range []string{"AUDIO MIXER", "TRACKS", "+ Video", "+ Audio", "V1", "A1", "Music"} {
+		if !tt.HasExactText(want) {
+			t.Errorf("the Mix tab misses %q; have %v", want, tt.Texts())
 		}
 	}
 	// A clip is cut on the timeline, and deleted from the one place its
@@ -652,6 +656,9 @@ func TestRailOfTools(t *testing.T) {
 	// A track more of each kind: the timeline grows by a lane, the mixer
 	// by a row, and a video track goes on top of the others.
 	height := named(t, tt, "Timeline").UnclippedBounds.H
+	if err := tt.Click("Mix"); err != nil {
+		t.Fatal(err)
+	}
 	if err := tt.Click("Add video track"); err != nil {
 		t.Fatal(err)
 	}
@@ -706,6 +713,9 @@ func TestAClickLeavesTheKeysToTheEditor(t *testing.T) {
 	}
 
 	// a button: neither Space nor Enter presses it again
+	if err := tt.Click("Mix"); err != nil {
+		t.Fatal(err)
+	}
 	if err := tt.Click("Add audio track"); err != nil {
 		t.Fatal(err)
 	}
@@ -729,13 +739,11 @@ func TestAClickLeavesTheKeysToTheEditor(t *testing.T) {
 	}
 	c.SetTool(editor.ToolSelect)
 	// a row of choices: the arrows move the playhead, not the choice
-	if err := tt.Click("Audio"); err != nil {
-		t.Fatal(err)
-	}
+	clickPill(t, tt, "Audio", 1)
 	tt.Key(0, gui.KeyRight)
 	tt.Key(0, gui.KeyRight)
-	if !tt.Checked("Audio") || c.Playhead() != 66667 {
-		t.Fatalf("after a click on Audio the arrows left the playhead at %d, and Audio chosen: %v", c.Playhead(), tt.Checked("Audio"))
+	if !pill(t, tt, "Audio", 1).Checked || c.Playhead() != 66667 {
+		t.Fatalf("after a click on Audio the arrows left the playhead at %d, and Audio chosen: %v", c.Playhead(), pill(t, tt, "Audio", 1).Checked)
 	}
 	// a file of the list: Space does not add it a second time
 	if err := tt.Click("Add voice-over.wav to the timeline: + Audio"); err != nil {
@@ -748,7 +756,9 @@ func TestAClickLeavesTheKeysToTheEditor(t *testing.T) {
 	// a slider keeps the keyboard while it is held, its drag being one
 	// step of history, and gives it back as it is let go
 	c.Select("")
-	tt.Frame()
+	if err := tt.Click("Mix"); err != nil {
+		t.Fatal(err)
+	}
 	b := named(t, tt, "Volume of A1").Bounds
 	y := b.Y + b.H/2
 	tt.Press(gui.Point{X: b.X + b.W/2, Y: y}, 0)
@@ -766,6 +776,9 @@ func TestAClickLeavesTheKeysToTheEditor(t *testing.T) {
 
 	// A field that is typed in keeps the keyboard: Space is a letter
 	// there, and so are the keys of the tools.
+	if err := tt.Click("Media"); err != nil {
+		t.Fatal(err)
+	}
 	if err := tt.Click("Search media"); err != nil {
 		t.Fatal(err)
 	}
@@ -934,6 +947,9 @@ func TestRightClickOpensAMenu(t *testing.T) {
 		t.Fatalf("the menu of a track is %q", offered(tt))
 	}
 	choose("Mute track")
+	if err := tt.Click("Mix"); err != nil {
+		t.Fatal(err)
+	}
 	if tr, _ := c.Project().Track("audio-1"); !tr.Muted || !tt.Checked("Mute A1") {
 		t.Fatal("Mute track did not mute the track, or the mixer does not show it")
 	}
@@ -1077,8 +1093,10 @@ func TestMediaListFiltersAndSearches(t *testing.T) {
 	c.Select("") // the inspector is about the film: a file's name shows in the list alone
 	tt.Frame()
 	shown := func() (names []string) {
+		tt.Frame()
+		// a file's name shows in its card, and the monitor names what it shows
 		for _, name := range []string{video.Name, voice.Name, song.Name, photo.Name} {
-			if tt.HasExactText(name) {
+			if _, ok := c.State().Places["card:"+asset(t, c, name)]; ok {
 				names = append(names, name)
 			}
 		}
@@ -1091,10 +1109,12 @@ func TestMediaListFiltersAndSearches(t *testing.T) {
 		pill string
 		want []string
 	}{{"Video", []string{video.Name}}, {"Image", []string{photo.Name}}, {"Audio", []string{voice.Name, song.Name}}} {
-		if err := tt.Click(tc.pill); err != nil {
-			t.Fatalf("%s: %v", tc.pill, err)
+		nth := 0
+		if tc.pill == "Audio" {
+			nth = 1 // the rail of the bin has an Audio too
 		}
-		if got := shown(); !slices.Equal(got, tc.want) || !tt.Checked(tc.pill) || tt.Checked("All") {
+		clickPill(t, tt, tc.pill, nth)
+		if got := shown(); !slices.Equal(got, tc.want) || !pill(t, tt, tc.pill, nth).Checked || tt.Checked("All") {
 			t.Errorf("%s shows %v, want %v", tc.pill, got, tc.want)
 		}
 		if want := fmt.Sprintf("%d/4", len(tc.want)); !tt.HasExactText(want) {
@@ -1138,9 +1158,7 @@ func TestMediaListFiltersAndSearches(t *testing.T) {
 	}
 	// Search and kind narrow together.
 	tt.Type("o")
-	if err := tt.Click("Audio"); err != nil {
-		t.Fatal(err)
-	}
+	clickPill(t, tt, "Audio", 1)
 	if got := shown(); !slices.Equal(got, []string{voice.Name, song.Name}) {
 		t.Fatalf("o among the sounds shows %v", got)
 	}
@@ -1670,6 +1688,9 @@ func TestMixerSliderDragIsOneUndoStep(t *testing.T) {
 		c.Undo()
 	}
 	c.Redo()
+	if err := tt.Click("Mix"); err != nil {
+		t.Fatal(err)
+	}
 	slider := named(t, tt, "Volume of A1")
 	b := slider.Bounds
 	y := b.Y + b.H/2
@@ -1771,6 +1792,9 @@ func TestTimelinePointerAndWheel(t *testing.T) {
 	// the mark in the header of a track that sounds mutes it, and lets it be heard again
 	mark := headerAt(t, tt, editor.HeaderW-editor.MuteW/2-2, laneMusic)
 	tt.ClickAt(mark)
+	if err := tt.Click("Mix"); err != nil {
+		t.Fatal(err)
+	}
 	if tr, _ := c.Project().Track("music-1"); !tr.Muted || !tt.Checked("Mute Music") {
 		t.Fatal("the mark in the header did not mute its track")
 	}
@@ -2243,16 +2267,16 @@ func TestLanguageChangesWhatIsWritten(t *testing.T) {
 		lang i18n.Lang
 		want []string
 	}{
-		{i18n.ES, []string{"MEDIOS", "Abrir medios…", "Selección", "Cuchilla", "Imán", "Eliminar", "Supr", "PISTAS", "+ Vídeo", "MEZCLADOR DE AUDIO", "Música", "VÍDEO", "MÚSICA", "Añadir texto", "ES"}},
-		{i18n.FR, []string{"MÉDIAS", "Ouvrir des médias…", "Sélection", "Lame", "Aimant", "Supprimer", "Suppr", "PISTES", "+ Vidéo", "MIXEUR AUDIO", "Musique", "VIDÉO", "MUSIQUE", "FR"}},
-		{i18n.DE, []string{"MEDIEN", "Medien öffnen…", "Auswahl", "Klinge", "Einrasten", "Löschen", "Entf", "SPUREN", "AUDIOMIXER", "Musik", "MUSIK", "DE"}},
-		{i18n.PT, []string{"MÍDIA", "Abrir mídia…", "Seleção", "Lâmina", "Encaixe", "Excluir", "FAIXAS", "+ Vídeo", "+ Áudio", "MIXER DE ÁUDIO", "Música", "VÍDEO", "ÁUDIO", "PT"}},
-		{i18n.IT, []string{"MEDIA", "Apri media…", "Selezione", "Lama", "Aggancio", "Elimina", "Canc", "TRACCE", "MIXER AUDIO", "Musica", "MUSICA", "IT"}},
-		{i18n.CA, []string{"FITXERS", "Obre multimèdia…", "Selecciona", "Fulla", "Imant", "Elimina", "Supr", "PISTES", "+ Àudio", "MESCLADOR D’ÀUDIO", "Música", "VÍDEO", "MÚSICA", "Afegeix text", "CA"}},
-		{i18n.ZHHans, []string{"素材", "打开素材…", "选择", "刀片", "吸附", "删除", "Del", "轨道", "混音器", "+ 视频", "音乐", "视频", "添加文字", "简"}},
-		{i18n.ZHHant, []string{"媒體", "開啟媒體…", "選取", "刀片", "吸附", "刪除", "Del", "軌道", "混音器", "+ 影片", "音樂", "影片", "新增文字", "繁"}},
-		{i18n.JA, []string{"メディア", "メディアを開く…", "選択", "ブレード", "スナップ", "削除", "Del", "トラック", "オーディオミキサー", "+ ビデオ", "音楽", "ビデオ", "テキストを追加", "日"}},
-		{i18n.KO, []string{"미디어", "미디어 열기…", "선택", "블레이드", "스냅", "삭제", "Del", "트랙", "오디오 믹서", "+ 비디오", "음악", "비디오", "텍스트 추가", "한"}},
+		{i18n.ES, []string{"MEDIOS", "Abrir medios…", "Selección", "Cuchilla", "Imán", "Eliminar", "VÍDEO", "MÚSICA", "Añadir texto", "ES"}},
+		{i18n.FR, []string{"MÉDIAS", "Ouvrir des médias…", "Sélection", "Lame", "Aimant", "Supprimer", "VIDÉO", "MUSIQUE", "FR"}},
+		{i18n.DE, []string{"MEDIEN", "Medien öffnen…", "Auswahl", "Klinge", "Einrasten", "Löschen", "MUSIK", "DE"}},
+		{i18n.PT, []string{"MÍDIA", "Abrir mídia…", "Seleção", "Lâmina", "Encaixe", "Excluir", "VÍDEO", "ÁUDIO", "PT"}},
+		{i18n.IT, []string{"MEDIA", "Apri media…", "Selezione", "Lama", "Aggancio", "Elimina", "MUSICA", "IT"}},
+		{i18n.CA, []string{"FITXERS", "Obre multimèdia…", "Selecciona", "Fulla", "Imant", "Elimina", "VÍDEO", "MÚSICA", "Afegeix text", "CA"}},
+		{i18n.ZHHans, []string{"素材", "打开素材…", "选择", "刀片", "吸附", "删除", "视频", "添加文字", "简"}},
+		{i18n.ZHHant, []string{"媒體", "開啟媒體…", "選取", "刀片", "吸附", "刪除", "影片", "新增文字", "繁"}},
+		{i18n.JA, []string{"メディア", "メディアを開く…", "選択", "ブレード", "スナップ", "削除", "ビデオ", "テキストを追加", "日"}},
+		{i18n.KO, []string{"미디어", "미디어 열기…", "선택", "블레이드", "스냅", "삭제", "비디오", "텍스트 추가", "한"}},
 	} {
 		c.SetLanguage(tc.lang, false)
 		tt.Frame()
@@ -2263,6 +2287,20 @@ func TestLanguageChangesWhatIsWritten(t *testing.T) {
 		}
 		if left := english(tc.lang); len(left) > 0 {
 			t.Errorf("%s: still in English: %q", tc.lang, left)
+		}
+		// the tabs of the inspector say the same: the mixer and the tracks are on Mix
+		if err := tt.Click(i18n.App.T(tc.lang, "Mix")); err != nil {
+			t.Fatalf("%s: %v", tc.lang, err)
+		}
+		for _, want := range []string{"Audio mixer", "Tracks", "+ Video", "+ Audio"} {
+			if want[0] == '+' {
+				want = "+ " + i18n.App.T(tc.lang, want[2:])
+			} else {
+				want = strings.ToUpper(i18n.App.T(tc.lang, want))
+			}
+			if !tt.HasExactText(want) {
+				t.Errorf("%s: the Mix tab misses %q; have %v", tc.lang, want, tt.Texts())
+			}
 		}
 		// what is told of the window is in the language too
 		named(t, tt, i18n.App.T(tc.lang, "Timeline"))
@@ -2291,14 +2329,14 @@ func TestLanguageChangesWhatIsWritten(t *testing.T) {
 	}
 	// A menu of the timeline is in the language as well, the name of the
 	// key that deletes with it: the rail says it once, the menu once more.
-	if got := count(tt, "Supr"); got != 1 {
+	if got := count(tt, "Supr"); got != 0 {
 		t.Fatalf("the key that deletes is named %d times with no menu open", got)
 	}
 	tt.RightClickAt(timelineAt(t, tt, c, 3*sec, laneVideo))
 	if got := offered(tt); len(got) == 0 || got[0] != "Dividir aquí" || !slices.Contains(got, "Separar audio") || !slices.Contains(got, "Eliminar") {
 		t.Fatalf("the menu of a clip in Spanish is %q", got)
 	}
-	if got := count(tt, "Supr"); got != 2 || tt.HasExactText("Delete") || tt.HasExactText("Del") {
+	if got := count(tt, "Supr"); got != 1 || tt.HasExactText("Delete") || tt.HasExactText("Del") {
 		t.Fatalf("the menu names the key that deletes %d times in Spanish: %v", got-1, tt.Texts())
 	}
 	tt.Key(0, gui.KeyEscape)
@@ -2408,7 +2446,8 @@ func TestPlacesAreTold(t *testing.T) {
 	places := c.State().Places
 	for name, label := range map[string]string{
 		"timeline": "Timeline", "select": "Select", "blade": "Blade", "snap": "Snap", "delete": "Delete",
-		"add-text": "Add text track", "add-video": "Add video track", "add-audio": "Add audio track", "search": "Search media",
+		"search": "Search media", "overview": "Overview", "guides": "Guides",
+		"rail-media": "Media", "rail-titles": "Titles", "tab-clip": "Clip", "tab-mix": "Mix",
 		"add:" + asset(t, c, video.Name) + ":video": "Add holiday.mp4 to the timeline: + Video",
 	} {
 		got, ok := places[name]
@@ -2425,6 +2464,18 @@ func TestPlacesAreTold(t *testing.T) {
 	// the pills stand in the order they are offered in
 	if places["filter-all"].X >= places["filter-video"].X || places["filter-video"].X >= places["filter-image"].X || places["filter-image"].X >= places["filter-audio"].X {
 		t.Errorf("the kinds of media stand at %+v", places)
+	}
+	// the tracks are added from the Mix tab, whose places are told once it is open
+	if err := tt.Click("Mix"); err != nil {
+		t.Fatal(err)
+	}
+	places = c.State().Places
+	for name, label := range map[string]string{"add-text": "Add text track", "add-video": "Add video track", "add-audio": "Add audio track"} {
+		got, ok := places[name]
+		want := named(t, tt, label).UnclippedBounds
+		if !ok || got != (editor.Rect{X: want.X, Y: want.Y, W: want.W, H: want.H}) {
+			t.Errorf("%s is told at %+v; %s is at %+v", name, got, label, want)
+		}
 	}
 	// a click where a place is told does what is there
 	blade := places["blade"]
@@ -2460,12 +2511,12 @@ func TestThemesAreThePalette(t *testing.T) {
 			t.Errorf("%s theme: dark %v, radius %v, font size %v", name, th.Dark, th.Radius, th.FontSize)
 		}
 	}
-	// the window wears them: its background is the page's in either look
+	// the window wears them: its rail is the page's raised face in either look
 	tt, _, _ := window(t, Options{})
-	for isDark, want := range map[bool]string{false: palette.Light.Background, true: palette.Dark.Background} {
+	for isDark, want := range map[bool]string{false: palette.Light.Raised, true: palette.Dark.Raised} {
 		tt.SetDark(isDark)
 		if got := tt.Image().RGBAAt(2, 2); !same(got, s.Hex(want)) {
-			t.Errorf("dark %v: the window's background is %v, want %s", isDark, got, want)
+			t.Errorf("dark %v: the rail of the window is %v, want %s", isDark, got, want)
 		}
 	}
 	for kind, want := range map[timeline.TrackKind]string{
@@ -2656,6 +2707,9 @@ func TestMyGoSpeaksTheEditorsLanguage(t *testing.T) {
 // follows undo and redo.
 func TestMixerSolo(t *testing.T) {
 	tt, c, _ := window(t, Options{}, video, voice, song)
+	if err := tt.Click("Mix"); err != nil {
+		t.Fatal(err)
+	}
 	if tt.Checked("Solo A1") || tt.Checked("Solo Music") {
 		t.Fatal("a track starts soloed")
 	}
@@ -2919,7 +2973,10 @@ func TestCaptionsCueEditorAndMultiTextUI(t *testing.T) {
 	tt.Resize(1440, 820)
 	tt.Frame()
 
-	// Clicking "+ Text" adds T2 above T1.
+	// Clicking "+ Text" of the Mix tab adds T2 above T1.
+	if err := tt.Click("Mix"); err != nil {
+		t.Fatal(err)
+	}
 	if err := tt.Click("Add text track"); err != nil {
 		t.Fatal(err)
 	}

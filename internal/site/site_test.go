@@ -233,7 +233,7 @@ func TestEditorPage(t *testing.T) {
 		}
 	}
 	// The bar is made of real buttons, each named by what it shows.
-	bar := map[string]string{editor.CmdOpen: "Open media", editor.CmdAddText: "Add text", editor.CmdAddCaption: "Add caption", editor.CmdPlay: "Play", editor.CmdUndo: "Undo", editor.CmdRedo: "Redo",
+	bar := map[string]string{editor.CmdPlay: "Play", editor.CmdUndo: "Undo", editor.CmdRedo: "Redo",
 		editor.CmdSave: "Save project", editor.CmdLoad: "Load project", editor.CmdExport: "Export…"}
 	for cmd, label := range bar {
 		re := regexp.MustCompile(`<button type="button"[^>]* data-cmd="` + cmd + `">` + label + `</button>`)
@@ -264,8 +264,9 @@ func TestEditorPage(t *testing.T) {
 			t.Errorf("%s cannot be reached with the keyboard", tag)
 		}
 	}
-	// Those are all its commands. Cutting and deleting are done on the
-	// timeline, where the editor draws their buttons: the bar has neither.
+	// Those are all its commands. Media, titles and captions are added from
+	// the bin, cutting and deleting are done on the timeline: where the
+	// editor draws their buttons, and the bar has none of them.
 	for _, m := range regexp.MustCompile(` data-cmd="([^"]*)"`).FindAllStringSubmatch(s, -1) {
 		if _, ok := bar[m[1]]; !ok {
 			t.Errorf("the page has a button for the command %q", m[1])

@@ -93,26 +93,35 @@ func fades(in, out, d timeline.Us) (timeline.Us, timeline.Us) {
 // AddText adds a text overlay at the playhead and selects it.
 func (c *Controller) AddText(text string, fadeIn, fadeOut timeline.Us) {
 	defer c.flush()
-	c.addTextOn("", text, c.playhead, fadeIn, fadeOut, false)
+	c.addTextOn("", text, c.playhead, fadeIn, fadeOut, false, -1)
 }
 
 // AddTextAt adds a text overlay, with the words and the fades a new one has,
 // at a time of the timeline, and selects it.
 func (c *Controller) AddTextAt(start timeline.Us) {
 	defer c.flush()
-	c.addTextOn("", c.T(DefaultText), max(0, min(start, timeline.MaxTime)), DefaultFade, DefaultFade, true)
+	c.addTextOn("", c.T(DefaultText), max(0, min(start, timeline.MaxTime)), DefaultFade, DefaultFade, true, -1)
+}
+
+// AddPreset adds a text overlay at the playhead, in one step of history, that
+// begins as the i-th preset on offer (TextPresets): a title, a lower third
+// or a caption-style line. It is selected, and every field can be changed
+// after.
+func (c *Controller) AddPreset(i int) {
+	defer c.flush()
+	c.addTextOn("", c.T(DefaultText), c.playhead, DefaultFade, DefaultFade, false, i)
 }
 
 // AddTextOn adds a text overlay onto a specific text track at start and selects it.
 func (c *Controller) AddTextOn(trackID string, start timeline.Us) {
 	defer c.flush()
-	c.addTextOn(trackID, c.T(DefaultText), max(0, min(start, timeline.MaxTime)), DefaultFade, DefaultFade, true)
+	c.addTextOn(trackID, c.T(DefaultText), max(0, min(start, timeline.MaxTime)), DefaultFade, DefaultFade, true, -1)
 }
 
 // addTextOn adds a text overlay on trackID (or the topmost text track when empty):
 // a new text stands at the bottom of the frame, its middle across it, with the
 // shadow every text has.
-func (c *Controller) addTextOn(trackID, text string, start, fadeIn, fadeOut timeline.Us, here bool) {
+func (c *Controller) addTextOn(trackID, text string, start, fadeIn, fadeOut timeline.Us, here bool, preset int) {
 	if !c.editable() {
 		return
 	}
@@ -135,6 +144,9 @@ func (c *Controller) addTextOn(trackID, text string, start, fadeIn, fadeOut time
 	}
 	in, out := fades(fadeIn, fadeOut, DefaultTextSpan)
 	o := timeline.Overlay{Text: text, FadeIn: in, FadeOut: out}.WithVAlign(timeline.VBottom).WithAlign(timeline.AlignCenter)
+	if preset >= 0 && preset < len(textStyles) {
+		o = o.WithPreset(textStyles[preset], p.Width, p.Height)
+	}
 	var id string
 	if c.apply(func(p timeline.Project) (timeline.Project, error) {
 		q, nid, err := p.AddText(tr.ID, start, DefaultTextSpan, o)

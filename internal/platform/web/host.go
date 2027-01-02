@@ -102,6 +102,10 @@ func (h *Host) Present(p editor.Picture) {
 	h.call("present", string(b))
 }
 
+// Guides draws or hides the guides of the monitor, which the page draws over
+// the picture (editor: Controller.SetGuides).
+func (h *Host) Guides(on bool) { h.call("guides", on) }
+
 // PlacePreview implements editor.Host.
 func (h *Host) PlacePreview(x, y, w, ht float32) { h.call("placePreview", x, y, w, ht) }
 
